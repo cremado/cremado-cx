@@ -11,6 +11,10 @@ Newest first. A version is named after the official CX it is built on and Cremad
 - Quickbar: a sixth set of twelve buttons, fired with Ctrl and Shift held together. Its row hangs under the Ctrl set. Turn on
   "Ctrl+Shift bar" in the quickbar settings.
 
+**Changed**
+
+- The About page of the settings names NVIDIA DLSS while its files are there.
+
 ## 0.19.0-cremado.1
 
 The first version on GitHub. It is the official CX 0.19.0 with everything [docs/fork-settings.md](docs/fork-settings.md) lists.

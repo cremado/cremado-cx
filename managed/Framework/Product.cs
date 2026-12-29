@@ -19,7 +19,7 @@ public static class Product
 
     private sealed class ProductState
     {
-        public Func<string?>? GpuInfo;
+        public Func<string?>? GpuInfo, Credit;
     }
 
     private static readonly ProductState _state = new();
@@ -31,13 +31,20 @@ public static class Product
         set => _state.GpuInfo = value;
     }
 
-    /// <summary>The About status lines: name + version, authors, contact, and (when Vulkan probed) GPU + driver.
+    /// <summary>Whose work this copy carries that is asked to be named in About, supplied by who loads it.</summary>
+    public static Func<string?>? Credit
+    {
+        get => _state.Credit;
+        set => _state.Credit = value;
+    }
+
+    /// <summary>The About status lines: name + version, authors, contact, (when Vulkan probed) GPU + driver, and the <see cref="Credit"/>.
     /// The releases URL is the group's link row, which the bare command prints beneath these.</summary>
     public static string About()
     {
-        string? gpu = _state.GpuInfo?.Invoke();
-        return gpu is { Length: > 0 }
-            ? $"{Name} {Version}\nauthors: {Authors}\ncontact: {Contact}\ngpu: {gpu}"
-            : $"{Name} {Version}\nauthors: {Authors}\ncontact: {Contact}";
+        string lines = $"{Name} {Version}\nauthors: {Authors}\ncontact: {Contact}";
+        if (_state.GpuInfo?.Invoke() is { Length: > 0 } gpu) lines += $"\ngpu: {gpu}";
+        if (_state.Credit?.Invoke() is { Length: > 0 } credit) lines += $"\n{credit}";
+        return lines;
     }
 }

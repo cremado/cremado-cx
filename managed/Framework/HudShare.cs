@@ -7,7 +7,8 @@ namespace CX.Framework;
 /// <summary>A little of what the game shows, for a HUD program on the same computer to read: whether the game's HUD is up, which way
 /// the camera looks, and where CX draws its compass. A HUD over the picture had to find all that in the picture. 64 bytes of shared memory under a name of
 /// this Windows session (<see cref="Name"/>), written once a frame while <c>quickbar.compassshare</c> is on; nothing is ever read
-/// back from it, and nothing leaves the computer. Elsewhere than Windows it stays off.</summary>
+/// back from it, and nothing leaves the computer. The block goes with the game that made it, so after a restart a reader opens the name
+/// again: what it holds open still bears the old game's <see cref="Block.Pid"/>. Elsewhere than Windows it stays off.</summary>
 internal static unsafe class HudShare
 {
     internal const string Name = @"Local\cx-hud";

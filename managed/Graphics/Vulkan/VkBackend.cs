@@ -90,6 +90,8 @@ internal sealed unsafe partial class VkBackend : IDevice
         if (_probe.Noted) return;
         _probe.Noted = true;
         Product.GpuInfo = static () => _probe.Summary.Length > 0 ? _probe.Summary : null;
+        string? credit = DlssCredit();   // asked once: what stands beside version.dll stays while the game runs
+        Product.Credit = () => credit;
         KnobSurface.Note(static () => _probe.Summary.Length > 0
             ? $"gpu: {_probe.Summary}" + (_probe.ActivePath.Length > 0 ? $" [{_probe.ActivePath}]" : "")
             : null);

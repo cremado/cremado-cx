@@ -19,6 +19,10 @@ internal sealed unsafe partial class VkBackend
     /// <summary>The shim, and NVIDIA's signed runtime NGX loads beside it; both ship beside version.dll.</summary>
     internal const string DlssShim = "cx_dlss.dll", DlssRuntime = "nvngx_dlss.dll";
 
+    /// <summary>NVIDIA's line in About while its runtime stands beside version.dll, else null: the terms it comes under ask for one there.</summary>
+    internal static string? DlssCredit()
+        => File.Exists(Path.Combine(VulkanToolchain.InstallFolder, DlssRuntime)) ? "with NVIDIA DLSS, an NVIDIA RTX technology" : null;
+
     /// <summary>The device's name, as the probe found it.</summary>
     internal static string DeviceName => ProbedDevice;
 
