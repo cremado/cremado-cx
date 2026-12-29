@@ -1,12 +1,97 @@
 # Cremado CX
 
-Cremado's own version of [NWNCX:EE (CX)](https://github.com/nwncxee/cx), the client extender for Neverwinter Nights: Enhanced Edition,
-built on the official v0.19.0. It is kept apart from the official project, which has no part in it.
+Cremado's own version of [NWNCX:EE (CX)](https://github.com/nwncxee/cx), the client extender for Neverwinter Nights: Enhanced
+Edition. CX replaces the game's renderer and adds to its chat, quickbar and other windows. This version is built on the official
+v0.19.0. It is kept apart from the official project, which has no part in it.
 
-**Looking for CX itself? [Download it from the official project](https://github.com/nwncxee/cx/releases/latest).** There is only source
-code here, and problems with this version are not theirs to solve.
+**[Download the latest version](https://github.com/cremado/cremado-cx/releases/latest)** for Windows, or read
+[what changed in each version](../CHANGELOG.md).
 
-- **What it does beyond the official CX:** [docs/fork-settings.md](../docs/fork-settings.md)
-- **Every version that went into the game:** under Releases, with what changed in each.
-- **Building it:** [BUILDING.md](../BUILDING.md). NVIDIA DLSS is optional and not included: its SDK comes from NVIDIA.
-- **License:** MIT, as the official CX ([LICENSE](../LICENSE)). Its own README is [here](../README.md).
+Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases/latest).
+
+## What it does beyond the official CX
+
+- **Chat:** ignore a player, and read what they said with a right-click. The line you type opens on top of a server window.
+- **Quickbar:** two more sets of twelve buttons, on CapsLock and Alt, and frames that group the buttons by colour.
+- **Examine windows** can be resized and have a Close button.
+- **Light:** soft shadows from lamps, shadows from the lights people carry, and faces that hats and hair don't darken.
+- **Picture:** clothes, hats and hair stay sharp up close, and creatures keep their detail far away.
+- **Weather and sound:** every roof keeps the rain out, footprints show at every zoom, and a song ends with its area.
+- **Off here, on in the official CX:** seeing past the fog, and selling to a merchant with one click.
+
+[Every setting this version adds](../docs/fork-settings.md)
+
+## Install
+
+You need Windows 10 or 11, Neverwinter Nights: Enhanced Edition from Steam or GOG at game version **8193.37-17**, and a graphics
+card with an up-to-date Vulkan driver.
+
+1. Download `Cremado-CX-<version>.zip` from the [latest release](https://github.com/cremado/cremado-cx/releases/latest).
+2. Close the game.
+3. Unzip the whole folder, not only `install.bat`.
+4. Double-click `install.bat`. It finds the game and puts five files beside `nwmain.exe`. If a file of the same name is there
+   already, the installer keeps it and puts it back when you uninstall.
+5. Start the game as usual. A line of credits in the top left corner of the main menu means CX is running.
+
+If the installer can't find the game, open a command prompt in the unzipped folder and name the game's folder:
+
+```
+install.bat "D:\SteamLibrary\steamapps\common\Neverwinter Nights"
+```
+
+**Your antivirus may object.** CX loads into the game as `version.dll`. Some malware uses the same trick, and this build isn't
+signed. Install it only if you trust where it came from. If the antivirus removes the file, add `version.dll` in the game's
+`bin\win32` folder to its exclusions.
+
+**To check the download,** compare its SHA-256 with the one in the release notes. In PowerShell:
+
+```
+Get-FileHash "Cremado-CX-<version>.zip"
+```
+
+## Update
+
+Download the new version and run its `install.bat`. Your settings stay as they are.
+
+When CX says in the game that an update is available, it means the official CX. Installing that one replaces this version.
+
+## Go back, or uninstall
+
+- **To an older version:** run that version's `install.bat`. Every version stays under
+  [Releases](https://github.com/cremado/cremado-cx/releases).
+- **To the game without CX:** run `uninstall.bat`. Settings you had before the first install stay.
+
+## Settings
+
+Type `/settings` in the chat, or click the gear at the lower left of the main menu. CX keeps your settings in
+`Documents\Neverwinter Nights\cx.cfg`.
+
+**NVIDIA DLSS isn't in the download,** because NVIDIA's files come under a licence of their own. Without them the picture is
+upscaled with AMD's FSR 3.1, which runs on any card. A version you build yourself can have DLSS.
+
+## When the game gets an update
+
+CX works with one exact version of the game, and the installer refuses any other. When Steam or GOG updates the game, run
+`uninstall.bat` and wait for a new version here.
+
+## When something goes wrong
+
+CX writes a log, `Documents\Neverwinter Nights\logs\cx.log`. Read through it before you send it to anybody, because it can name
+folders on your PC. Problems with this version aren't the official project's to solve.
+
+## Version numbers
+
+`0.19.0-cremado.2` is the second version built on the official CX 0.19.0. The last number starts again at 1 with each new official
+version. Every version has a tag, notes and a download under [Releases](https://github.com/cremado/cremado-cx/releases), and the
+About page of the settings says which one you have.
+
+## Build it yourself
+
+[BUILDING.md](../BUILDING.md) has the steps. For DLSS, get NVIDIA's DLSS SDK and name its folder as `DLSS_SDK` in `local.env`
+(see [local.env.example](../local.env.example)).
+
+## License
+
+MIT, as the official CX by Michał Piasecki and vickydotbat: see [LICENSE](../LICENSE). The libraries in the download have their
+own licences, all in its `LICENSES.txt`. The official project's README is [here](../README.md). Not affiliated with or endorsed by
+Beamdog.
