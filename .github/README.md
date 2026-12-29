@@ -2,7 +2,7 @@
 
 Cremado's own version of [NWNCX:EE (CX)](https://github.com/nwncxee/cx), the client extender for Neverwinter Nights: Enhanced
 Edition. CX replaces the game's renderer and adds to its chat, quickbar and other windows. This version is built on the official
-v0.19.0. It is kept apart from the official project, which has no part in it.
+v0.19.0 and comes with NVIDIA DLSS for RTX cards. It is kept apart from the official project, which has no part in it.
 
 **[Download the latest version](https://github.com/cremado/cremado-cx/releases/latest)** for Windows, or read
 [what changed in each version](../CHANGELOG.md).
@@ -11,6 +11,7 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 
 ## What it does beyond the official CX
 
+- **NVIDIA DLSS** is in the download, for RTX cards. The official CX comes without it. AMD's FSR 3.1 runs on every card.
 - **Chat:** ignore a player, and read what they said with a right-click. The line you type opens on top of a server window.
 - **Quickbar:** three more sets of twelve buttons, on CapsLock, Alt and Ctrl+Shift, and frames that group the buttons by colour.
   They are off until you turn them on in the settings.

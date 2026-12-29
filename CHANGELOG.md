@@ -6,6 +6,8 @@ Newest first. A version is named after the official CX it is built on and Cremad
 
 ## 0.19.0-cremado.2
 
+A sixth set of hotkeys. NVIDIA DLSS is in the download, for RTX cards: choose it in the settings under Anti-aliasing.
+
 **New**
 
 - Quickbar: a sixth set of twelve buttons, fired with Ctrl and Shift held together. Its row hangs under the Ctrl set. Turn on
@@ -24,7 +26,7 @@ In the game it still calls itself `v0.19.0-2-gb14af22c`. From the next version o
 
 - Right-click "An ignored player said something." to read what they said, and again to hide it.
 - Examine windows can be resized, open at the size you left them, and have a Close button.
-- NVIDIA DLSS on RTX cards, in the settings under Anti-aliasing. The first download, on 29 December 2026, came without it.
+- NVIDIA DLSS is in the download, for RTX cards. Choose it in the settings under Anti-aliasing. The official CX comes without it.
 
 **Fixed**
 
