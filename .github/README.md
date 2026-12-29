@@ -12,7 +12,8 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 ## What it does beyond the official CX
 
 - **Chat:** ignore a player, and read what they said with a right-click. The line you type opens on top of a server window.
-- **Quickbar:** two more sets of twelve buttons, on CapsLock and Alt, and frames that group the buttons by colour.
+- **Quickbar:** two more sets of twelve buttons, on CapsLock and Alt, and frames that group the buttons by colour. They are off
+  until you turn them on in the settings.
 - **Examine windows** can be resized and have a Close button.
 - **Light:** soft shadows from lamps, shadows from the lights people carry, and faces that hats and hair don't darken.
 - **Picture:** clothes, hats and hair stay sharp up close, and creatures keep their detail far away.
@@ -59,7 +60,8 @@ When CX says in the game that an update is available, it means the official CX. 
 
 - **To an older version:** run that version's `install.bat`. Every version stays under
   [Releases](https://github.com/cremado/cremado-cx/releases).
-- **To the game without CX:** run `uninstall.bat`. Settings you had before the first install stay.
+- **To what you had before:** run `uninstall.bat`. If the official CX was there, it comes back. Settings you had before the first
+  install stay.
 
 ## Settings
 
