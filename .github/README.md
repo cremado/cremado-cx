@@ -30,7 +30,7 @@ card with an up-to-date Vulkan driver.
 1. Download `Cremado-CX-<version>.zip` from the [latest release](https://github.com/cremado/cremado-cx/releases/latest).
 2. Close the game.
 3. Unzip the whole folder, not only `install.bat`.
-4. Double-click `install.bat`. It finds the game and puts five files beside `nwmain.exe`. If a file of the same name is there
+4. Double-click `install.bat`. It finds the game and puts seven files beside `nwmain.exe`. If a file of the same name is there
    already, the installer keeps it and puts it back when you uninstall.
 5. Start the game as usual. A line of credits in the top left corner of the main menu means CX is running.
 
@@ -68,8 +68,8 @@ When CX says in the game that an update is available, it means the official CX. 
 Type `/settings` in the chat, or click the gear at the lower left of the main menu. CX keeps your settings in
 `Documents\Neverwinter Nights\cx.cfg`.
 
-**NVIDIA DLSS isn't in the download,** because NVIDIA's files come under a licence of their own. Without them the picture is
-upscaled with AMD's FSR 3.1, which runs on any card. A version you build yourself can have DLSS.
+The picture is upscaled with AMD's FSR 3.1, which runs on any card. On an NVIDIA RTX card you can choose **NVIDIA DLSS** instead,
+in the settings under Anti-aliasing. Its files are in the download.
 
 ## When the game gets an update
 
@@ -95,5 +95,10 @@ About page of the settings says which one you have.
 ## License
 
 MIT, as the official CX by Michał Piasecki and vickydotbat: see [LICENSE](../LICENSE). The libraries in the download have their
-own licences, all in its `LICENSES.txt`. The official project's README is [here](../README.md). Not affiliated with or endorsed by
-Beamdog.
+own licences, all in its `LICENSES.txt`. The official project's README is [here](../README.md).
+
+NVIDIA DLSS in the download (`cx_dlss.dll` and `nvngx_dlss.dll`) isn't under the MIT licence. It is NVIDIA Corporation's, and may be
+used and passed on only under the NVIDIA RTX SDKs License in `LICENSES.txt`, as part of Cremado CX, on NVIDIA cards. NVIDIA, NVIDIA
+RTX and DLSS are trademarks of NVIDIA Corporation.
+
+Not affiliated with, sponsored or endorsed by Beamdog or NVIDIA.

@@ -92,7 +92,7 @@ dlss=${2:-}
   cat "$here/third_party/rust-crates/regex-syntax/LICENSE-UNICODE"
   if [ -n "$dlss" ]; then
     echo; echo "----- NVIDIA DLSS (cx_dlss.dll links NVIDIA's NGX SDK; nvngx_dlss.dll is NVIDIA's runtime) -----"; echo
-    echo "This build contains NVIDIA DLSS for private use. NVIDIA's code is not MIT licensed: it is used and"
+    echo "This build contains NVIDIA DLSS. NVIDIA's code is not MIT licensed: it is used and"
     echo "redistributed only under the NVIDIA RTX SDKs License below, as part of this application, on systems"
     echo "with NVIDIA GPUs. NVIDIA and the NVIDIA logo are trademarks and/or registered trademarks of NVIDIA"
     echo "Corporation in the U.S. and other countries."; echo
