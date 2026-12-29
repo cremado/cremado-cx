@@ -12,8 +12,8 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 ## What it does beyond the official CX
 
 - **Chat:** ignore a player, and read what they said with a right-click. The line you type opens on top of a server window.
-- **Quickbar:** two more sets of twelve buttons, on CapsLock and Alt, and frames that group the buttons by colour. They are off
-  until you turn them on in the settings.
+- **Quickbar:** three more sets of twelve buttons, on CapsLock, Alt and Ctrl+Shift, and frames that group the buttons by colour.
+  They are off until you turn them on in the settings.
 - **Examine windows** can be resized and have a Close button.
 - **Light:** soft shadows from lamps, shadows from the lights people carry, and faces that hats and hair don't darken.
 - **Picture:** clothes, hats and hair stay sharp up close, and creatures keep their detail far away.

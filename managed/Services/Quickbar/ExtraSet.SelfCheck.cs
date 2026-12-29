@@ -6,7 +6,7 @@ using CX.Framework;
 
 namespace CX.Services.Quickbar;
 
-/// <summary>Off-device: what the CapsLock set and the Alt set write to <c>cx.cfg</c> reads back as the same buttons, and an item is
+/// <summary>Off-device: what the CapsLock, Alt and Ctrl+Shift sets write to <c>cx.cfg</c> reads back as the same buttons, and an item is
 /// found again after a login only as itself or a safe stand-in. Oracle: slots, marks and verdicts written here by hand.</summary>
 internal static unsafe class ExtraSetCheck
 {
@@ -115,9 +115,9 @@ internal static unsafe class ExtraSetCheck
         check.Expect(ExtraSet.Plain(full with { Type = 0x27 }) == new QuickbarNative.Content(0x27, 0, 0, 5, 0, 7), "an associate's command is its number and its target");
     }
 
-    /// <summary>Where <c>cx.cfg</c> has button <paramref name="i"/>: <c>set4</c> is the CapsLock set, <c>set5</c> the Alt set.</summary>
-    private static string Key(string who, int i) => i < 12 ? $"set4.{who}.s{i + 1}" : $"set5.{who}.s{i - 11}";
-    private static KnobBag Bag(int i) => QuickbarKnobs.Saved[i < 12 ? 0 : 1];
+    /// <summary>Where <c>cx.cfg</c> has button <paramref name="i"/>: <c>set4</c> is the CapsLock set, <c>set5</c> the Alt set, <c>set6</c> the Ctrl+Shift set.</summary>
+    private static string Key(string who, int i) => $"set{4 + i / 12}.{who}.s{i % 12 + 1}";
+    private static KnobBag Bag(int i) => QuickbarKnobs.Saved[i / 12];
     private static void Clean(string who)
     {
         for (int i = 0; i < ExtraSet.Slots; i++) Bag(i).Set(Key(who, i), null);
@@ -140,9 +140,9 @@ internal static unsafe class ExtraSetCheck
             ExtraPanel.StandIn((IntPtr)mem.Pointer);
 
             // Given a character with nothing kept, When nobody touches the sets, Then nothing is written
-            check.Expect(ExtraSet.Slots == 24, $"two sets of twelve ({ExtraSet.Slots})");
+            check.Expect(ExtraSet.Slots == 36, $"three sets of twelve ({ExtraSet.Slots})");
             ExtraSet.Begin(null, who, 0);
-            ExtraSet.Show(caps: true, alt: true, 0);
+            ExtraSet.Show(caps: true, alt: true, ctrlShift: true, 0);
             ExtraSet.Watch();
             check.Expect(Line(0) == null && Line(12) == null, "an untouched empty set writes nothing");
 
@@ -157,6 +157,12 @@ internal static unsafe class ExtraSetCheck
             Button(23).Type = 4; Button(23).Param = 0x2e;   // not-an-offset: a feat id
             ExtraSet.Watch();
             check.Expect(Line(12) == "t=6" && Line(23) == "t=4;p=2e" && Line(0) == "t=7" && Line(11) == "t=4;p=1d", $"the Alt set's buttons are kept beside them ('{Line(12)}', '{Line(23)}', '{Line(0)}', '{Line(11)}')");
+
+            // When the player puts something on the Ctrl+Shift set's ends, Then the same holds for it
+            Button(24).Type = 7;
+            Button(35).Type = 4; Button(35).Param = 0x3f;   // not-an-offset: a feat id
+            ExtraSet.Watch();
+            check.Expect(Line(24) == "t=7" && Line(35) == "t=4;p=3f" && Line(12) == "t=6" && Line(23) == "t=4;p=2e", $"so are the Ctrl+Shift set's ('{Line(24)}', '{Line(35)}', '{Line(12)}', '{Line(23)}')");
 
             // When the game empties a button in a refresh of its own, Then the line stays: the slot waits for it
             Button(11).Type = 0;
@@ -182,17 +188,19 @@ internal static unsafe class ExtraSetCheck
             check.Expect(ExtraSet.Awaited(11) && ExtraSet.Awaited(12) && !ExtraSet.Awaited(0), "what is kept waits to go on, on both sets, and what is not does not");
 
             // When the player turns the Alt set off, Then its buttons wait for nothing and all it holds stays kept; turned on again, they wait once more
-            ExtraSet.Show(caps: true, alt: false, 0);
+            ExtraSet.Show(caps: true, alt: false, ctrlShift: true, 0);
             ExtraSet.Watch(); ExtraSet.Refreshed();
+            check.Expect(ExtraSet.Awaited(24) && ExtraSet.Awaited(35), "the set beside it still waits for its own");
             check.Expect(ExtraSet.Awaited(11) && !ExtraSet.Awaited(12) && !ExtraSet.Awaited(23) && Line(12) == "t=6" && Line(23) == "t=4;p=2e", $"a set that is off looks for nothing and forgets nothing ('{Line(12)}', '{Line(23)}')");
             ExtraSet.Begin(null, who, 0);
             check.Expect(ExtraSet.Awaited(11) && !ExtraSet.Awaited(12), "nor on the next panel");
-            ExtraSet.Show(caps: false, alt: true, 0);
+            ExtraSet.Show(caps: false, alt: true, ctrlShift: false, 0);
+            check.Expect(!ExtraSet.Awaited(24) && Line(24) == "t=7", "the Ctrl+Shift set goes off as the others do, and forgets nothing");
             check.Expect(!ExtraSet.Awaited(11) && ExtraSet.Awaited(12) && ExtraSet.Awaited(23) && Line(11) == "t=6", "on again it waits as after a login, and the other one, off, does not");
         }
         finally
         {
-            ExtraSet.Show(caps: false, alt: false, 0);
+            ExtraSet.Show(caps: false, alt: false, ctrlShift: false, 0);
             ExtraPanel.StandIn(was);
             Clean(who);
             mem.Free();
@@ -222,7 +230,7 @@ internal static unsafe class ExtraSetCheck
             ExtraPanel.StandIn((IntPtr)mem.Pointer);
             for (int i = 0; i < kept.Length; i++) Bag(i).Set(Key(who, i), kept[i].Write());
             ExtraSet.Begin(null, who, 0);
-            ExtraSet.Show(caps: true, alt: true, 0);
+            ExtraSet.Show(caps: true, alt: true, ctrlShift: true, 0);
 
             // Given two rings alike on two buttons, When the page of the second comes first, Then the first button waits for its own
             uint first = Pick(0, [b], [ringB], false, out bool whole), second = Pick(1, [b], [ringB], false, out bool whole2);
@@ -266,7 +274,7 @@ internal static unsafe class ExtraSetCheck
         }
         finally
         {
-            ExtraSet.Show(caps: false, alt: false, 0);
+            ExtraSet.Show(caps: false, alt: false, ctrlShift: false, 0);
             ExtraPanel.StandIn(was);
             Clean(who);
             mem.Free();

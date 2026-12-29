@@ -42,18 +42,19 @@ Kept against upstream, with no setting:
 
 ## Quickbar
 
-The fork's extra sets work with the CX quickbar and live on this computer, for each character (`quickbar.set4…`, `quickbar.set5…`,
-`quickbar.finger…`).
+The fork's extra sets work with the CX quickbar and live on this computer, for each character (`quickbar.set4…` to
+`quickbar.set6…`, `quickbar.finger…`).
 
 | Setting | Default | What it does |
 |---|---|---|
 | `quickbar.caps` *, `quickbar.alt` * | off | A fourth set of twelve buttons fired with CapsLock held, and a fifth fired with the left Alt held. |
-| `quickbar.capskeys` *, `quickbar.altkeys` * | CapsLock and Alt with F1 to F12 | Their keys. |
+| `quickbar.ctrlshift` * | off | A sixth set of twelve buttons fired with Ctrl and Shift held together, in a row under the Ctrl set. |
+| `quickbar.capskeys` *, `quickbar.altkeys` *, `quickbar.ctrlshiftkeys` * | CapsLock, Alt, and Ctrl and Shift, with F1 to F12 | Their keys. |
 | `quickbar.groups` *, `quickbar.group1` to `group4` * | off | Frames every three buttons in one colour, the same four colours in every set. |
 | `quickbar.setbreak` * | off | A black bar where one set ends and the next begins. |
 | `quickbar.heldset` *, `quickbar.dim` * | off, 0.3 | Dims the sets your keys don't fire right now, and by how much. |
 | `quickbar.ringslot` * | off | A ring put on the bar asks for its slot, 1 or 2, and always goes there. |
-| `quickbar.compassbox` *, `quickbar.compasstypeface` * | on, default | A square compass under the bar's last button when an extra set lifts the bar over the game's compass, and its font. |
+| `quickbar.compassbox` *, `quickbar.compasstypeface` * | on, default | A square compass under the bar's last button when an extra set lifts the bar over the game's compass, or over that button when the sixth set has the place under it, and its font. |
 | `quickbar.compassshare` * | off | Keeps the camera's heading in shared memory for a HUD program on this computer. Nothing is sent anywhere. |
 
 Kept against upstream, with no setting:

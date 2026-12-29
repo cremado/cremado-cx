@@ -9,7 +9,8 @@ namespace CX.Services.Quickbar;
 
 // The square compass (quickbar.compassbox): the rows of CX's own sets lift the bar over the corner the game's compass turns in, and
 // leave the place under the bar's last button free. CX draws a compass of its own there, a box the size of a button, and the
-// game's hangs off the screen meanwhile. It is up only while the game has a compass: one the server takes away takes this with it.
+// game's hangs off the screen meanwhile; when the Ctrl+Shift set's row takes that place, the box stands over the button instead.
+// It is up only while the game has a compass: one the server takes away takes this with it.
 // Without such a row, or with no free place beside it, the game's compass stands where it always did.
 public sealed unsafe partial class QuickbarService
 {
@@ -17,8 +18,9 @@ public sealed unsafe partial class QuickbarService
     {
         /// <summary>The box is up this frame; the game's compass hangs off the screen.</summary>
         public bool Up, Aside;
-        /// <summary>Its left edge, while it is up.</summary>
-        public float Left;
+        /// <summary>Its left edge, while it is up; and whether it stands over the bar's last button, and its top edge there.</summary>
+        public float Left, Top;
+        public bool Over;
         /// <summary>Where the camera looks, radians clockwise from north, and the wind last named for it.</summary>
         public float Heading;
         public int Wind = -1;
@@ -51,8 +53,8 @@ public sealed unsafe partial class QuickbarService
     private static bool CompassPlace(out float x0, out float y0, out float x1, out float y1)
     {
         x0 = y0 = x1 = y1 = 0f;
-        if (!QuickbarKnobs.CompassBox.V || !QuickbarKnobs.Compass.V || !CxShowing || !CapsShown && !AltShown || _cx.LooseMode || _cx.Layout.W <= 0f
-            || !_cx.Layout.CornerCell(out x0, out y0, out x1, out y1)) return false;
+        if (!QuickbarKnobs.CompassBox.V || !QuickbarKnobs.Compass.V || !CxShowing || !CapsShown && !AltShown && !CtrlShiftShown || _cx.LooseMode || _cx.Layout.W <= 0f
+            || !_cx.Layout.CornerCell(out x0, out y0, out x1, out y1) && !_cx.Layout.OverCell(out x0, out y0, out x1, out y1)) return false;
         AsButton(QuickbarKnobs.Groups.V, _cx.Layout.S, ref x0, ref y0, ref x1, ref y1);
         return true;
     }
@@ -71,7 +73,7 @@ public sealed unsafe partial class QuickbarService
         IntPtr panel = gui.IsNull ? IntPtr.Zero : gui.Compass;   // none while the server has the compass switched off
         bool place = CompassPlace(out float x0, out float y0, out float x1, out float y1);
         _compass.Up = place && panel != IntPtr.Zero && EngineFn.GuiViewportSetViewport != null;
-        _compass.Left = x0;
+        (_compass.Left, _compass.Top, _compass.Over) = (x0, y0, y1 <= _cx.Layout.Y);
         PutGameCompass(panel, _compass.Up, guiW);
         bool shared = HudShare.On;
         if (_compass.Up || shared) _compass.Heading = MapNative.CameraHeading();
@@ -80,11 +82,12 @@ public sealed unsafe partial class QuickbarService
     }
 
     /// <summary>The point is on the box or in the gap round it, which is the bar's as by any button: from the box's left edge to the bar's
-    /// right, and from the sets over it down to the bar's bottom. Whatever may lie over it.</summary>
+    /// right, and from the sets over it down to the bar's bottom, or, over the bar, from its own top down to that. Whatever may lie over it.</summary>
     private static bool OnCompass(float x, float y)
     {
         QuickbarLayout l = _cx.Layout;
-        return _compass.Up && x >= _compass.Left && x < l.X + l.W && y >= l.Y + l.H && y < l.Y + l.FullH;
+        if (!_compass.Up || x < _compass.Left || x >= l.X + l.W) return false;
+        return _compass.Over ? y >= _compass.Top && y < l.Y : y >= l.Y + l.H && y < l.Y + l.FullH;
     }
 
     /// <summary>SDL point (<paramref name="x"/>, <paramref name="y"/>) is on the compass, and nothing is over it there: the engine is handed its own
@@ -116,7 +119,7 @@ public sealed unsafe partial class QuickbarService
     /// <summary>The settings ask for the box. Between two modules it is not up and its faces stay held: one let go and asked for again
     /// while the sheet still has it would be missing from the next bake.</summary>
     private static bool CompassWanted
-        => QuickbarKnobs.CompassBox.V && QuickbarKnobs.Compass.V && CxActive && (QuickbarKnobs.Caps.V || QuickbarKnobs.Alt.V)
+        => QuickbarKnobs.CompassBox.V && QuickbarKnobs.Compass.V && CxActive && QuickbarKnobs.OwnSets
            && QuickbarKnobs.Rows.V > 1 && QuickbarKnobs.Arrange.V == QuickbarKnobs.SideBySide && !QuickbarKnobs.IsVertical;
 
     /// <summary>Hold the compass's faces while the box is wanted, let them go when it is not. Cold, with the bar's layout.</summary>

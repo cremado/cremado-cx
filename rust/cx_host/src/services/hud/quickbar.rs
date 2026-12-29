@@ -53,7 +53,7 @@ pub const HIT_KEPT: i32 = -4;
 pub type QuickbarScaleCb = unsafe extern "C" fn() -> f32;
 
 /// Managed callback resolving SDL screen point `(x, sy)` against the CX quickbar.
-/// Returns `0..35` for a button slot, `36..59` for one of the extra sets', `HIT_SUPPRESS (-2)` to return null (slot drag
+/// Returns `0..35` for a button slot, `36..71` for one of the extra sets', `HIT_SUPPRESS (-2)` to return null (slot drag
 /// over bar), `HIT_COMPASS (-3)` for the game's compass panel, `HIT_KEPT (-4)` for a dragged item over a CX window, or `-1` to
 /// keep the engine's hit.
 pub type QuickbarHitCb = unsafe extern "C" fn(x: i32, sy: i32) -> i32;
@@ -79,8 +79,8 @@ static SCALE_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static HIT_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CATCH_TIP_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
-/// The extra sets' own `CPanelQuickBar*`, whose first twenty-four buttons are CX buttons 36..59, CapsLock's twelve and then
-/// Alt's; null while there is none. `ExtraPanel` (C#) builds it and takes it back before it is destroyed. Game thread.
+/// The extra sets' own `CPanelQuickBar*`, whose thirty-six buttons are CX buttons 36..71, twelve each for CapsLock's,
+/// Alt's and Ctrl+Shift's; null while there is none. `ExtraPanel` (C#) builds it and takes it back before it is destroyed. Game thread.
 static EXTRA_PANEL: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 static VP_W: AtomicI32 = AtomicI32::new(0);
@@ -324,7 +324,7 @@ fn extra_panel() -> isize {
     EXTRA_PANEL.load(Ordering::Acquire).expose_provenance() as isize
 }
 
-/// The panel CX button `b` is in, and its slot there: `0..36` in the game's own `panel`, `36..60` in the extra sets', which
+/// The panel CX button `b` is in, and its slot there: `0..36` in the game's own `panel`, `36..72` in the extra sets', which
 /// is 0 while there is none.
 #[inline]
 fn home(panel: isize, b: i32) -> (isize, i32) {
@@ -338,7 +338,7 @@ pub fn any_button_ptr(panel: isize, b: i32) -> isize {
     button_ptr(panel, slot)
 }
 
-/// CX button index (`0..59`) of `button` in the game's own `panel` or the extra sets', or `-1`.
+/// CX button index (`0..71`) of `button` in the game's own `panel` or the extra sets', or `-1`.
 #[inline]
 pub fn any_button_index(panel: isize, button: isize) -> i32 {
     let own = button_index(panel, button);
@@ -812,7 +812,7 @@ unsafe fn swap_slots_with(
     }
 }
 
-/// Swap CX buttons `a` and `b` (`0..36` in the game's own `panel`, `36..60` in the extra sets') by copying both owned
+/// Swap CX buttons `a` and `b` (`0..36` in the game's own `panel`, `36..72` in the extra sets') by copying both owned
 /// `CExoString`s of a command-line macro before resetting, with the game panel's `SendGate` suppressed around the setters
 /// and one server sync each, which the engine drops for a button that is none of its panel's 36.
 pub unsafe fn swap_slots(panel: isize, a: i32, b: i32) -> QuickbarSwapResult {
@@ -1208,11 +1208,11 @@ mod tests {
         assert_eq!(button_index(0, 0x1000), -1);
         assert_eq!(button_index(0x1000, 0), -1);
 
-        // The extra sets' twenty-four follow the game's 36, each looked up in its own panel; without one they are nowhere.
+        // The extra sets' thirty-six follow the game's 36, each looked up in its own panel; without one they are nowhere.
         assert_eq!(any_button_ptr(0x1000, BUTTONS), 0);
         assert_eq!(any_button_ptr(0x1000, 5), button_ptr(0x1000, 5));
         set_extra_panel(0x90_0000);
-        for slot in [0, 11, 12, 23] {
+        for slot in [0, 11, 12, 23, 24, 35] {
             let b = any_button_ptr(0x1000, BUTTONS + slot);
             assert_eq!(b, button_ptr(0x90_0000, slot));
             if b != 0 {
@@ -1220,10 +1220,7 @@ mod tests {
             }
         }
         assert_eq!(any_button_ptr(0x1000, ALL_BUTTONS), 0);
-        let past = button_ptr(0x90_0000, 24);
-        if past != 0 {
-            assert_eq!(any_button_index(0x1000, past), -1, "only the first twenty-four of the extra panel are buttons");
-        }
+        assert_eq!(button_ptr(0x90_0000, ALL_BUTTONS - BUTTONS), 0, "the extra panel has no more buttons than the sets");
         set_extra_panel(0);
         assert_eq!(any_button_ptr(0x1000, BUTTONS), 0);
 

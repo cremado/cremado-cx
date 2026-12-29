@@ -6,7 +6,7 @@ namespace CX.Services.Quickbar;
 
 // Slot colour groups on the CX bar: every three buttons of a set framed in one of four colours, the same four in
 // every set, so a key is found by where it sits; a black break in each gap between two sets shown at once; and the
-// sets the keys do not fire now dimmed (Shift's, Ctrl's, CapsLock's and Alt's until that key is held). All off by default;
+// sets the keys do not fire now dimmed (Shift's, Ctrl's, CapsLock's, Alt's and Ctrl+Shift's until that key is held). All off by default;
 // off draws nothing.
 public sealed unsafe partial class QuickbarService
 {
@@ -105,45 +105,84 @@ public sealed unsafe partial class QuickbarService
             SetBreakRect(l, k, out float x0, out float y0, out float x1, out float y1);
             FillRgba(under, x0, y0, x1, y1, SetBreakRgba);
         }
-        for (int k = 0; k < RowBreaks(l); k++)
+        Span<RowBreak> breaks = stackalloc RowBreak[MostRowBreaks];
+        foreach (RowBreak b in breaks[..RowBreaksOf(l, breaks)])
         {
-            RowBreakRect(l, k, out float x0, out float y0, out float x1, out float y1);
+            (float x0, float y0, float x1, float y1) = (b.From, b.Near, b.To, b.Far);
+            Turn(l, ref x0, ref y0, ref x1, ref y1);
             FillRgba(under, x0, y0, x1, y1, SetBreakRgba);
         }
     }
 
-    /// <summary>The breaks of the rows of CX's own sets. Under sets side by side the breaks above go on down: along both edges of the
-    /// CapsLock set's row, one break for two rows that meet, and along the right edge of the Alt set's when it is alone; none at an
-    /// end of the bar's own. Under one run of twelve a band parts each row from what is above it.</summary>
-    internal static int RowBreaks(QuickbarLayout l)
-        => !l.RowsBeside ? l.AllStrips - l.Strips : !l.Caps ? l.Alt ? 1 : 0 : l.Alt && l.Strips == 2 ? 1 : 2;
+    /// <summary>A break by a row of CX's own sets, whole px, along the bar and across it.</summary>
+    private readonly record struct RowBreak(float From, float Near, float To, float Far);
 
-    /// <summary>Break <paramref name="k"/> of <see cref="RowBreaks"/>, whole px: from a row's frame, or the last slot of the row beside it,
-    /// to the inset a break keeps from a slot; or the band over a row, across the slots.</summary>
+    /// <summary>More than there ever are: two by each of three rows, and a band over each.</summary>
+    private const int MostRowBreaks = 9;
+
+    /// <summary>The breaks of the rows of CX's own sets. Under sets side by side the breaks above go on down, one for two rows that hang beside
+    /// each other, one along each edge of a row where nothing does, none at an end of the bar's own; and a band parts a row that has no
+    /// place beside the others from what is above it, as it does every row under one run of twelve.</summary>
+    internal static int RowBreaks(QuickbarLayout l)
+    {
+        Span<RowBreak> breaks = stackalloc RowBreak[MostRowBreaks];
+        return RowBreaksOf(l, breaks);
+    }
+
+    /// <summary>Break <paramref name="k"/> of <see cref="RowBreaks"/>.</summary>
     internal static void RowBreakRect(QuickbarLayout l, int k, out float x0, out float y0, out float x1, out float y1)
     {
+        Span<RowBreak> breaks = stackalloc RowBreak[MostRowBreaks];
+        RowBreaksOf(l, breaks);
+        (x0, y0, x1, y1) = (breaks[k].From, breaks[k].Near, breaks[k].To, breaks[k].Far);
+        Turn(l, ref x0, ref y0, ref x1, ref y1);
+    }
+
+    /// <summary>The breaks from the bar's start on, line by line: from a row's own frame, or the last slot of the row beside it, to the inset a
+    /// break keeps from a slot; or the band over a row, across its slots. Returns how many.</summary>
+    private static int RowBreaksOf(QuickbarLayout l, Span<RowBreak> breaks)
+    {
         const int n = QuickbarLayout.Slots;
-        int strip = l.RowsBeside ? l.Strips : l.Strips + k;   // side by side they are the CapsLock set's, or the Alt set's alone
-        SlotAlong(l, strip * n, out float fx0, out float fy0, out _, out _);
-        SlotAlong(l, strip * n + n - 1, out _, out _, out float lx1, out _);
-        float inset = BreakInsetPx * l.S;
-        if (!l.RowsBeside)
+        int rows = l.AllStrips - l.Strips, count = 0;
+        if (rows == 0) return 0;
+        Span<(float First, float Last, float Top, int Strip)> at = stackalloc (float, float, float, int)[QuickbarLayout.AllSets - QuickbarLayout.Sets];
+        for (int k = 0; k < rows; k++)
         {
-            x0 = MathF.Round(fx0); x1 = MathF.Round(lx1);
-            y1 = MathF.Round(fy0); y0 = MathF.Min(y1 - 2f, MathF.Round(fy0 - QuickbarLayout.PadPx * l.S));
+            int strip = l.Strips + k;
+            SlotAlong(l, strip * n, out float first, out float top, out _, out _);
+            SlotAlong(l, strip * n + n - 1, out _, out _, out float last, out _);
+            int to = k;   // in the order they hang: line by line, along the bar
+            for (; to > 0 && (at[to - 1].Top > top + 0.5f || MathF.Abs(at[to - 1].Top - top) <= 0.5f && at[to - 1].First > first); to--) at[to] = at[to - 1];
+            at[to] = (first, last, top, strip);
         }
-        else
+        SlotAlong(l, 0, out float start, out _, out _, out _);
+        SlotAlong(l, l.Strips * n - 1, out _, out _, out float end, out _);
+        float inset = BreakInsetPx * l.S, pad = QuickbarLayout.PadPx * l.S, near = (QuickbarLayout.StripGapPx + 0.5f) * l.S;
+        for (int k = 0; k < rows; k++)
         {
-            RowAlong(l, l.SetOfStrip(strip, 0), out x0, out y0, out x1, out y1);
-            y0 = MathF.Round(y0); y1 = MathF.Round(y1);
-            if (!l.Caps || k == 1) { x1 = MathF.Round(x1); x0 = MathF.Min(x1 - 1f, MathF.Round(lx1 + inset)); }
-            else
+            (float first, float last, float top, int strip) = at[k];
+            if (!l.RowsBeside || top > at[0].Top + 0.5f)
             {
-                if (l.Alt) { SlotAlong(l, l.StripOf(QuickbarLayout.AltSet) * n + n - 1, out _, out _, out x0, out _); x0 += inset; }
-                x0 = MathF.Round(x0); x1 = MathF.Max(x0 + 1f, MathF.Round(fx0 - inset));
+                float edge = MathF.Round(top);
+                breaks[count++] = new RowBreak(MathF.Round(first), MathF.Min(edge - 2f, MathF.Round(top - pad)), MathF.Round(last), edge);
+            }
+            if (!l.RowsBeside) continue;
+            RowAlong(l, l.SetOfStrip(strip, 0), out _, out float y0, out _, out float y1);
+            (y0, y1) = (MathF.Round(y0), MathF.Round(y1));
+            bool OnLine(int o, Span<(float First, float Last, float Top, int Strip)> all) => o >= 0 && o < rows && MathF.Abs(all[o].Top - top) <= 0.5f;
+            bool joined = OnLine(k - 1, at) && first - at[k - 1].Last <= near, joins = OnLine(k + 1, at) && at[k + 1].First - last <= near;
+            if (joined || first > start + 0.5f)
+            {
+                float x0 = MathF.Round(joined ? at[k - 1].Last + inset : first - pad);
+                breaks[count++] = new RowBreak(x0, y0, MathF.Max(x0 + 1f, MathF.Round(first - inset)), y1);
+            }
+            if (!joins && last < end - 0.5f)
+            {
+                float x1 = MathF.Round(last + pad);
+                breaks[count++] = new RowBreak(MathF.Min(x1 - 1f, MathF.Round(last + inset)), y0, x1, y1);
             }
         }
-        Turn(l, ref x0, ref y0, ref x1, ref y1);
+        return count;
     }
 
     /// <summary>Strip <paramref name="k"/> shows the set <paramref name="held"/> fires: the one its keys reach now. <paramref name="loose"/>
@@ -174,7 +213,7 @@ public sealed unsafe partial class QuickbarService
     }
 
     /// <summary>A black wash of <paramref name="alpha"/> over every set the keys do not fire now (<paramref name="held"/>:
-    /// 0 none, 1 Shift, 2 Ctrl, 3 CapsLock, 4 Alt), so the held sets dim until their key is held; last in the over batch, so icons
+    /// 0 none, 1 Shift, 2 Ctrl, 3 CapsLock, 4 Alt, 5 Ctrl and Shift), so the held sets dim until their key is held; last in the over batch, so icons
     /// and labels dim with it. Nothing when off or one set shows; <paramref name="loose"/> as for <see cref="StripInUse"/>.</summary>
     internal static void DrawHeldDim(VertexBatch over, bool on, QuickbarLayout l, int held, float alpha, int loose = -1)
     {

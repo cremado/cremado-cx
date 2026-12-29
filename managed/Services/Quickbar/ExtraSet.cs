@@ -7,12 +7,12 @@ using CX.Services.Inventory;
 namespace CX.Services.Quickbar;
 
 /// <summary>
-/// What the CapsLock set and the Alt set hold. The server keeps the game's 36 buttons and knows nothing of these twenty-four, so
-/// CX keeps them itself, for each character, in <c>cx.cfg</c> (<c>quickbar.set4.*</c> and <c>quickbar.set5.*</c>): what the
+/// What the CapsLock, Alt and Ctrl+Shift sets hold. The server keeps the game's 36 buttons and knows nothing of these thirty-six, so
+/// CX keeps them itself, for each character, in <c>cx.cfg</c> (<c>quickbar.set4.*</c> to <c>quickbar.set6.*</c>): what the
 /// player changes is saved as they change it, and a new panel is filled from there. An object id dies with the login, so an item
 /// is found again by its <see cref="ItemMark"/> among those the server has sent; until it is there its slot stays empty and
 /// waits. Nor does the server say when an item of theirs is used, sold or gone, as it does for its own buttons: that is followed
-/// here, for both as one, since they share the backpack that is looked through.
+/// here, for all as one, since they share the backpack that is looked through.
 /// </summary>
 internal static class ExtraSet
 {
@@ -23,7 +23,7 @@ internal static class ExtraSet
         public string Who = "", Name = "";
         /// <summary>The character the sets are for, as an object: not the familiar they may possess.</summary>
         public uint Me;
-        /// <summary>The sets that are on the bar, the CapsLock set and the Alt set.</summary>
+        /// <summary>The sets that are on the bar: the CapsLock, Alt and Ctrl+Shift sets.</summary>
         public readonly bool[] On = new bool[Slots / QuickbarLayout.Slots];
         public readonly SavedSlot[] Saved = new SavedSlot[Slots];
         /// <summary>Each slot's line, as <c>cx.cfg</c> has it.</summary>
@@ -111,7 +111,7 @@ internal static class ExtraSet
 
     private static readonly ExtraSetState _s = new();
 
-    /// <summary>The buttons of both, the CapsLock set's twelve first.</summary>
+    /// <summary>The buttons of all of them, the CapsLock set's twelve first, then the Alt set's.</summary>
     internal const int Slots = QuickbarNative.AllButtons - QuickbarNative.Buttons;
     /// <summary>The backpack's most, the worn slots, and the pairs on the game bar's buttons and on these.</summary>
     private const int MaxItems = InventoryModel.MaxItems + 20 + 2 * QuickbarNative.AllButtons;
@@ -171,14 +171,15 @@ internal static class ExtraSet
         _s.WentWith[i] = "";
     }
 
-    /// <summary>Which of the two are on the bar, while there is a panel. One that goes takes what it holds off its buttons, for nothing is looked
+    /// <summary>Which of them are on the bar, while there is a panel. One that goes takes what it holds off its buttons, for nothing is looked
     /// for on behalf of buttons nobody sees; all of it stays kept, and goes on again when the set is back.</summary>
-    public static void Show(bool caps, bool alt, long now)
+    public static void Show(bool caps, bool alt, bool ctrlShift, long now)
     {
-        if (caps == _s.On[0] && alt == _s.On[1]) return;
+        if (caps == _s.On[0] && alt == _s.On[1] && ctrlShift == _s.On[2]) return;
         Watch();   // what the player has just put on one that goes
         Turn(0, caps, now);
         Turn(1, alt, now);
+        Turn(2, ctrlShift, now);
     }
 
     private static void Turn(int set, bool on, long now)
@@ -216,7 +217,7 @@ internal static class ExtraSet
         LookAtBackpack(now);
     }
 
-    /// <summary>Once an in-game frame while neither set is shown: a look under way ends, for nothing would go on with it.</summary>
+    /// <summary>Once an in-game frame while none of the sets is shown: a look under way ends, for nothing would go on with it.</summary>
     public static void Rest(long now)
     {
         _s.Walk.End();
@@ -688,7 +689,7 @@ internal static class ExtraSet
         _s.FillAt = ++_s.Tries > MostTries ? long.MaxValue : now + Math.Min(LastRetryMs, FirstRetryMs << Math.Min(_s.Tries - 1, 5));
         if (put == 0) return;
         Follow(now);   // a player who hammers the key uses it at once
-        _s.Log?.Info($"QuickbarService: CapsLock and Alt sets: {put} button(s) put back, {left} still waiting for an item");
+        _s.Log?.Info($"QuickbarService: CX's own sets: {put} button(s) put back, {left} still waiting for an item");
     }
 
     /// <summary>What slot <paramref name="i"/> should hold as far as its items are among the first <paramref name="n"/>
@@ -891,7 +892,7 @@ internal static class ExtraSet
         _s.Unclear = false;
         if (Waits(itemsOnly: true)) Fill(now);   // the next best may do
         if (Missing()) LookAgain(); else _s.Looked = true;
-        _s.Log?.Info($"QuickbarService: CapsLock and Alt sets: looked through the backpack{(_s.Walk.Kind == LookKind.Bags ? " and its bags" : "")}{(Waits(itemsOnly: true) ? "; some items are not there" : "")}");
+        _s.Log?.Info($"QuickbarService: CX's own sets: looked through the backpack{(_s.Walk.Kind == LookKind.Bags ? " and its bags" : "")}{(Waits(itemsOnly: true) ? "; some items are not there" : "")}");
     }
 
     /// <summary>A whole look may help: an item of the set is sought, or a slot waits for one not looked for yet.</summary>
@@ -1029,7 +1030,7 @@ internal static class ExtraSet
                 else if (walk.IsBag) f.First.NotThere();
                 continue;
             }
-            _s.Log?.Info($"QuickbarService: {(i < QuickbarLayout.Slots ? "CapsLock" : "Alt")} set: button {i % QuickbarLayout.Slots + 1}'s item is gone");
+            _s.Log?.Info($"QuickbarService: the item of {QuickbarLayout.Called(QuickbarNative.Buttons + i)} is gone");
             Lose(i, now);
             LookAgain();   // more of them may lie anywhere
         }
