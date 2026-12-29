@@ -13,6 +13,7 @@ In the game it still calls itself `v0.19.0-2-gb14af22c`. From the next version o
 
 - Right-click "An ignored player said something." to read what they said, and again to hide it.
 - Examine windows can be resized, open at the size you left them, and have a Close button.
+- NVIDIA DLSS on RTX cards, in the settings under Anti-aliasing. The first download, on 29 December 2026, came without it.
 
 **Fixed**
 
