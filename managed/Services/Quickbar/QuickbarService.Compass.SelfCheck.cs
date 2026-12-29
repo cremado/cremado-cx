@@ -51,7 +51,7 @@ public sealed unsafe partial class QuickbarService
     private static void CompassPointer(Checker check)
     {
         QuickbarBarState was = _cx;
-        (bool up, float left, bool inGame) = (_compass.Up, _compass.Left, GameGate.InGame);
+        (bool up, float left, float top, bool over, bool inGame) = (_compass.Up, _compass.Left, _compass.Top, _compass.Over, GameGate.InGame);
         (bool enabled, bool replace, bool hidden) = (QuickbarKnobs.Enabled.V, QuickbarKnobs.Replace.V, QuickbarKnobs.Hidden.V);
         try
         {
@@ -60,7 +60,7 @@ public sealed unsafe partial class QuickbarService
             _cx.Layout.X = 100f; _cx.Layout.Y = 200f;   // to (1830, 301.25); the place under its last button is (1781.25, 252.5)-(1826.25, 297.5)
             GameGate.InGame = true;
             QuickbarKnobs.Enabled.Set(true); QuickbarKnobs.Replace.Set(true); QuickbarKnobs.Hidden.Set(false);
-            (_compass.Up, _compass.Left) = (true, 1782f);
+            (_compass.Up, _compass.Left, _compass.Over) = (true, 1782f, false);
             UiHost.Alone(() =>
             {
                 _cx.Window = NewWindow();
@@ -70,12 +70,19 @@ public sealed unsafe partial class QuickbarService
                 check.Expect(!OnCompass(1800, 240) && SlotAt(1800, 240, nuiCovers: false) == 35, "over it is the bar's last button");
                 _compass.Up = false;
                 check.Expect(UiHost.HitTest(1800, 270) == null && !OnCompass(1800, 270), "with the box gone its place is the world again");
+
+                // With the Ctrl+Shift set's row there it stands over the last button, (1781.25, 153.125)-(1826.25, 198.125).
+                _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true, ctrlShift: true);
+                (_compass.Up, _compass.Top, _compass.Over) = (true, 154f, true);
+                check.Expect(OnCompass(1800, 170) && OnCompass(1782, 154) && OnCompass(1829, 199) && UiHost.HitTest(1800, 170) == _cx.Window && SlotAt(1800, 170, nuiCovers: false) == -1, "over the bar the box, and the gap down to the bar, are the bar's window and no slot");
+                check.Expect(!OnCompass(1800, 153) && !OnCompass(1781, 170) && !OnCompass(1830, 170) && UiHost.HitTest(1800, 150) == null && UiHost.HitTest(1700, 170) == null, "round it is the world");
+                check.Expect(!OnCompass(1800, 220) && SlotAt(1800, 220, nuiCovers: false) == 35 && !OnCompass(1800, 270) && SlotAt(1800, 270, nuiCovers: false) == 71, "under it are the last buttons of the bar and of the row");
             });
         }
         finally
         {
             _cx = was;
-            (_compass.Up, _compass.Left) = (up, left);
+            (_compass.Up, _compass.Left, _compass.Top, _compass.Over) = (up, left, top, over);
             GameGate.InGame = inGame;
             QuickbarKnobs.Enabled.Set(enabled); QuickbarKnobs.Replace.Set(replace); QuickbarKnobs.Hidden.Set(hidden);
         }

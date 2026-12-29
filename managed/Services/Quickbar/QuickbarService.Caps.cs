@@ -11,16 +11,17 @@ using static CX.Ui.PanelChrome;
 namespace CX.Services.Quickbar;
 
 // CX's own sets: the CapsLock set (quickbar.caps), twelve more buttons fired with CapsLock held the way Shift and Ctrl fire
-// theirs, in a row of their own under the middle of the bar; and the Alt set (quickbar.alt, the Alt bar), twelve more with Alt,
-// under the plain set. Their engine buttons live in a second panel (ExtraPanel), what they hold is kept by CX for each character
-// (ExtraSet). Held, CapsLock is a modifier; tapped, it still switches capitals. Both off by default; off, there is no second
+// theirs, in a row of their own under the middle of the bar; the Alt set (quickbar.alt, the Alt bar), twelve more with Alt, under
+// the plain set; and the Ctrl+Shift set (quickbar.ctrlshift), twelve with both of those keys, under the Ctrl set. Their engine
+// buttons live in a second panel (ExtraPanel), what they hold is kept by CX for each character
+// (ExtraSet). Held, CapsLock is a modifier; tapped, it still switches capitals. All off by default; off, there is no second
 // panel, the keys are the plain keys, and the bar draws as before.
 public sealed unsafe partial class QuickbarService
 {
     private sealed class QuickbarCapsState
     {
         /// <summary>The rows shown last frame.</summary>
-        public (bool Caps, bool Alt) Shown;
+        public (bool Caps, bool Alt, bool CtrlShift) Shown;
         /// <summary>Alt+F4 is a key like any other just now.</summary>
         public bool AltF4;
         public int Mode;
@@ -45,9 +46,16 @@ public sealed unsafe partial class QuickbarService
     /// <summary>The set's row is part of the bar: the bar is CX's, the setting is on and the sets' panel stands.</summary>
     internal static bool CapsShown => QuickbarKnobs.Caps.V && CxActive && ExtraPanel.Panel != IntPtr.Zero;
     internal static bool AltShown => QuickbarKnobs.Alt.V && CxActive && ExtraPanel.Panel != IntPtr.Zero;
+    internal static bool CtrlShiftShown => QuickbarKnobs.CtrlShift.V && CxActive && ExtraPanel.Panel != IntPtr.Zero;
 
     /// <summary>Whether <paramref name="set"/>'s key row counts: the engine's three always, CX's own while they are on.</summary>
-    private static bool KeysOf(int set) => set switch { QuickbarLayout.CapsSet => QuickbarKnobs.Caps.V, QuickbarLayout.AltSet => QuickbarKnobs.Alt.V, _ => true };
+    private static bool KeysOf(int set) => set switch
+    {
+        QuickbarLayout.CapsSet => QuickbarKnobs.Caps.V,
+        QuickbarLayout.AltSet => QuickbarKnobs.Alt.V,
+        QuickbarLayout.CtrlShiftSet => QuickbarKnobs.CtrlShift.V,
+        _ => true,
+    };
 
     private static void InitCaps(ExtenderLog log, HookService hooks)
     {
@@ -57,7 +65,7 @@ public sealed unsafe partial class QuickbarService
         _caps.Move = hooks.ChainSendInvRepositoryMove(&OnMove, 0);
         _caps.TakeOff = hooks.ChainSendInvUnequip(&OnTakeOff, 0);
         ChatService.Listen(static line => { if ((line.Channel & IgnoreList.SpeechMask) == 0) ExtraSet.Read(line.RawText, Environment.TickCount64); });
-        log.Info($"QuickbarService: CapsLock set armed ({(QuickbarKnobs.Caps.V ? "on" : "off -- quickbar.caps")}), Alt bar too ({(QuickbarKnobs.Alt.V ? "on" : "off -- quickbar.alt")})");
+        log.Info($"QuickbarService: CapsLock set armed ({(QuickbarKnobs.Caps.V ? "on" : "off -- quickbar.caps")}), Alt bar too ({(QuickbarKnobs.Alt.V ? "on" : "off -- quickbar.alt")}), and the Ctrl+Shift bar ({(QuickbarKnobs.CtrlShift.V ? "on" : "off -- quickbar.ctrlshift")})");
     }
 
     /// <summary>The player turned one of the sets on or off. Asked for again, it is tried again even after a game that ended inside it.</summary>
@@ -73,13 +81,13 @@ public sealed unsafe partial class QuickbarService
     private static void CapsTick()
     {
         long now = Environment.TickCount64;
-        ExtraPanel.Tick(CxActive && (QuickbarKnobs.Caps.V || QuickbarKnobs.Alt.V), Who(), now);
-        (bool Caps, bool Alt) shown = (CapsShown, AltShown);
+        ExtraPanel.Tick(CxActive && QuickbarKnobs.OwnSets, Who(), now);
+        (bool Caps, bool Alt, bool CtrlShift) shown = (CapsShown, AltShown, CtrlShiftShown);
         if (shown != _caps.Shown) { _caps.Shown = shown; _cx.LayoutDirty = true; }
         ArmCaps(!shown.Caps ? CapsPlain : _cx.Binding ? CapsBinds : CapsHeld);
         CapsFrame();
         HoldAltF4();
-        FollowSet(shown.Caps || shown.Alt, now);
+        FollowSet(shown.Caps || shown.Alt || shown.CtrlShift, now);
     }
 
     /// <summary>The sets see to their items while one shows; with none, or behind a menu, they let go of what they have the server do.
@@ -88,7 +96,7 @@ public sealed unsafe partial class QuickbarService
     {
         try
         {
-            if (ExtraPanel.Panel != IntPtr.Zero) ExtraSet.Show(QuickbarKnobs.Caps.V, QuickbarKnobs.Alt.V, now);
+            if (ExtraPanel.Panel != IntPtr.Zero) ExtraSet.Show(QuickbarKnobs.Caps.V, QuickbarKnobs.Alt.V, QuickbarKnobs.CtrlShift.V, now);
             if (shown) ExtraSet.Tick(now); else ExtraSet.Rest(now);
         }
         catch (Exception e) { CapsFault(e); ExtraSet.Pause(now); }
@@ -193,7 +201,7 @@ public sealed unsafe partial class QuickbarService
     /// edge never shows: the bar's bottom edge, or a vertical one's right, is the line between them.</summary>
     private const float FrameOverPx = 32f;
 
-    /// <summary>The frame round the rows of CX's own sets, one for both, in the bar's own look: the native art into <paramref name="skin"/>'s
+    /// <summary>The frame round the rows of CX's own sets, one for all, in the bar's own look: the native art into <paramref name="skin"/>'s
     /// clipped part, else the flat one.</summary>
     private static void DrawRowsFrame(VertexBatch under, Skin? skin, QuickbarLayout l, float alpha)
     {

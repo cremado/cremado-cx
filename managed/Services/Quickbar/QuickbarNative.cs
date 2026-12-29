@@ -15,8 +15,8 @@ internal readonly record struct QuickSlot(byte Type, uint Item, uint Item2, int 
 /// The engine side of the CX quickbar. The engine's <c>CPanelQuickBar</c> stays alive off-screen and keeps doing all of
 /// the work -- the server sync, counts, ghosting, every action -- while CX draws its 36 buttons, each read off its button:
 /// the icon's resref and the count label's text. The GUI hit-test answers a CX slot with its engine button, so a click, a
-/// right-click menu or a drop there is the engine's own; its tooltip text is CX's to show. The CapsLock set's twelve are
-/// buttons 36..47, engine buttons too, in a panel of their own (<see cref="ExtraPanel"/>).
+/// right-click menu or a drop there is the engine's own; its tooltip text is CX's to show. The buttons of CX's own sets are
+/// 36..71, engine buttons too, in a panel of their own (<see cref="ExtraPanel"/>).
 /// </summary>
 internal static unsafe partial class QuickbarNative
 {
@@ -175,7 +175,7 @@ internal static unsafe partial class QuickbarNative
         return !intern.IsNull && !intern.InGameGui.IsNull && intern.InGameGui.Dialog != IntPtr.Zero;
     }
 
-    /// <summary>Button <paramref name="b"/> (set × 12 + column, the CapsLock set's 36..47, the Alt set's 48..59), or zero.</summary>
+    /// <summary>Button <paramref name="b"/> (set × 12 + column, the CapsLock set's 36..47, the Alt set's 48..59, the Ctrl+Shift set's 60..71), or zero.</summary>
     public static IntPtr Button(int b) => Button(Panel(), b);
 
     /// <summary>Button <paramref name="b"/>, <paramref name="panel"/> being the game's own panel, already walked to.</summary>
@@ -194,7 +194,7 @@ internal static unsafe partial class QuickbarNative
         return extra ? ExtraPanel.Panel : panel;
     }
 
-    /// <summary>The button <paramref name="button"/> is (0..59), in the game's own panel or that of CX's own sets; -1 for neither.</summary>
+    /// <summary>The button <paramref name="button"/> is (0..71), in the game's own panel or that of CX's own sets; -1 for neither.</summary>
     internal static int IndexOf(IntPtr button)
     {
         int own = Index(Panel(), button);
@@ -217,7 +217,7 @@ internal static unsafe partial class QuickbarNative
         bool modalUp, Window? over, bool cxShowing, int cxSlot, bool nuiCovers, int nativeSlot)
         => RustHost.QuickbarResolveDropSlot(modalUp, over != null && !QuickbarService.IsBar(over), cxShowing, cxSlot, nuiCovers, nativeSlot);
 
-    /// <summary>Quickbar slot (0..35, those of CX's own sets 36..59) under screen point (<paramref name="sx"/>, <paramref name="sy"/>) on either
+    /// <summary>Quickbar slot (0..35, those of CX's own sets 36..71) under screen point (<paramref name="sx"/>, <paramref name="sy"/>) on either
     /// the CX quickbar (when shown) or the native quickbar, or -1 when none or occluded by another window/modal.</summary>
     internal static int SlotAtScreen(int sx, int sy)
     {
@@ -521,7 +521,7 @@ internal static unsafe partial class QuickbarNative
         return true;
     }
 
-    /// <summary>Set button <paramref name="i"/> of CX's own sets (0..11 CapsLock's, 12..23 Alt's), the game's own send gate shut
+    /// <summary>Set button <paramref name="i"/> of CX's own sets (0..11 CapsLock's, 12..23 Alt's, 24..35 Ctrl+Shift's), the game's own send gate shut
     /// meanwhile: nothing of them is ever the server's.</summary>
     internal static void PutExtra(int i, in Content c, in Macro m)
     {

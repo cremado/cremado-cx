@@ -128,6 +128,35 @@ public sealed unsafe partial class QuickbarService
             check.Expect(dims.VertexCount == 4 * perRect && StripInUse(l, 4, held) == (held == 4) && StripInUse(l, 3, held) == (held == 3) && StripInUse(l, 0, held) == (held == 0),
                          $"held set {held} of five: the other four dim, {dims.VertexCount} vertices, want {4 * perRect}");
         }
+        // With the Ctrl+Shift set's row as well, whose slots are 1271.25 to 1838.75, the second break above goes on down too: 1262.8125 to 1269.6875.
+        // Alone it has one along its left edge, from its frame at 1267.5; with the Alt set's and nothing between, each keeps its own.
+        l.Layout(1f, 3, true, caps: true, alt: true, ctrlShift: true);
+        RowBreakRect(l, 0, out x0, out _, out x1, out _);
+        RowBreakRect(l, 1, out float cx0, out y0, out float cx1, out y1);
+        SetBreakRect(l, 1, out over0, out _, out over1, out _);
+        check.Expect(RowBreaks(l) == 2 && x0 == 685f && x1 == 692f && cx0 == 1263f && cx1 == 1270f && y0 == 253f && y1 == 301f && over0 == cx0 && over1 == cx1, $"all three rows: both breaks above go on, {x0}..{x1} and {cx0}..{cx1} under {over0}..{over1}");
+        for (int held = 0; held < 6; held++)
+        {
+            var dims = new VertexBatch(0f, 0f);
+            DrawHeldDim(dims, true, l, held, 0.3f);
+            check.Expect(dims.VertexCount == 5 * perRect && StripInUse(l, 5, held) == (held == 5) && StripInUse(l, 2, held) == (held == 2), $"held set {held} of six: the other five dim, {dims.VertexCount} vertices, want {5 * perRect}");
+        }
+        StripRect(l, 5, out x0, out y0, out x1, out y1);
+        check.Expect(x0 == 1270f && x1 == 1840f && y0 == 253f && y1 == 300f, $"the Ctrl+Shift row's wash (1270,253)-(1840,300): ({x0},{y0})-({x1},{y1})");
+        l.Layout(1f, 3, true, ctrlShift: true);
+        RowBreakRect(l, 0, out x0, out _, out x1, out _);
+        check.Expect(RowBreaks(l) == 1 && x0 == 1268f && x1 == 1270f, $"that row alone: one break along its left edge, 1268..1270: {x0}..{x1}");
+        l.Layout(1f, 3, true, alt: true, ctrlShift: true);
+        RowBreakRect(l, 0, out x0, out _, out x1, out _);
+        RowBreakRect(l, 1, out cx0, out _, out cx1, out _);
+        check.Expect(RowBreaks(l) == 2 && x0 == 685f && x1 == 688f && cx0 == 1268f && cx1 == 1270f, $"with the Alt set's: 685..688 and 1268..1270: {x0}..{x1} and {cx0}..{cx1}");
+        l.Layout(1f, 3, true, caps: true, ctrlShift: true);
+        RowBreakRect(l, 0, out x0, out _, out x1, out _);
+        RowBreakRect(l, 1, out cx0, out _, out cx1, out _);
+        check.Expect(RowBreaks(l) == 2 && x0 == 690f && x1 == 692f && cx0 == 1263f && cx1 == 1270f, $"with the CapsLock set's: 690..692 and 1263..1270: {x0}..{x1} and {cx0}..{cx1}");
+        l.Layout(1f, 2, true, caps: true, alt: true, ctrlShift: true);
+        check.Expect(RowBreaks(l) == 3, $"under two sets: one between the first two, a band over the third and one along its left edge ({RowBreaks(l)})");
+        l.Layout(1f, 3, true, caps: true, alt: true);
         StripRect(l, 4, out x0, out y0, out x1, out y1);
         check.Expect(x0 == 115f && x1 == 685f && y0 == 253f && y1 == 300f, $"the Alt row's wash (115,253)-(685,300): ({x0},{y0})-({x1},{y1})");
         l.Layout(1f, 3, true, caps: true);
@@ -183,10 +212,11 @@ public sealed unsafe partial class QuickbarService
     {
         var flat = new QuickbarLayout();
         var tall = new QuickbarLayout();
-        foreach ((int strips, bool side, bool caps, bool alt) in new[] { (3, true, true, true), (3, true, true, false), (3, true, false, true), (2, true, true, true), (3, false, true, true), (1, true, true, true), (2, false, false, false) })
+        foreach ((int strips, bool side, bool caps, bool alt, bool last) in new[] { (3, true, true, true, false), (3, true, true, false, false), (3, true, false, true, false), (2, true, true, true, false), (3, false, true, true, false), (1, true, true, true, false),
+                 (2, false, false, false, false), (3, true, true, true, true), (3, true, false, false, true), (3, true, false, true, true), (2, true, true, true, true), (1, true, true, true, true) })
         {
-            flat.Layout(1f, strips, side, caps: caps, alt: alt);
-            tall.Layout(1f, strips, side, vertical: true, caps: caps, alt: alt);
+            flat.Layout(1f, strips, side, caps: caps, alt: alt, ctrlShift: last);
+            tall.Layout(1f, strips, side, vertical: true, caps: caps, alt: alt, ctrlShift: last);
             (flat.X, flat.Y, tall.X, tall.Y) = (100.2f, 200.2f, 200.2f, 100.2f);
             int same = 0, all = 0;
             void Turned(bool ok) { all++; if (ok) same++; }
@@ -209,7 +239,7 @@ public sealed unsafe partial class QuickbarService
                 Turned((tx0, ty0, tx1, ty1) == (y0, x0, y1, x1));
             }
             check.Expect(same == all && RowBreaks(tall) == RowBreaks(flat) && tall.AllStrips == flat.AllStrips,
-                         $"vertical, {strips} set(s), side by side {side}, CapsLock's row {caps}, Alt's {alt}: {same} of {all} rects are the horizontal bar's turned");
+                         $"vertical, {strips} set(s), side by side {side}, CapsLock's row {caps}, Alt's {alt}, Ctrl+Shift's {last}: {same} of {all} rects are the horizontal bar's turned");
         }
     }
 
@@ -220,7 +250,7 @@ public sealed unsafe partial class QuickbarService
         try
         {
             _cx = new QuickbarBarState { LooseMode = true, LooseCount = 3 };
-            for (int k = 0; k < QuickbarLayout.Sets; k++) _cx.Loose[k].Layout(1f, 1, false, caps: k == 0, alt: k == 0);
+            for (int k = 0; k < QuickbarLayout.Sets; k++) _cx.Loose[k].Layout(1f, 1, false, caps: k == 0, alt: k == 0, ctrlShift: k == 0);
             int Dimmed(int held)
             {
                 var dim = new VertexBatch(0f, 0f);
@@ -228,9 +258,9 @@ public sealed unsafe partial class QuickbarService
                 return dim.VertexCount / perRect;
             }
             for (int held = 0; held < QuickbarLayout.AllSets; held++)
-                check.Expect(Dimmed(held) == 4 && StripInUse(_cx.Loose[0], 0, held, 0) == (held == 0) && StripInUse(_cx.Loose[1], 0, held, 1) == (held == 1)
+                check.Expect(Dimmed(held) == 5 && StripInUse(_cx.Loose[0], 3, held, 0) == (held == 5) && StripInUse(_cx.Loose[0], 0, held, 0) == (held == 0) && StripInUse(_cx.Loose[1], 0, held, 1) == (held == 1)
                              && StripInUse(_cx.Loose[2], 0, held, 2) == (held == 2) && StripInUse(_cx.Loose[0], 1, held, 0) == (held == 3) && StripInUse(_cx.Loose[0], 2, held, 0) == (held == 4),
-                             $"loose, held set {held} of five: the other four dim ({Dimmed(held)})");
+                             $"loose, held set {held} of six: the other five dim ({Dimmed(held)})");
             _cx.LooseCount = 1;
             _cx.Loose[0].Layout(1f, 1, false);
             check.Expect(Dimmed(0) == 0 && Dimmed(2) == 0, "one loose bar alone never dims");

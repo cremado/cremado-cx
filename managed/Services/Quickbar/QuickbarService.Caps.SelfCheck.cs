@@ -14,9 +14,10 @@ public sealed unsafe partial class QuickbarService
     internal static void CapsSelfCheck(ExtenderLog log)
     {
         var check = new Checker(log, "QuickbarService.Caps.SelfCheck");
-        check.Expect(!QuickbarKnobs.Caps.Default && !QuickbarKnobs.Alt.Default && !QuickbarKnobs.RingSlot.Default, "the CapsLock set, the Alt set and the ring slots are off until the player turns them on");
+        check.Expect(!QuickbarKnobs.Caps.Default && !QuickbarKnobs.Alt.Default && !QuickbarKnobs.CtrlShift.Default && !QuickbarKnobs.RingSlot.Default, "the CapsLock set, the Alt set, the Ctrl+Shift set and the ring slots are off until the player turns them on");
         CapsKeys(check);
         AltKeys(check);
+        CtrlShiftKeys(check);
         CapsRow(check);
         CapsShadow(check);
 
@@ -81,6 +82,34 @@ public sealed unsafe partial class QuickbarService
         check.Expect(NoCloseOnAltF4[^1] == 0 && NoCloseOnAltF4.Length == 31, $"SDL's name for the Alt+F4 switch, 30 letters and its end ({NoCloseOnAltF4.Length})");
     }
 
+    /// <summary>The Ctrl+Shift set's keys are its own only while it is on, and the bar lights it only for the two keys together.</summary>
+    private static void CtrlShiftKeys(Checker check)
+    {
+        Knob<string> shift = QuickbarKnobs.Keys[1], row = QuickbarKnobs.Keys[QuickbarLayout.CtrlShiftSet];
+        (string shiftWas, string rowWas, bool was) = (shift.V, row.V, QuickbarKnobs.CtrlShift.V);
+        try
+        {
+            shift.Set("Shift+f");
+            row.Set("Ctrl+Shift+f Shift+Ctrl+g");
+            QuickbarKnobs.CtrlShift.Set(false); KeysChanged();
+            check.Expect(_cx.Keys.Match('f', QuickbarKeys.Ctrl | QuickbarKeys.Shift) == -1 && _cx.Keys.Match('f', QuickbarKeys.Shift) == 12 && !_cx.Keys.Wants('g'), "off, the Ctrl+Shift set binds nothing");
+            QuickbarKnobs.CtrlShift.Set(true); KeysChanged();
+            check.Expect(_cx.Keys.Match('f', QuickbarKeys.Ctrl | QuickbarKeys.Shift) == 60 && _cx.Keys.Match('g', QuickbarKeys.Ctrl | QuickbarKeys.Shift) == 61 && _cx.Keys.Match('f', QuickbarKeys.Shift) == 12
+                         && _cx.Keys.Match('f', QuickbarKeys.Ctrl) == -1, "on, Ctrl+Shift+f is its first button, Shift+Ctrl+g its second, and Shift+f is still the Shift set's");
+        }
+        finally
+        {
+            shift.Set(shiftWas); row.Set(rowWas); QuickbarKnobs.CtrlShift.Set(was);
+            KeysChanged();
+        }
+        check.Expect(QuickbarKnobs.DefaultKeys[QuickbarLayout.CtrlShiftSet].Split(' ').Length == QuickbarLayout.Slots, "it has twelve keys from the start");
+        // KMOD_LSHIFT 1, KMOD_RSHIFT 2, KMOD_LCTRL 0x40, KMOD_RCTRL 0x80, KMOD_LALT 0x100
+        check.Expect(HeldSet(0x41, alt: true, ctrlShift: true) == 5 && HeldSet(0x82, alt: false, ctrlShift: true) == 5 && HeldSet(0x141, alt: true, ctrlShift: true) == 5,   // not-an-offset: SDL's modifier bits
+                     "Ctrl and Shift held, on either side, light it while it is on the bar");
+        check.Expect(HeldSet(0x41, alt: true) == 1 && HeldSet(1, alt: true, ctrlShift: true) == 1 && HeldSet(0x40, alt: true, ctrlShift: true) == 2 && HeldSet(0x100, alt: true, ctrlShift: true) == 4 && HeldSet(0, alt: true, ctrlShift: true) == 0,   // not-an-offset: SDL's modifier bits
+                     "off, Shift goes before Ctrl as ever; and one key alone is that key's");
+    }
+
     /// <summary>Three sets side by side at (100, 200), locked: the row's cells are the middle set's columns, from y 252.5.</summary>
     private static void CapsRow(Checker check)
     {
@@ -104,6 +133,9 @@ public sealed unsafe partial class QuickbarService
                 _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true);
                 check.Expect(SlotAt(110, 270, nuiCovers: false) == 48 && SlotAt(676, 270, nuiCovers: false) == 59 && SlotAt(700, 270, nuiCovers: false) == 36, "the Alt set's row is buttons 48 to 59, up to the other");
                 check.Expect(SlotShown(48, out x0, out y0, out y1) == _cx.Layout && x0 == 103.75f && y0 == 252.5f && y1 == 297.5f, $"button 48 is drawn at (103.75, 252.5..297.5): ({x0}, {y0}..{y1})");
+                _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true, ctrlShift: true);
+                check.Expect(SlotAt(1256, 270, nuiCovers: false) == 60 && SlotAt(1829, 270, nuiCovers: false) == 71 && SlotAt(1254, 270, nuiCovers: false) == 47 && SlotAt(1800, 220, nuiCovers: false) == 35, "the Ctrl+Shift set's row is buttons 60 to 71, under the last set");
+                check.Expect(SlotShown(60, out x0, out y0, out y1) == _cx.Layout && x0 == 1258.75f && y0 == 252.5f && y1 == 297.5f, $"button 60 is drawn at (1258.75, 252.5..297.5): ({x0}, {y0}..{y1})");
                 LooseRows(check);
             });
         }
@@ -149,10 +181,11 @@ public sealed unsafe partial class QuickbarService
 
         // CapsLock's row is (677.5, 252.5)-(1252.5, 301.25); with the Alt set's the two are one from the bar's left edge, 100.
         // A vertical bar's is all that with x and y changed about.
-        foreach ((bool alt, bool turned) in new[] { (false, false), (true, false), (false, true), (true, true) })
+        // The Ctrl+Shift set's row goes on to the bar's right end, 1830, where the shadow is the rows' own from the bar's side on.
+        foreach ((bool alt, bool turned, bool last) in new[] { (false, false, false), (true, false, false), (false, true, false), (true, true, false), (true, false, true), (true, true, true) })
         {
-            float left = alt ? 100f : 677.5f;
-            l.Layout(1f, 3, true, grip: false, vertical: turned, caps: true, alt: alt);
+            (float left, float right) = (alt ? 100f : 677.5f, last ? 1830f : 1252.5f);
+            l.Layout(1f, 3, true, grip: false, vertical: turned, caps: true, alt: alt, ctrlShift: last);
             (l.X, l.Y) = turned ? (200f, 100f) : (100f, 200f);
             var cut = new VertexBatch(0f, 0f);
             DrawBarShadow(cut, l, 1f);
@@ -161,10 +194,10 @@ public sealed unsafe partial class QuickbarService
             for (int i = 0; i + 1 < v.Length; i += VertexBatch.Floats)
             {
                 (float x, float y) = turned ? (v[i + 1], v[i]) : (v[i], v[i + 1]);
-                if (y >= 252.5f && y < 301f && x > left + 0.1f && x < 1252.4f) clear = false;
-                ends |= y == 252.5f && x == 1252.5f;
+                if (y >= 252.5f && y < 301f && x > left + 0.1f && x < right - 0.1f) clear = false;
+                ends |= y == 252.5f && x == right;
             }
-            check.Expect(clear && ends, $"the bar's shadow on the rows' side starts again past them and none falls on them (the Alt set's {alt}, vertical {turned})");
+            check.Expect(clear && (ends || last), $"the bar's shadow on the rows' side starts again past them and none falls on them (the Alt set's {alt}, the Ctrl+Shift set's {last}, vertical {turned})");
         }
     }
 }

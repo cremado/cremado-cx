@@ -478,12 +478,12 @@ public sealed unsafe partial class QuickbarService
     }
 
     /// <summary>The held modifier's set as the stock bar picks it (<c>UpdateQuickBarAppearance</c>): Shift, else Ctrl, else plain;
-    /// CapsLock's own before them, Alt's, while it is on the bar, after them.</summary>
+    /// CapsLock's own before them, and Ctrl+Shift's, while it is on the bar, when both are held; Alt's, while that is, after them.</summary>
     private static int HeldSet()
-        => RustHost.UiCapsHeld() ? QuickbarLayout.CapsSet : HeldSet(EngineFn.SdlGetModState != null ? EngineFn.SdlGetModState() : 0, AltShown);
+        => RustHost.UiCapsHeld() ? QuickbarLayout.CapsSet : HeldSet(EngineFn.SdlGetModState != null ? EngineFn.SdlGetModState() : 0, AltShown, CtrlShiftShown);
 
-    internal static int HeldSet(int mods, bool alt)
-        => (mods & SdlKeymod.Shift) != 0 ? 1 : (mods & SdlKeymod.Ctrl) != 0 ? 2 : alt && (mods & SdlKeymod.LAlt) != 0 ? QuickbarLayout.AltSet : 0;
+    internal static int HeldSet(int mods, bool alt, bool ctrlShift = false)
+        => ctrlShift && (mods & SdlKeymod.Shift) != 0 && (mods & SdlKeymod.Ctrl) != 0 ? QuickbarLayout.CtrlShiftSet : (mods & SdlKeymod.Shift) != 0 ? 1 : (mods & SdlKeymod.Ctrl) != 0 ? 2 : alt && (mods & SdlKeymod.LAlt) != 0 ? QuickbarLayout.AltSet : 0;
 
     private static void DrawBar()
     {
@@ -888,7 +888,8 @@ public sealed unsafe partial class QuickbarService
             QuickbarLayout l = _cx.Layout;
             if (vert != l.Vertical) CancelMovers();
             l.Layout(size, rows, QuickbarKnobs.Arrange.V == QuickbarKnobs.SideBySide, grip: grip,
-                     gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert, caps: CapsShown, alt: AltShown);
+                     gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert, caps: CapsShown, alt: AltShown,
+                     ctrlShift: CtrlShiftShown);
             RustHost.QuickbarLooseDefaultPos(0, vert, vw, vh, l.FullW, l.FullH, 0f, l.S, out float defX, out float defY);
             PlaceBar(QuickbarKnobs.Placement, l, vw, vh, defX, defY);
             fontScale = l.S;
@@ -901,7 +902,7 @@ public sealed unsafe partial class QuickbarService
                 bool vert = QuickbarKnobs.IsLooseVertical(k);
                 QuickbarLayout l = _cx.Loose[k], plain = _cx.Loose[0];
                 l.Layout(size, 1, sideBySide: false, grip: grip, gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert,
-                         caps: k == 0 && CapsShown, alt: k == 0 && AltShown);   // CX's own sets hang on the plain bar
+                         caps: k == 0 && CapsShown, alt: k == 0 && AltShown, ctrlShift: k == 0 && CtrlShiftShown);   // CX's own sets hang on the plain bar
                 RustHost.QuickbarLooseDefaultPos(k, vert, vw, vh, l.W, l.H, vert ? gapX : gapY, l.S, out float defX, out float defY);
                 if (vert == plain.Vertical) { defX -= plain.FullW - plain.W; defY -= plain.FullH - plain.H; }   // whose rows push the default stack along
                 PlaceBar(QuickbarKnobs.LoosePlacements[k], l, vw, vh, defX, defY);
