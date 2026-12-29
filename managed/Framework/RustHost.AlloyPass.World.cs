@@ -14,7 +14,7 @@ internal struct RustAlloyWorldColors { private ColorAttachment _e; }
 /// blocks' sizes, the deferred walk's surface record, and what the pipelines are made with (the coverage samples, the
 /// reflection record's second lane as a <c>Format</c>, depth clamp, the <c>CompareOp</c>), whether it is the depth
 /// prepass, which pass it is (<c>cx_alloy::world::kind</c>), whether the shim opens the render pass around it, the
-/// viewport's origin, and the screen's <c>Format</c> (for a pass over the screen).</summary>
+/// viewport's origin, the screen's <c>Format</c> (for a pass over the screen), and the glow layer's shading rate.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RustAlloyWorldFrame
 {
@@ -26,8 +26,8 @@ internal struct RustAlloyWorldFrame
     public ImageBinding LightRec;
     public byte Samples, SsrRecW, DepthClamp, Indirect, Compare, Prepass, Kind, Inside;
     public int ViewportX, ViewportY;
-    public byte Screen;
-    private byte _p0, _p1, _p2;
+    public byte Screen, GlowRate;
+    private byte _p0, _p1;
     public float BiasFactor, BiasUnits;
     private int _p3;
 }

@@ -19,6 +19,8 @@ const RIPPLE: u32 = 1 << 10;
 const ENCODE: u32 = 1 << 11;
 const OWN_TGA: u32 = 1 << 12;
 const CUT: u32 = 1 << 13;
+const EYES: u32 = 1 << 14;
+const WHOLE: u32 = 1 << 15;
 
 const COMPRESSED: u32 = 1;
 const GEN_MIPS: u32 = 1 << 1;
@@ -115,6 +117,7 @@ pub unsafe extern "C" fn cxrs_tex_decode(raw: *const u8, raw_len: usize, ask: *c
     let ask = Ask {
         resref: unsafe { bytes_from_raw(a.resref, a.resref_len as usize) },
         plt: on(PLT),
+        eyes: on(EYES),
         tga: on(TGA),
         preview: on(PREVIEW),
         cuts: on(CUTS),
@@ -126,6 +129,7 @@ pub unsafe extern "C" fn cxrs_tex_decode(raw: *const u8, raw_len: usize, ask: *c
         urgent: on(URGENT),
         ripple: on(RIPPLE),
         cut: on(CUT),
+        whole: on(WHOLE),
         grid_x: a.grid_x,
         grid_y: a.grid_y,
         encode: on(ENCODE),

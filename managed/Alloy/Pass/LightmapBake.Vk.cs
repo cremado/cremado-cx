@@ -73,6 +73,9 @@ internal static unsafe partial class LightmapBake
         public bool ReadsRefused;
         /// <summary>The frames since anything last needed the scratch.</summary>
         public int ScratchIdle;
+        /// <summary>The ladder's scratch rung came while a page or a readback held the scratch, which then goes once the
+        /// bake is idle.</summary>
+        public bool FreeDue;
         /// <summary>The device bytes the last scratch made took, as the allocator counted them.</summary>
         public long ScratchTook;
         /// <summary>The page column the scratch's column 0 holds for the page open now, and whether a page waits for
@@ -194,9 +197,10 @@ internal static unsafe partial class LightmapBake
         finally { _vkb.Cl = null; _allocRun += AllocMark.TelemetryBytes() - a0; }
     }
 
-    /// <summary>Once a frame: nothing has needed the scratch for <see cref="ScratchIdleFrames"/>, or all that is left to
-    /// bake waits for a page, and the scratch is room the page pool could grow into. Never in the frame that landed a
-    /// page: its list, not yet submitted, names the scratch.</summary>
+    /// <summary>Once a frame: nothing has needed the scratch for <see cref="ScratchIdleFrames"/> (never, while
+    /// <c>lightmap.scratchkeep</c> keeps it), or the ladder's rung left it due, or all that is left to bake waits for a page
+    /// and the scratch is room the page pool could grow into. Never in the frame that landed a page: its list, not yet
+    /// submitted, names the scratch.</summary>
     private static bool ScratchDone()
     {
         BakeVkState s = _vkb;
@@ -207,7 +211,10 @@ internal static unsafe partial class LightmapBake
             s.ScratchIdle = 0;
             return false;
         }
-        return ++s.ScratchIdle >= ScratchIdleFrames || waits && s.Scratched && s.ScratchIdle > 1;
+        // a free the rung left due lapses once the ladder gives the half back
+        if (s.FreeDue && !VramLadder.HalfScratch) s.FreeDue = false;
+        return ++s.ScratchIdle >= ScratchIdleFrames && !Lightmap.ScratchKeep.V
+            || (waits || s.FreeDue) && s.Scratched && s.ScratchIdle > 1;
     }
 
     /// <summary><see cref="VkLmReadyCheck"/>, made once: checking lightmap programs allocates no delegate.</summary>
@@ -250,8 +257,13 @@ internal static unsafe partial class LightmapBake
     /// <summary>The face size the bake renders its static cubes at: the one <c>shadow.cubesize</c> names, lowered or not.</summary>
     internal static int BakeCubeSize => Math.Max(VramLadder.CubeNamed, 64);
 
-    /// <summary>The ladder's scratch rung: the scratch goes now if no page is open and no readback is in flight.</summary>
-    internal static void FreeIdleScratch() => VkFreeScratch();
+    /// <summary>The ladder's scratch rung: the scratch goes now if no page is open and no readback is in flight, else once
+    /// the bake is idle (<see cref="ScratchDone"/>), whatever <c>lightmap.scratchkeep</c> says.</summary>
+    internal static void FreeIdleScratch()
+    {
+        _vkb.FreeDue = _vkb.Scratched;
+        VkFreeScratch();
+    }
 
     /// <summary>A page is waiting for room for its scratch, and the area draws with the lightmaps it has.</summary>
     internal static bool ScratchWaits => _vkb.Waits;
@@ -280,6 +292,7 @@ internal static unsafe partial class LightmapBake
         if (st == RustHost.PassReady)
         {
             s.ScratchTook = vk.Allocations.Bytes - before;
+            FrameZones.Flag(FrameZones.Spike.ScratchMade);
             if (s.Waits) _log?.Always($"LightmapBake: {ScratchRoomTag} -- the waiting bake goes on with its {cols}-column scratch");
             s.Waits = false;
             return true;
@@ -314,11 +327,13 @@ internal static unsafe partial class LightmapBake
     {
         BakeVkState s = _vkb;
         if (s.Dev == null || _bakePage >= 0 || s.ReadQueued || s.Draining) return;
+        s.FreeDue = false;
         s.ScratchIdle = 0;
         bool had = s.Scratched;
         RustAlloyLightmapOut o;
         fixed (RustAlloyLightmapView* v = &s.View) RustHost.cxrs_alloy_lightmap_free_scratch(s.Dev.Handle, v, &o);
         if (!had) return;
+        FrameZones.Flag(FrameZones.Spike.ScratchFreed);
         CasterPass.VkDropBakeCubes();
         _log?.Info("LightmapBake: the bake's scratch, cubes and readback buffer freed until the next bake");
     }

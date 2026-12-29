@@ -47,6 +47,9 @@ public struct FrameHoist
     public int PlaceableLights;
     /// <summary>The area's lightning chance (0..100), read off <c>CNWCArea</c> on the game thread.</summary>
     public byte ChanceLightning;
+    /// <summary>The global <c>shadowalpha</c>: the area's Shadow Opacity / 100, which the day/night machine scales to 0
+    /// across a transition's midpoint and to 40% in a lightning flash. 1 where the symbol did not resolve.</summary>
+    public float ShadowAlpha;
     /// <summary>What the CX sky does to an outdoor area under it: the light of its aurora and nebulae, linear, for the
     /// ambient, and how far one sees in its bank of fog, in metres (0: none). Off the sky last drawn, a frame late.</summary>
     public Vector3 SkyLight;
@@ -59,6 +62,7 @@ public struct FrameHoist
     internal static void Fold(ref FrameHoist h)
     {
         h.RadiusMult = SceneInputs.LatchAtten();
+        h.ShadowAlpha = ShadowAlphaNow();
         CNWCArea a = SceneInputs.CurrentArea();
         h.Area = a.Ptr;
         h.HaveArea = !a.IsNull;
@@ -93,6 +97,19 @@ public struct FrameHoist
 
     /// <summary><c>CNWCArea</c> flags bit 0: the area is interior/underground, so it has no sun.</summary>
     private const uint InteriorFlag = 1;
+
+    /// <summary>Where <c>shadowalpha</c> lives, resolved once at the first fold (a name export on both OSes).</summary>
+    private sealed unsafe class ShadowAlphaState { public float* At; public bool Asked; }
+    private static readonly ShadowAlphaState _shadowAlpha = new();
+
+    /// <summary>This frame's <c>shadowalpha</c>, clamped to 0..1; 1 when the symbol did not resolve or holds no number.</summary>
+    private static unsafe float ShadowAlphaNow()
+    {
+        ShadowAlphaState s = _shadowAlpha;
+        if (!s.Asked) { s.Asked = true; s.At = (float*)Native.Sym(SymbolMap.ShadowAlpha); }
+        float a = s.At != null ? *s.At : 1f;
+        return float.IsFinite(a) ? Math.Clamp(a, 0f, 1f) : 1f;
+    }
 
     private static Vector3 Triple(Span<float> c) => new(c[0], c[1], c[2]);
 

@@ -277,6 +277,9 @@ internal static unsafe partial class GuiPassVk
         if (!s.ReloadWanted) return (0, 0, 0);
         if (s.Dev != vk) return (0, 0, 0);
         s.ReloadWanted = false;
+        // R1 b9: a hot reload the GUI pass runs first (the main menu, where no world frame runs) reads the player's folders and
+        // the kept texts again, as the world's reload does in Programs.DropSpliced
+        if (!fromWorldReload && Programs.State.ShaderReloadWanted) ShaderResource.ClearCache();
         foreach (GuiContent.VkPair? pair in s.Content.Values)
             pair?.Release(vk);
         s.Content.Clear();

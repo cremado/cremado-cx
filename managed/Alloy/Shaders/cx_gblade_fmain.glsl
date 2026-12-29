@@ -36,8 +36,9 @@ void main()
     // the shadow is the one its root took in the vertex stage (cx_grassshade.glsl), faded in before the taps stop.
     float sh = near ? mix(CxSunShadow(vWorld, faceforward(N, -uAreaDir, N), 1.0, abs(ndlRaw)), vSun, CxGrassRootShade(vDist)) : vSun;
     if (uViz == 3) { frag = vec4(vec3(sh), 1.0); return; }
+    float shLit = CxSunFill(sh);   // the night fill's diffuse share; the glint keeps the shadow's own
     // a little wrap: a blade is thin, light reaches past its terminator
-    vec3 sun = uAreaDiffuse * clamp((ndlRaw + 0.3) / 1.3, 0.0, 1.0) * sh;
+    vec3 sun = uAreaDiffuse * clamp((ndlRaw + 0.3) / 1.3, 0.0, 1.0) * shLit;
     vec3 point = uVLit != 0 ? vLight : ((uLit != 0 && near) ? CxClusteredDiffuse(vWorld, N, vDepth) : vec3(0.0));
     // backlit: the sun behind the field shines THROUGH it, tinted by the blade, strongest toward the tip
     float back = pow(clamp(dot(-V, uAreaDir), 0.0, 1.0), 4.0) * uLook.x * (0.35 + 0.65 * vRoot);
@@ -46,7 +47,7 @@ void main()
     float ao = mix(1.0 - uRootAo, 1.0, sqrt(vRoot));
     float skyView = CxSkyView(vWorld, CX_SKY_UP);
     vec3 lit = albedo * (CxLitFloor(uAreaAmbient * vMatAmb * skyView + point * vMatDif) * ao
-                        + (sun * ao + uAreaDiffuse * sh * back) * vMatDif);
+                        + (sun * ao + uAreaDiffuse * shLit * back) * vMatDif);
     vec3 bMul = vec3(1.0);
     float bSpec = 1.0, bHaze = 0.0;
     if (uBorderBox.z > 0.5 && CxBorderDist(vWorld) > 0.0) CxBorderTerms(vWorld, bMul, bSpec, bHaze);

@@ -29,7 +29,8 @@ pub struct ResolvePush {
     pub sky_raw: i32,
     /// 1: no dome was drawn this frame.
     pub sky_bare: i32,
-    /// 1: the depth input holds the sky's coverage of the pixel.
+    /// Bit 0: the depth input holds the sky's coverage of the pixel. Bit 1: the target's alpha is written 1 (DLSS rebuilds the
+    /// colour alone).
     pub sky_cover: i32,
     /// 1: the volumetric fog already lies on bare sky.
     pub sky_fogged: i32,

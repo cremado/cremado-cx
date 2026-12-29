@@ -96,6 +96,10 @@
                                 * CxSpecOcclusion(NoV, occl, cxCoatRough) * uProbeGain, 1.0));
         }
         wxTransmit = 1.0 - max(max(reflW.r, max(reflW.g, reflW.b)), reflFilm.r) * wxFilm;
+        // weather.puddlelayer: the light a film's mirrored sky took (cx_wx_litprobe), per unit of the weight the record
+        // below carries: the fog, dissolve and silhouette scale both, so the reflections' resolve takes back what was added
+        if (cxReflSky > 0.0)
+            cxReflSky /= max(max(max(reflW.r, max(reflW.g, reflW.b)) * ((1.0 - envMix) * reflShade), reflFilm.r), 1e-6);
     }
     specLight *= cxBorderSpec;
     reflW *= cxBorderSpec;
@@ -253,7 +257,15 @@
     if (uViz == 43) lit = cxLm;
     if (uViz == 52) lit = cxLightFrom * 0.5;   // through the blend/OIT tail, so a decal shows at its own coverage
 #endif
-    vec4 outC = vec4(CxDisplayOverlays(CxFogReveal(lit * kh, vWorld, vDepth, d.ext2.w)), coverage * d.rot.w);
+    float cxOutA = coverage * d.rot.w;
+#if defined(CX_CONTENT_PROGRAM) && !defined(CX_DEFERRED) && !defined(CX_DEPTH_ONLY) && !defined(CX_CAST) && !defined(CX_DECAL_WRITE) && !defined(CX_GUI_TWIN) && !defined(CX_GLASS)
+    // #484: a faded part (a hiding character) whose content stage hands back its own coverage draws in the redraw after the
+    // resolve, each layer writing depth and hiding the ones behind it; coverage times the fade left a hair card's strands
+    // and a plume's feathers at a tenth to a third, and the head read bald. Its kept texels take the fade itself, as the
+    // face's do; a softer edge keeps its own. The ghost divide above is the fade's, so the highlights still match.
+    if ((uOitGob & CX_BLEND_GHOST) != 0) cxOutA = min(coverage, d.rot.w);
+#endif
+    vec4 outC = vec4(CxDisplayOverlays(CxFogReveal(lit * kh, vWorld, vDepth, d.ext2.w)), cxOutA);
 #ifdef CX_GLASS
     {
         // The copy already holds the fog of the whole ray, so the glass takes its share of what stood behind it alone:

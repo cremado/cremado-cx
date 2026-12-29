@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(unsafe { cxrs_alloy_ssr_planar(null, 8, 8, 2, 1, &mut o) }, failed);
         assert_eq!(unsafe { cxrs_alloy_ssr_begin(null, &f, &mut o) }, failed);
         assert_eq!(unsafe { cxrs_alloy_ssr_record(null, &f, &mut o) }, failed);
-        assert_eq!((cxrs_alloy_ssr_abi_size(0), cxrs_alloy_ssr_abi_size(1), cxrs_alloy_ssr_abi_size(2)), (28, 280, 52));
+        assert_eq!((cxrs_alloy_ssr_abi_size(0), cxrs_alloy_ssr_abi_size(1), cxrs_alloy_ssr_abi_size(2)), (28, 304, 52));
         assert_eq!(cxrs_alloy_ssr_abi_size(3), 0);
     }
 }

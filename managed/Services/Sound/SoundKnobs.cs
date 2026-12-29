@@ -9,7 +9,7 @@ namespace CX.Services.Sound;
 internal static class SoundKnobs
 {
     internal static readonly KnobGroup G;
-    internal static readonly Knob<bool> Enabled, Crossfade, Pathing, PitchVariance, RandomStart, Fix3d, Compressor, Limiter, PlaceLoops;
+    internal static readonly Knob<bool> Enabled, Crossfade, SongCarry, Pathing, PitchVariance, RandomStart, Fix3d, Compressor, Limiter, PlaceLoops;
     internal static readonly Knob<int> Output, Layout, Occlusion, Reverb, Curve, Rays, Bounces, Order, DupCap, Voices3d, Voices2d, MuteBackground;
     internal static readonly Knob<float> ReverbDb, RainDb, Duration, Rolloff, Taper, Air, Detune, DriftDb, Normalize, ShelfDb, DuckDb, Master, Ui;
     internal static readonly Knob<float> Ambient, Footsteps, Combat, Spells, Voices, Other;
@@ -63,6 +63,10 @@ internal static class SoundKnobs
         Crossfade = G.Toggle("crossfade", "Crossfade music & ambience", true, Tier.Advanced,
             help: "Smoothly blends new music and area ambience in while the previous track fades out, also from one area to the "
                 + "next: rain that falls in both plays on through the load.");
+        // Our fork (2026-12-28): off, so an area's song never plays on into the next one; upstream carries it like the rain.
+        SongCarry = G.Toggle("songcarry", "Songs cross areas", false, Tier.Advanced,
+            help: "On, an area's music plays on through the load and fades out in the next area. Off, it ends with its area. "
+                + "Rain and ambience carry on either way, by Crossfade music & ambience.");
 
         G.Section("Output device");
         Output = G.Dropdown("output", "Audio output", new[] { OutAuto, OutHeadphones, OutSpeakers }, OutAuto,

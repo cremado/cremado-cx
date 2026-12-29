@@ -28,6 +28,10 @@ public sealed class DepthConvention : DiagnosticAnalyzer
         "/managed/Alloy/AlloyRenderer.VkGrass.cs", "/managed/Alloy/AlloyRenderer.VkColour.cs",
         "/managed/Alloy/Golden/GpuGolden.ReversedZApprovedExamples.SelfCheck.cs",
         "/managed/Alloy/Golden/GpuGolden.DeferredRig.cs",
+        // Ours (shadow.nightfill): a moon cascade with a caster, sampled through the receiver's compare in the bake's convention
+        "/managed/Alloy/Golden/GpuGolden.NightFill.SelfCheck.cs",
+        // Ours (shadow.headskin): a lamp cube and a sun cascade holding a head, sampled through the receivers' compare in the bake's convention
+        "/managed/Alloy/Golden/GpuGolden.HeadSkin.SelfCheck.cs",
     };
 
     /// <summary>The backend, which maps every comparison and records every clear without knowing whose depth it is.</summary>

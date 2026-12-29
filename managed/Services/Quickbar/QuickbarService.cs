@@ -107,11 +107,12 @@ public sealed unsafe partial class QuickbarService : IExtenderService
     /// <summary>The in-game frame tick (this window's content-draw): refresh viewport, the GUI scale, the compass, and -- when a knob or the viewport moved -- reposition the quickbar and rebuild the chrome.</summary>
     private static void Tick(float guiScale)
     {
-        RustHost.QuickbarRefreshViewport(out _, out _);
+        RustHost.QuickbarRefreshViewport(out int vpW, out _);
 
         if (System.Math.Abs(guiScale - _guiScale) > 0.001f) { _guiScale = guiScale; RustHost.QuickbarMarkDirty(); }
 
         ApplyCompass();
+        if (_cx.Armed) { CapsTick(); RingsTick(); CompassTick(vpW); }
 
         bool gridOn = WindowSnap.GridShown; int gridPx = UiKnobs.GridPx.V;
         if (gridOn != _gridOn || gridPx != _gridPx) { _gridOn = gridOn; _gridPx = gridPx; RustHost.QuickbarMarkDirty(); }
@@ -126,6 +127,12 @@ public sealed unsafe partial class QuickbarService : IExtenderService
         _compassApplied = true;
         _extraFrames = Array.Empty<RenderFrame>();
         QuickbarNative.ClearSpellCache();
+        ArmCaps(CapsPlain);
+        CapsFrame();
+        HoldAltF4();
+        if (GameGate.InModule) FollowSet(shown: false, Environment.TickCount64); else _caps.Who = "";
+        RingsSleep();
+        CompassSleep();
     }
 
     /// <summary>The quickbar rect for window snapping: the CX bar's (or its primary loose row), or the stock button bar at the active GUI scale.

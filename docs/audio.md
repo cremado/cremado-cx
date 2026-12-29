@@ -130,6 +130,8 @@ the new area is heard. The rules are `cx_core`'s `sound_carry`, the hooks `sound
 - **Streams.** The playing Internal goes to the spare with no fade armed, which the mute leaves playing. If the new area
   starts the same file, the engine's handle gets that Internal back, so the bed or the track never restarts; else it fades
   out over 1.5 s.
+- **Songs** (our fork). The music ends with its area unless `sound.songcarry` is on: it is left to the engine, which stops it
+  with the area. Upstream carries it like the bed.
 - **Area-wide loops** (a sound object with no position: groups 2 and 19, looping). Before the engine stops its source, CX
   starts one of its own on the same buffer at the same sample, and keeps the buffer from being deleted. If the new area
   plays the same resref, the engine's source is set to the carried one's sample and the carried one gives only the gain the

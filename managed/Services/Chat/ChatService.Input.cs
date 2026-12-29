@@ -36,10 +36,10 @@ public sealed unsafe partial class ChatService
             if (!ReferenceEquals(w, sink.Exclude)) sink.Add(w.X, w.Y, w.W, w.H);
     }
 
-    /// <summary>The framework Window mouse-button delegate: pointer press/release, true when it lands on any chat
-    /// window so the WM shell consumes it instead of the 3D world. The focused window is checked first (it owns
-    /// the typing strip and a channel list that can stack past its frame), then the rest in reverse draw order. A press that
-    /// moves typing to another tab or window swaps the unsent lines (<c>chat.drafts</c>).</summary>
+    /// <summary>The framework Window mouse-button delegate: pointer press/release, true when a chat window takes it
+    /// (<see cref="ChatWindow.TakesPress(float, float)"/>) so the WM shell keeps it from the 3D world; a press on a window's
+    /// empty background goes to the world. The focused window is asked first (its strip and channel list can stack past
+    /// its frame). A press that moves typing to another tab or window swaps the unsent lines (<c>chat.drafts</c>).</summary>
     public static bool OnMouseButton(bool down, int button, int x, int y)
     {
         if (down && VoiceMenu.Covers(x, y)) return false;
@@ -50,7 +50,9 @@ public sealed unsafe partial class ChatService
 
     private static bool MouseButton(bool down, int button, int x, int y)
     {
-        if (_layout == null || !GameGate.InGame || button != 1) return false;
+        if (_layout == null || !GameGate.InGame) return false;
+        if (button == UiInputService.SdlButtonRight) return RightPress(down, x, y);
+        if (button != 1) return false;
         ChatWindow? fwin = _focused;
         if (fwin == null) return false;
         if (down && !_mdiag)
@@ -178,6 +180,7 @@ public sealed unsafe partial class ChatService
     {
         bool held = _editPress || _anyTabDrag;
         _editPress = _editDrag = false;
+        _ign.RightTaken = false;   // a right press a portrait's menu took: its release is not coming either
         _anyTabDrag = false;
         bool settingsHeld = _settings.Panel.SliderDragging || _settings.Panel.Moving;
         _settings.Panel.CancelDrags();
@@ -210,11 +213,11 @@ public sealed unsafe partial class ChatService
         return placed;
     }
 
-    /// <summary>A press over a window other than the focused one focuses it; its index, or -1 when the press is over
-    /// the focused window or none.</summary>
+    /// <summary>A press another window takes focuses it (<see cref="ChatLayout.PressAt(float, float)"/>); its index, or -1
+    /// when the press is the focused window's, lands on the empty background of the window on top there, or on none.</summary>
     internal static int FocusAt(ChatLayout layout, float x, float y)
     {
-        int hit = layout.WindowAt(x, y);
+        int hit = layout.PressAt(x, y);
         if (hit < 0 || hit == layout.FocusedIndex) return -1;
         layout.FocusedIndex = hit;
         return hit;
@@ -274,7 +277,7 @@ public sealed unsafe partial class ChatService
                              winIndex: index, windows: _layout.Windows);
             Rebuild(); return true;
         }
-        // Portrait click: intercept before ChatWindow.MouseDown (which would consume it as a body no-op).
+        // Portrait click: intercept before ChatWindow.MouseDown, which would take it as a no-op.
         if (TryPortraitClick(win, index, x, y)) return true;
         bool cd = win.MouseDown(x, y);
         if (cd)
@@ -286,31 +289,23 @@ public sealed unsafe partial class ChatService
         return cd;
     }
 
-    /// <summary>Portrait click → tell flow: the line's sender (<see cref="TellTarget.OfLine"/>) gets the Tell
-    /// entry path, a pinned tab or the <c>/tp "Player" </c> prefill vanilla's own portrait click writes.
-    /// Returns true if the click landed on a portrait and was consumed.</summary>
+    /// <summary>Portrait click → tell flow: the line's sender (<see cref="Speaker"/>) gets the Tell entry path, a pinned tab
+    /// or the prefill vanilla's own portrait click writes; chat says so when nothing reaches them any more. Only a portrait
+    /// still showing counts (<see cref="ChatWindow.PortraitAt"/>). Returns true if the click landed on one and was consumed.</summary>
     private static bool TryPortraitClick(ChatWindow win, int winIndex, int x, int y)
     {
-        PortraitHit[] ph = win.PortraitHits;
-        for (int i = 0; i < ph.Length; i++)
+        if (win.PortraitAt(x, y, DateTime.UtcNow, out PortraitHit h) < 0) return false;
+        Speaker who = Speaker.Of(h, _playerResolver);
+        if (SaidLost(who)) return true;
+        if (who.Player != null)
         {
-            var h = ph[i];
-            if (h.TipOnly) continue;
-            if (x >= h.X && x < h.X + h.W && y >= h.Y && y < h.Y + h.H)
-            {
-                (string? name, uint? pid) = TellTarget.OfLine(h.Speaker, h.PlayerId, _playerResolver);
-                if (name != null)
-                {
-                    _layout!.FocusedIndex = winIndex;
-                    if (pid is uint live && _playerResolver?.CreatureOf(live) is uint creature)
-                        NotifyGuiEvent(GuiEventChatLogPortrait, 0, creature);
-                    StartTellTo(name, pid, nameIsPlayer: true);
-                }
-                else _log?.Info($"[chat] portrait click: pid=0x{h.PlayerId:x} names no player (roster {_playerResolver?.OnlineNames().Count ?? -1})");
-                return true;
-            }
+            _layout!.FocusedIndex = winIndex;
+            if (who.Id is uint live && _playerResolver?.CreatureOf(live) is uint creature)
+                NotifyGuiEvent(GuiEventChatLogPortrait, 0, creature);
+            StartTellTo(who.Player, who.Id, nameIsPlayer: true);
         }
-        return false;
+        else _log?.Info($"[chat] portrait click: pid=0x{h.PlayerId:x} names no player (roster {_playerResolver?.OnlineNames().Count ?? -1})");
+        return true;
     }
 
     /// <summary>Open a new window: <paramref name="copyFrom"/>'s look (the panel's "Copy this window") or the
@@ -375,25 +370,20 @@ public sealed unsafe partial class ChatService
         if ((uint)fi < (uint)wins.Length && (wins[fi].TakesPointer(x, y) || fiDrag)) newHover = fi;
         else for (int i = wins.Length - 1; i >= 0; i--)
             if (wins[i].TakesPointer(x, y) || (wins[i].Dragging && !wins[i].TabDragActive)) { newHover = i; break; }
-        // Portrait hover: hit-test the topmost window's portrait rects for a highlight.
+        // Portrait hover: the topmost window's portrait still showing under the pointer, for a highlight and the name tip.
+        System.DateTime hnow = System.DateTime.UtcNow;
         int oldPortraitHover = -1;
         int newPortraitHover = -1;
         if (newHover >= 0 && (uint)newHover < (uint)wins.Length)
         {
             oldPortraitHover = wins[newHover].HoveredPortrait;
-            PortraitHit[] ph = wins[newHover].PortraitHits;
-            for (int i = 0; i < ph.Length; i++)
-            {
-                var h = ph[i];
-                if (x >= h.X && x < h.X + h.W && y >= h.Y && y < h.Y + h.H) { newPortraitHover = i; break; }
-            }
+            newPortraitHover = wins[newHover].PortraitAt(x, y, hnow, out _, tips: true);
             wins[newHover].HoveredPortrait = newPortraitHover;
         }
         // Clear hover on the window we left (if different).
         if (_hoverIndex >= 0 && _hoverIndex != newHover && (uint)_hoverIndex < (uint)wins.Length)
             wins[_hoverIndex].HoveredPortrait = -1;
         bool hoverChanged = newHover != _hoverIndex || newPortraitHover != oldPortraitHover;
-        System.DateTime hnow = System.DateTime.UtcNow;
         for (int i = 0; i < wins.Length; i++)
             if (wins[i].SetHoverTab(i == newHover ? x : float.NaN, y, hnow)) { wins[i].Dirty = true; hoverChanged = true; }
         if (consumed || hoverChanged)
@@ -455,19 +445,40 @@ public sealed unsafe partial class ChatService
         if ((_settings.Panel.Drop.Open || _settings.Panel.Tip.Alpha > 0f) && SettingsAbove() == above) return true;
         ChatWindow[] wins = _layout.Windows;
         for (int i = 0; i < wins.Length; i++)
-            if (wins[i].ChannelListOpen && wins[i].AboveNui == above) return true;
+            if (wins[i].ChannelListOpen && wins[i].OnTop == above) return true;
         return false;
     }
 
-    /// <summary>True when (<paramref name="x"/>, <paramref name="y"/>) is over a chat UI element on <paramref name="above"/>'s
-    /// side of NUI: window frames, input strips, open channel dropdowns, or the settings panel.</summary>
+    /// <summary>True when (<paramref name="x"/>, <paramref name="y"/>) is over chat UI on <paramref name="above"/>'s side of
+    /// NUI: the settings panel, or the window a left press there goes to (<see cref="ChatLayout.PressAt(float, float)"/>).
+    /// A window's empty background is not chat UI, so the game's own cursor shows there, as the press is the game's.</summary>
     private static bool MouseOverUi(int x, int y, bool above)
     {
         if (_layout == null || !GameGate.InGame) return false;
         if (_settings.Open && SettingsAbove() == above && _settings.Contains(x, y)) return true;
         ChatWindow[] wins = _layout.Windows;
-        for (int i = 0; i < wins.Length; i++)
-            if (wins[i].AboveNui == above && wins[i].HitTestFull(x, y)) return true;
-        return false;
+        int i = ChatLayout.PressAt(wins, _layout.FocusedIndex, x, y);
+        return i >= 0 && wins[i].OnTop == above;
     }
+
+    /// <summary>Is a press at (<paramref name="x"/>, <paramref name="y"/>) for <paramref name="above"/>'s side of NUI to answer? One that is
+    /// for no chat window is the side below's, which is asked after the windows lying over it.</summary>
+    private static bool PressSide(bool above, int button, int x, int y)
+    {
+        int window = _layout?.PressAt(x, y) ?? -1;
+        if (window < 0 && button == UiInputService.SdlButtonRight) window = NoteWindowAt(x, y);   // fork: a note's row is the right button's alone
+        return AnswersFor(above, window);
+    }
+
+    /// <summary>As <see cref="PressSide"/>, for a wheel notch, which scrolls the window under the pointer by any part of it.</summary>
+    private static bool WheelSide(bool above) => AnswersFor(above, _layout?.WindowAt(_lastMx, _lastMy) ?? -1);
+
+    /// <summary>The settings panel, while it is open, takes every press and notch on its own side.</summary>
+    private static bool AnswersFor(bool above, int window)
+        => (_settings.Open ? SettingsAbove() : window >= 0 && _layout!.Windows[window].OnTop) == above;
+
+    /// <summary>Is (<paramref name="x"/>, <paramref name="y"/>) inside a chat window's frame, its empty background
+    /// included? A click there goes to the world, but an item or gold dragged out of the inventory and released there
+    /// never drops on the ground (a CX quickbar beneath still takes an item, as a click there would reach it).</summary>
+    internal static bool Covers(float x, float y) => _layout != null && GameGate.InGame && _layout.WindowAt(x, y) >= 0;
 }

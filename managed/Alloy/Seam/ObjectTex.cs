@@ -72,6 +72,11 @@ internal static class ObjectTex
         {
             if (SceneDb.PartModel[p] != null && SceneDb.PartMeshDef[p] == null) return 0;
             if (Root >= 0 && !InSubtree(p, Root)) return 0;
+            // P12 (#415): every path below matches first and ApplyTexSwap refreshes only then, which is P12's fix (a
+            // three-part icon whose part pictures are all missing keeps the default icon on every layer).
+            // alloy.iconlayers 0 is v0.14.0's order: refresh BEFORE the match, which put layers 1 and 2 back on their
+            // opaque placeholders.
+            if (!CX.Alloy.Renderer.IconLayers.V && ShowsOverride(p, slot, To)) { Refresh(p, slot); ObjDirty |= Dirty.Texture; }
             if (IsPlt) return ReplacePlt(p, slot);
             if (ToMtr != null) return ReplaceWithMtr(p, slot);
             return ReplacePlainTex(p, slot);

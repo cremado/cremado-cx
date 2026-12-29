@@ -24,6 +24,10 @@ internal static unsafe class ClickOrderApprovedExamples
     /// inside the inventory alone.</summary>
     private const int Overlap = 250, Bare = 150;
 
+    /// <summary>A point on the resize grip, (286,286)-(300,300), of a chat window at the inventory's rect, inside the NUI
+    /// window too: the overlap's part of that window that takes a press, since its empty body is the game's.</summary>
+    private const int ChatGrip = 293;
+
     /// <summary>The character sheet's letter, the one game panel these frames draw.</summary>
     private const string Sheet = "S";
 
@@ -183,9 +187,9 @@ internal static unsafe class ClickOrderApprovedExamples
             // Given hover-to-focus switched on and a NUI window from the server over part of the CX chat window
             // When the player moves the pointer onto the overlap and types
             // Then the chat window does not take focus and the keys do not go into its input line
-            UiInputService.HoverMoved(Overlap, Overlap, new UiInputService.PointerUnder(true, false, false));
+            UiInputService.HoverMoved(ChatGrip, ChatGrip, new UiInputService.PointerUnder(true, false, false));
             bool keyed = UiHost.DispatchKey(KeyA, 0);
-            check.Expect(UiHost.HitTest(Overlap, Overlap) == chat && UiHost.Focused != chat && !keyed && !ChatService.IsTyping,
+            check.Expect(UiHost.HitTest(ChatGrip, ChatGrip) == chat && UiHost.Focused != chat && !keyed && !ChatService.IsTyping,
                 $"E25 hovering where NUI covers the chat window leaves it unfocused: focused {UiHost.Focused == chat}, key taken {keyed}, typing {ChatService.IsTyping}");
         }
         finally

@@ -37,6 +37,13 @@ const CONTENT: &str = "// $VANILLA-CONTENT ";
 const CONTENT_VS: &str = "// $VANILLA-CONTENT-VS ";
 const SKY: &str = "// $VANILLA-SKY ";
 const SKY_VS: &str = "// $VANILLA-SKY-VS ";
+/// Closes a region.
+const REGION_END: &str = "// $VANILLA-END";
+
+/// What a sky on a DLSS frame measures its stage by (`post.dlssskypx`), ahead of the region; and what closes it after, the
+/// four names back to what the sky's own stage gives them.
+const SKY_PIXEL_LIB: &str = "cx_skypx.glsl";
+const SKY_PIXEL_TAIL: &str = "#undef dFdx\n#undef dFdy\n#undef fwidth\n#undef texture2D\n#define texture2D texture\n";
 
 /// Which of a content pair's programs, numbered as the shim's `ContentVariant`.
 #[repr(u8)]
@@ -365,9 +372,25 @@ fn sky_fragment(n: Names, what: &str, chain: &mut dyn Source, log: &mut dyn Log)
     if n.native.1 { define(&fs, NATIVE_DEFINE) } else { fs }
 }
 
-/// Sky pair `n`'s program text; `None` as [`sky_stages`]. Game thread.
-pub fn sky(n: Names, sizes: &Sizes, chain: &mut dyn Source, log: &mut dyn Log) -> Option<Sky> {
+/// The sky's fragment text ahead of its splice, its hosted region in the sky's own pixel: [`SKY_PIXEL_LIB`] ahead of the region
+/// and [`SKY_PIXEL_TAIL`] after it, the rest as written. `None` for a text with no such region.
+fn in_its_pixel(fs: &str, log: &mut dyn Log) -> Option<String> {
+    let at = fs.find(SKY).filter(|&at| fs[..at].ends_with('\n'))?;
+    let end = at + fs[at..].find(REGION_END)?;
+    let after = end + fs[end..].find('\n')? + 1;
+    let lib = get(SKY_PIXEL_LIB, log);
+    if lib.is_empty() {
+        return None;
+    }
+    let line = if lib.ends_with('\n') { "" } else { "\n" };
+    Some([&fs[..at], &lib, line, &fs[at..after], SKY_PIXEL_TAIL, &fs[after..]].concat())
+}
+
+/// Sky pair `n`'s program text; `None` as [`sky_stages`]. `px`: as a DLSS frame draws it, its fragment stage measured in the
+/// sky's own pixel (`post.dlssskypx`); `None` then too for a pair with no fragment stage of its own. Game thread.
+pub fn sky(n: Names, px: bool, sizes: &Sizes, chain: &mut dyn Source, log: &mut dyn Log) -> Option<Sky> {
     let (vs, fs) = sky_stages(n, chain, log)?;
+    let fs = if px { in_its_pixel(&fs, log)? } else { fs };
     let label = match (n.vs, n.fs) {
         ("", fs) => fs.into(),
         (vs, "") => format!("{vs}/stock"),

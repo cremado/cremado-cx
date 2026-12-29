@@ -288,6 +288,7 @@ public sealed unsafe partial class AlloyRenderer
                (on, 14f, 96f, on, 37f, new Vector3(0.44f, 0.51f, 0.63f)));
         p.Hold((FrameInputs.Interior, FrameInputs.Night, FrameInputs.Blind, FrameInputs.AreaExtent), v => (FrameInputs.Interior, FrameInputs.Night, FrameInputs.Blind, FrameInputs.AreaExtent) = v,
                (st.Indoors, false, false, new Vector2(120f, 80f)));
+        p.Hold(FrameInputs.ShadowAlpha, v => FrameInputs.ShadowAlpha = v, on ? 0.6f : 1f);   // our fork's uSunKeep
         p.Hold((FrameInputs.HasSun, FrameInputs.SunDir, FrameInputs.HasCamera, FrameInputs.CameraPos, FrameInputs.CameraRot),
                v => (FrameInputs.HasSun, FrameInputs.SunDir, FrameInputs.HasCamera, FrameInputs.CameraPos, FrameInputs.CameraRot) = v,
                (on, Vector3.Normalize(new Vector3(0.4f, 0.3f, 0.85f)), on, new Vector3(33f, 21f, 9f), new Quaternion(0.1f, 0.7f, -0.1f, 0.7f)));

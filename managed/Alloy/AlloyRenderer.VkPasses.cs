@@ -126,6 +126,7 @@ public sealed unsafe partial class AlloyRenderer
                          : wantG3 ? (refl ? VkTargets.ColourRefl : VkTargets.Colour)
                                   : (refl ? VkTargets.ColourReflDry : VkTargets.ColourDry);
         s.GbufWritten = gbuf;
+        s.GbufSet = colour;
         s.G3Written = wantG3;
         s.MoverDebt = gbuf && VkMoverDebtActive();
         // Dedicated deferred sun pass on dry/rain outdoor frames with active cascades and non-zero sun diffuse;
@@ -405,6 +406,12 @@ public sealed unsafe partial class AlloyRenderer
         if (!_capturing && _gWaterEnd < _gAddEnd)
         {
             cl.BeginLabel("glow"u8);
+            // P57 (DESIGN_hitch F8): the additive pass counted, groups and draws, for the [zones] events and the spike ledger
+            int glowDraws = 0;
+            for (int g = _gWaterEnd; g < _gAddEnd; g++) glowDraws += _batch[g].Len;
+            FrameZones.Count(FrameZones.Ev.GlowGroups, _gAddEnd - _gWaterEnd);
+            FrameZones.Count(FrameZones.Ev.GlowDraws, glowDraws);
+            VkGlowRateSay(log, glowDraws);
             arena0 = s.ArenaUsed;
             b = new VkBound { Tex = -1 };
             VkWorldBegin(WorldKindGlow);
@@ -862,7 +869,8 @@ public sealed unsafe partial class AlloyRenderer
             VkProg p = s.Progs[(int)(dis ? ProgId.DepthKey : ProgId.Depth)]!;
             for (int g = 0; g < groups; g++)
             {
-                if (ShaderFeatures.OutOfPrepass(_batch[g].Feat) || _batch[g].Cls >= (byte)AlloyClass.Cutout || _batch[g].Dis != dis) continue;
+                if (ShaderFeatures.OutOfPrepass(_batch[g].Feat) || _batch[g].Cls >= (byte)AlloyClass.Cutout || _batch[g].Dis != dis
+                    || VkPairUnread(g)) continue;
                 if (!VkWorldBatch(ref b, p, g, VkTargets.Prepass, 0, depth, VkRaster(g), slots, 0, in push, in vp,
                                   viewport, near, far, indirect)) continue;
                 _gPrepassed[g] = true;
@@ -873,8 +881,11 @@ public sealed unsafe partial class AlloyRenderer
             VkProg plain = s.Progs[(int)ProgId.DepthFeat]!;
             for (int g = 0; g < groups; g++)
             {
-                bool solid = SolidPrepassable(g);
+                // #484: a faded part has no texel past the solid cut, so no interior depth to lay
+                bool solid = SolidPrepassable(g) && !_batch[g].Faded;
                 if (!(solid || FeatPrepassable(g)) || (_batch[g].Dis && !_prepassKey) || !_batch[g].Lit) continue;
+                // alloy.asyncpairs: a part that sits the colour pass out for its pair lays no depth either
+                if (VkPairUnread(g) || VkPairColourWaits(g)) continue;
                 VkProg? p = ShaderFeatures.OutOfPrepass(_batch[g].Feat) ? VkContent(_batch[g].Feat, ContentVariant.Depth) : plain;
                 if (p == null) continue;
                 if (p.Feat != 0 && !s.Dev!.UnderHold)
@@ -910,14 +921,29 @@ public sealed unsafe partial class AlloyRenderer
              & VkIssue(ref b, tail, to, r, vp, viewport, near, far, indirect);
     }
 
-    /// <summary>Content pair <paramref name="feat"/>'s <paramref name="v"/> program for batch <paramref name="g"/>, or null
-    /// while it or its pipeline is still being built off the frame. Under the loading hold only the program is awaited.</summary>
-    private static VkProg? VkContentReady(int feat, ContentVariant v, int g, VkTargets targets, int blendKey, bool underHold)
+    /// <summary>Content pair <paramref name="feat"/>'s <paramref name="v"/> program for batch <paramref name="g"/>, or null while it
+    /// or its pipeline is still being built off the frame (<paramref name="building"/> set) or once it was refused. Under the
+    /// loading hold only the program is awaited.</summary>
+    private static VkProg? VkContentReady(int feat, ContentVariant v, int g, VkTargets targets, int blendKey, bool underHold, ref bool building)
     {
-        VkProg? p = VkContent(feat, v);
+        VkProg? p = VkContent(feat, v, out bool compiling);
+        building |= compiling;
         int fmt = _batch[g].Vao & ~DbArenaVaoBit;
-        return p != null && !underHold && (uint)fmt < MeshArena.Formats && !MeshArena.VkVbo((MeshArena.Fmt)fmt).IsNull
-               && !VkTryPipeline(p, fmt, targets, blendKey, out _, asyncOnly: true) ? null : p;
+        if (p == null || underHold || (uint)fmt >= MeshArena.Formats || MeshArena.VkVbo((MeshArena.Fmt)fmt).IsNull
+            || VkTryPipeline(p, fmt, targets, blendKey, out _, asyncOnly: true)) return p;
+        // a refusal that stands is kept as no pipeline; what is not kept is on its way, or refused and tried again
+        building |= !p.Pipes.ContainsKey(VkPipeKey(p, fmt, targets, blendKey));
+        return null;
+    }
+
+    /// <summary>What pair <paramref name="feat"/> draws batch <paramref name="g"/> through as its <paramref name="v"/>, as
+    /// <see cref="VkContentReady"/> answers. Its own G-buffer program follows the stock one: no sun of its own while cx_defsun_cs
+    /// adds it, or while there is none. Its inline-sun twin draws until that one is built.</summary>
+    private static VkProg? VkPairProgram(int feat, ContentVariant v, int g, VkTargets targets, int blendKey, bool underHold, ref bool building)
+    {
+        VkProg? noSun = v == ContentVariant.Deferred && targets != VkTargets.Glow && _vkdef.SunGbufActive
+                      ? VkContentReady(feat, ContentVariant.DeferredNoSun, g, targets, blendKey, underHold, ref building) : null;
+        return noSun ?? VkContentReady(feat, v, g, targets, blendKey, underHold, ref building);
     }
 
     /// <summary>One range of batches, deciding per batch: the program, the
@@ -945,14 +971,21 @@ public sealed unsafe partial class AlloyRenderer
             bool ready = lit && ShaderFeatures.IsContent(feat) && ContentPrograms.AskReady(feat);
             bool content = ready && ContentPrograms.HasDeferred(feat);
             bool forwardOnly = ready && ContentPrograms.IsForwardOnly(feat);
-            bool altersAlpha = ready && ContentPrograms.MayAlterAlpha(feat);
+            // #484: a part of a faded object (a hiding character) left with no whole texel has no interior to draw, so it
+            // blends whole, unsplit; one whose pair places its own vertices draws its whole body through its lean forward
+            // program after the resolve, as an alpha-altering pair's fringe does
+            bool faded = _batch[g].Faded;
+            bool altersAlpha = ready && ContentPrograms.MayAlterAlpha(feat) || Issue.FadedMoverHost(faded, lit, feat, _batch[g].Decal);
             bool oitOut = Issue.SitsOitOut(altersAlpha, _batch[g].Src, _batch[g].Dst);
             if (r.Oit == VkOitPart.Accum && oitOut) { s.OitOut++; continue; }
             if (r.Oit == VkOitPart.Hosted && !oitOut) continue;
+            bool building = false;
             bool twin = content && s.GbufWritten && !_capturing && g >= _gOpaqueEnd && _batch[g].Wash == 0
-                        && VkContent(feat, ContentVariant.Deferred) != null;
-            bool split = lit && g >= _gOpaqueEnd && Issue.SplitsSolid(wash: _batch[g].Wash, twin, decal: _batch[g].Decal, _batch[g].Src, _batch[g].Dst,
-                                                                     unhostedAlpha: !content && altersAlpha);
+                        && VkContent(feat, ContentVariant.Deferred, out building) != null;
+            // the glow layer never draws through the pair, so nothing there waits for it
+            building &= r.Targets != VkTargets.Glow;
+            bool split = !faded && lit && g >= _gOpaqueEnd && Issue.SplitsSolid(wash: _batch[g].Wash, twin, decal: _batch[g].Decal, _batch[g].Src, _batch[g].Dst,
+                                                                               unhostedAlpha: !content && altersAlpha);
             if (r.Interior && !split) continue;
             bool deferred = lit && r.Gbuf && (viz == 0 || viz == VizLightFrom)
                             && !_capturing && (g < _gOpaqueEnd || r.Interior);
@@ -971,13 +1004,19 @@ public sealed unsafe partial class AlloyRenderer
                 if (blendForward) ContentPrograms.WantBlended(feat);
                 if (coveragePass) ContentPrograms.WantCoverage(feat);
             }
-            // the pair's own G-buffer program follows the stock one: no sun of its own while cx_defsun_cs adds it, or
-            // while there is none. Its inline-sun twin draws until that one is built.
-            VkProg? contentProg = variant == ContentVariant.Deferred && r.Targets != VkTargets.Glow && _vkdef.SunGbufActive
-                                ? VkContentReady(feat, ContentVariant.DeferredNoSun, g, r.Targets, blendKey, underHold) : null;
-            contentProg ??= variant is { } v ? VkContentReady(feat, v, g, r.Targets, blendKey, underHold) : null;
+            VkProg? contentProg = variant is { } v ? VkPairProgram(feat, v, g, r.Targets, blendKey, underHold, ref building) : null;
+            // alloy.asyncpairs: a part its pair may move or cut waits for it, here as in the prepass, instead of drawing plain
+            if (contentProg == null && VkPairSitsOut(g, variant ?? ContentVariant.Deferred, r.Targets, blendKey, building))
+            {
+                s.Skipped += _batch[g].Len;
+                continue;
+            }
             if (!r.Gbuf && !r.Interior && contentProg == null
                 && Issue.SkipPlainBlendedFallback(content, altersAlpha, ContentPrograms.MayMove(feat), split && r.SplitRan))
+                continue;
+            // nor a faded part's, whose body nothing drew before it: a pair that moves or cuts never draws faded through the
+            // plain stages, which would place it wrong or paint its raw diffuse alpha
+            if (faded && blend && contentProg == null && ShaderFeatures.IsContent(feat) && (altersAlpha || ContentPrograms.MayMove(feat)))
                 continue;
             bool oitFoliageBatch = contentProg == null && r.Oit == VkOitPart.Accum && s.OitFoliage
                                 && _batch[g].Wash == WashFoliage && lit && !ShaderFeatures.IsContent(feat) && !_batch[g].Decal;
@@ -1004,7 +1043,9 @@ public sealed unsafe partial class AlloyRenderer
             push.Decal = VkDecalMode(r.Decal, g);
             bool inherit = BatchUsesLightRec(decalRecord, blend, _batch[g].Decal, content || forwardOnly || altersAlpha, g >= _gOpaqueEnd && g < _gBlendEnd);
             if (s.LightRec != inherit) { s.LightRec = inherit; b.Prog = null; }
-            push.Pull = wash ? pull : 0f;
+            // a faded part's content stage takes the fade itself on its kept texels, past the accumulation (cx_ownlit_tail)
+            push.OitGob = faded && blend && r.Oit != VkOitPart.Accum ? BlendGhost : 0;
+            push.Pull = wash ? WashPull(g, pull) : 0f;
             if (!VkWorldBatch(ref b, p, g, r.Targets, blendKey, depth, VkRaster(g), slots, p.TexBound ? _batch[g].Tex : 0, in push,
                               in vp, viewport, near, far, indirect, (byte)(WorldTagCounted | (r.Interior ? WorldTagUntallied : 0))))
                 continue;

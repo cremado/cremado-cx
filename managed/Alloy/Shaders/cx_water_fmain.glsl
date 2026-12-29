@@ -371,7 +371,8 @@ void main()
     // colour in d.dif -- but only on a LIT batch, and an unlit water batch would read a stale slot of
     // any magnitude. Stock water materials are white there; tint it from d.dif if one ever is not.
     float sunWrap = max(dot(vSurfaceNormalWorld, uAreaDir) + CX_SSS_WRAP, 0.0) / (1.0 + CX_SSS_WRAP);
-    vec3 SubsurfaceLight = (uAreaDiffuse * (sunWrap * sunBodyVis) + pointDiffuse + uAreaAmbient)
+    // shadow.nightfill on the body's diffuse: CxSunFill(mix(1, vis, w)) == mix(1, CxSunFill(vis), w)
+    vec3 SubsurfaceLight = (uAreaDiffuse * (sunWrap * CxSunFill(sunBodyVis)) + pointDiffuse + uAreaAmbient)
                          * CX_SSS_ENERGY;
     bool waterBorder = uBorderBox.z > 0.5
         && ((int(d.pbr.w) & CX_SLOT_BORDER) != 0

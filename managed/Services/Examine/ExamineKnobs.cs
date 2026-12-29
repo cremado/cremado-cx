@@ -7,9 +7,11 @@ namespace CX.Services.Examine;
 internal static class ExamineKnobs
 {
     internal static readonly KnobGroup G;
-    internal static readonly Knob<bool> Enabled, Multiple, Compare, AboveNui;
+    internal static readonly Knob<bool> Enabled, Multiple, Compare, AboveNui, CloseButton;
     internal static readonly Knob<int> Max;
     internal static readonly Knob<float> Size, Opacity;
+    /// <summary>The size the player last left a window at, at a window scale of 1: what every examine opens with.</summary>
+    internal static readonly Knob<float> Width, Height;
     internal static readonly TextStyle Text;
     internal static readonly WindowPlacement[] Items;
     internal static readonly WindowPlacement Other;
@@ -19,12 +21,12 @@ internal static class ExamineKnobs
     static ExamineKnobs()
     {
         G = KnobGroup.Declare("examine", "Interface", "Examine", master: "CX examine windows",
-            masterHelp: "Examining an item, creature, object, spell or feat opens a CX window you can move, scale, keep open and copy text from. Off, the game's own panels open.",
+            masterHelp: "Examining an item, creature, object, spell or feat opens a CX window you can move, resize, scale, keep open and copy text from. Off, the game's own panels open.",
             masterDefault: true, masterChanged: ExamineService.EnabledChanged, order: 248, title: "Examine windows");
         Enabled = G.Master!;
         Enabled.AllowServer();
         Size = G.Slider("size", "Window scale", MinSize, MaxSize, SizeStep, 1f, "x",
-            help: "Scales the examine windows and their text. 1x is the size of the game's own examine panel. Ctrl+mouse wheel over one does the same.",
+            help: "Scales the examine windows and their text. 1x is the size of the game's own examine panel, unless you resized a window: drag an edge or a corner, and every examine opens at that size. Ctrl+mouse wheel over a window scales too.",
             changed: ExamineService.Rescaled).AllowServer();
         Multiple = G.Toggle("multiple", "Several windows at once", true,
             help: "Each examine opens its own window: two for items, side by side, and more for everything else. Off, a new examine replaces the last one.");
@@ -37,10 +39,14 @@ internal static class ExamineKnobs
         Max.ShowIf = static () => Multiple!.V;
         Opacity = G.Slider("opacity", "Opacity", 0.25f, 1f, 0.05f, 0.96f, "", Tier.Advanced, help: "Background opacity of the examine windows.");
         AboveNui = G.Toggle("abovenui", Window.AboveNuiLabel, true, Tier.Advanced, help: Window.AboveNuiHelp);
-        G.Button("resetpos", "Reset positions", ExamineService.ResetPositions, Tier.Advanced, confirm: true,
-            help: "Puts the examine windows back in the middle of the screen.");
+        CloseButton = G.Toggle("closebutton", "Close button at the foot", true, Tier.Advanced,
+            help: "A Close button at the lower right of each examine window, where the game's own panel has it. Off, the cross in the title bar is the only one, and there is room for two more lines.");
+        G.Button("resetpos", "Reset positions and size", ExamineService.ResetPositions, Tier.Advanced, confirm: true,
+            help: "Puts the examine windows back in the middle of the screen, at the size of the game's own examine panel.");
         Items = [Placement("item1"), Placement("item2")];
         Other = Placement("other");
+        Width = G.Slider("w", "w", 50f, WindowPlacement.RectMax, 1f, ExamineWindow.StockW, tier: Tier.Hidden);
+        Height = G.Slider("h", "h", 50f, WindowPlacement.RectMax, 1f, ExamineWindow.StockH, tier: Tier.Hidden);
     }
 
     private static WindowPlacement Placement(string prefix) => new(G, prefix);

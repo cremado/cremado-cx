@@ -258,6 +258,13 @@ internal static class RenderPasses
         }, log);
         Reg(new PassLifecycle
         {
+            Name = "dlss",
+            SelfCheck = Dlss.SelfCheck,
+            Revoke = Dlss.Revoke,
+            ContextLost = Dlss.Forget,
+        }, log);
+        Reg(new PassLifecycle
+        {
             Name = "dof",
             SelfCheck = DepthOfField.SelfCheck,
             Revoke = DepthOfField.Revoke,
@@ -365,7 +372,7 @@ internal static class RenderPasses
             Name = "draw",
             Revoke = PassLifecycle.NoRevoke("AlloyRenderer.RevokeAll drives this walk"),
             ContextLost = AlloyRenderer.ContextLost,
-            SelfCheck = l => { CullPass.SelfCheck(l); TargetShape.SelfCheck(l); TargetOverride.SelfCheck(l); },
+            SelfCheck = l => { CullPass.SelfCheck(l); AlloyRenderer.WashLiftSelfCheck(l); TargetShape.SelfCheck(l); TargetOverride.SelfCheck(l); },
         }, log);
         // CX-54 step 3: not a pass either -- the NWSync store, read by Alloy so a worker can fetch a manifest
         // resource without the main-thread resource manager. It wants the same four slots: a boot gate, the two
@@ -479,7 +486,7 @@ internal static class RenderPasses
         {
             Name = "content",
             Attach = ContentPrograms.Attach,
-            SelfCheck = l => { ContentStage.SelfCheck(l); ContentStageApprovedExamples.SelfCheck(l); ContentPrograms.SelfCheck(l); Db.ContentRows.SelfCheck(l); },
+            SelfCheck = l => { ContentStage.SelfCheck(l); ContentStageApprovedExamples.SelfCheck(l); ContentPrograms.SelfCheck(l); Db.ContentRows.SelfCheck(l); Db.CloakWatch.SelfCheck(l); Db.ChestWatch.SelfCheck(l); },
             Revoke = PassLifecycle.NoRevoke("content-keyed shader stage programs"),
             ContextLost = ContentPrograms.ContextLost,
             Stats = _ => ContentPrograms.Note(),

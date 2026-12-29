@@ -39,6 +39,11 @@ internal struct DrawRecordBlock
     public float FeatX, FeatY, FeatZ, FeatW;
     public Matrix4x4 Prev;
     public MaterialExt Ext;
+    /// <summary>The record's closing lane, our fork's. x and y stay 0. z the alpha the camera's own fades took off
+    /// <see cref="Alpha"/>, which the masked casters add back (<c>shadow.fadecast</c>). w the metres the layered casters push
+    /// the part away from the light (<c>shadow.headself</c>, <c>shadow.hatself</c>; 0 = where it is), or
+    /// <see cref="AlloyRenderer.CreatureLane"/> on any other creature part: never pushed, read as a creature's.</summary>
+    public Vector4 Occ;
 
     /// <summary>Bit 1 of <c>int(abs(FeatW))</c>: this draw's arena mesh carries UV sets 1..3 (<see cref="Db.MeshArena.CarriesUvSets"/>).</summary>
     internal const int FeatWUvsBit = 2;

@@ -17,5 +17,6 @@ void main()
     if (bb >= 0) gl_Position = uVP * d.model * (CxSkinMat(bb) * vec4(aPos, 1.0));
     else gl_Position = uVP * d.model * vec4(aPos, 1.0);
     vUV = aUV;
-    vAlpha = d.rot.w;
+    // occ.z: the alpha the camera's own fades took off the record, given back so a faded part casts as it stands
+    vAlpha = d.rot.w + d.occ.z;
 }

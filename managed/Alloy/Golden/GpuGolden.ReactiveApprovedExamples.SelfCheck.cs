@@ -27,7 +27,7 @@ internal static partial class GpuGolden
         check.Expect(have, "reactive: cx_reactive declares CxReactive and CxReactiveShare, and cx_taa_f CxTaaReactive");
         if (have)
         {
-            PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 2) + share + fn + taa + """
+            PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 2) + share + fn + taa + """
                 void main()
                 {
                     uint i = gl_WorkGroupID.x * uint(CX_GOLD_IN);

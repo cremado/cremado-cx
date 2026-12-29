@@ -151,7 +151,8 @@ fn records_the_upscale_in_the_terms_the_csharp_command_gave_and_resets_once_an_a
         far: 100.0,
         fov_y: 1.0,
         reset: 1,
-        _pad: [0; 3],
+        with: UPSCALE_FSR,
+        _pad: [0; 2],
     };
     assert_eq!(seen(o.bytes), vec![Seen::Label(String::from("fsr")), Seen::Upscale(want), Seen::End]);
     let again = recorded(&mut s, &dev, &f);
@@ -188,4 +189,20 @@ fn another_device_starts_over_and_its_end_forgets() {
     assert_eq!((one.live("image"), two.live("image")), (2, 2));
     s.forget(2);
     assert!(s.out.is_null() && s.taken == 0);
+}
+
+#[test]
+fn a_release_lets_the_images_go_and_the_next_frame_makes_them_again() {
+    let (dev, other) = (FakeDevice::new(1), FakeDevice::new(2));
+    let mut s = FsrState::fresh(0);
+    let _ = begun(&mut s, &dev, &frame(), 1.5);
+    assert!(s.take_reset(5));
+    s.release(&other);
+    assert_eq!(dev.live("image"), 2, "another device's images are not this one's to free");
+    s.release(&dev);
+    assert_eq!(dev.live("image"), 0);
+    assert_eq!(recorded(&mut s, &dev, &frame()).status, status::FAILED, "nothing to draw into until a begin");
+    assert_eq!(begun(&mut s, &dev, &frame(), 1.5).status, status::READY);
+    assert_eq!((dev.live("image"), dev.s.borrow().uploads.len()), (2, 2), "the new exposure image is written");
+    assert!(!s.take_reset(5), "the area's reset was taken before it");
 }

@@ -22,6 +22,8 @@ internal struct RustAlloySkyTerms : IRustEffect
     public Vector3 Tint;
     public float SkyFog;
     public int Viz, Capture, TexMask, NoiseBound;
+    /// <summary>The sky's own pixel in render pixels, and the bias of its texture reads, for the program a DLSS frame draws it by.</summary>
+    public Vector3 SkyPx;
     /// <summary>A bit a lane the pair's parameters fill, and one a lane the material sets.</summary>
     public Bits LanesUsed, LanesOn;
     public LaneArray Lanes;
@@ -101,7 +103,8 @@ internal struct RustAlloyMaskTerms : IRustEffect
     public Vector3 Color;
 }
 
-/// <summary>The movers' velocity (<c>MoverTerms</c>).</summary>
+/// <summary>The movers' velocity (<c>MoverTerms</c>). From <see cref="LodBias"/> on they are the cut program's, 0 for the other: the
+/// camera stage's own terms, and whether the vis-IDs name what stands behind.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RustAlloyMoverTerms : IRustEffect
 {
@@ -109,6 +112,10 @@ internal struct RustAlloyMoverTerms : IRustEffect
     public Matrix4x4 Vp, PrevVp;
     public Vector2 Jitter, Size;
     public int DanglyBase, DanglyCount;
+    public float LodBias;
+    public int IdsOn;
+    public Matrix4x4 InvVp, Reproj;
+    public Vector4 SkyDome, SkyStep;
 }
 
 /// <summary>A particle layer's groups (<c>ParticleTerms</c>). A group's <c>uEmissive</c> goes beside them
@@ -121,6 +128,8 @@ internal struct RustAlloyParticleTerms : IRustEffect
     public Vector3 Eye;
     public float Emissive;
     public int Additive, React, Lit, Viz, Soft;
+    /// <summary>The metres of fog a weather fog card stands for (<c>particles.fogslab</c>), 0 for the engine's fade.</summary>
+    public float Slab;
     /// <summary>Written for a lit group alone (<see cref="Has"/> 1).</summary>
     public int Cubes;
     public float SunMedia, LocalMedia;

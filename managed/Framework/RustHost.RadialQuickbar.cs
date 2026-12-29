@@ -17,7 +17,9 @@ internal struct RustQuickbarLayoutState
     public int Strips;
     public byte SideBySide;
     public byte Vertical;
-    private byte _p1, _p2;
+    /// <summary>The extra sets whose rows hang on the bar, a bit each: 1 the CapsLock set, 2 the Alt set.</summary>
+    public byte Extra;
+    private byte _p1;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -332,6 +334,12 @@ public static unsafe partial class RustHost
     private static extern void cxrs_quickbar_slot_rect(RustQuickbarLayoutState* st, int i, float* outX0, float* outY0, float* outX1, float* outY1);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_quickbar_extra_rect(RustQuickbarLayoutState* st, int set, float* outX0, float* outY0, float* outX1, float* outY1);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_quickbar_set_extra(nint panel);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern int cxrs_quickbar_slot_at(RustQuickbarLayoutState* st, float px, float py, int held);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -453,6 +461,18 @@ public static unsafe partial class RustHost
         cxrs_quickbar_slot_rect(&copy, i, &lx0, &ly0, &lx1, &ly1);
         x0 = lx0; y0 = ly0; x1 = lx1; y1 = ly1;
     }
+
+    /// <summary>The frame of extra set <paramref name="set"/>'s row under the bar.</summary>
+    internal static void QuickbarExtraRect(in RustQuickbarLayoutState st, int set, out float x0, out float y0, out float x1, out float y1)
+    {
+        RustQuickbarLayoutState copy = st;
+        float lx0 = 0, ly0 = 0, lx1 = 0, ly1 = 0;
+        cxrs_quickbar_extra_rect(&copy, set, &lx0, &ly0, &lx1, &ly1);
+        x0 = lx0; y0 = ly0; x1 = lx1; y1 = ly1;
+    }
+
+    /// <summary>Hand the hit-test, the tooltip and the item drop the extra sets' panel; Zero takes it back.</summary>
+    internal static void QuickbarSetExtra(IntPtr panel) => cxrs_quickbar_set_extra(panel);
 
     internal static int QuickbarSlotAt(in RustQuickbarLayoutState st, float px, float py, int held)
     {

@@ -49,7 +49,7 @@ internal static partial class GpuGolden
         for (int i = 0; i < cases.Length; i++) input[i] = new Vector2(cases[i].Row, cases[i].Lane);
 
         const string Label = "golden content lanes";
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(2, 3)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(2, 3)
             + src[from..(to + BlockEnd.Length)] + Declaration(src, "int cxConRow") + on + value
             + "void main() { int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;\n"
             + "  cxConRow = int(uIn[i]); int l = int(uIn[i + 1]);\n"

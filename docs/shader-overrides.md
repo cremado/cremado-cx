@@ -18,10 +18,36 @@ An override is a **customization**. You take the stage this build compiles, edit
 and place it where your client can see it. The extender picks it up instead of its own
 copy.
 
-A hak is a supported place for one. A module that wants Alloy to look its way ships
-`cx_*.shd` in its hak (or NWSync) and every extended player gets that look; a stock client
-ignores the files. See [ADR 0024](adr/0024-hak-shipped-alloy-overrides.md), which
-supersedes 0012's ban.
+A hak is a supported place for one, for the players who ask for it. A module that wants Alloy to look its way
+ships `cx_*.shd` in its hak (or NWSync), and an extended player who sets `alloy.contentshaders=1` gets that
+look; every other player, and a stock client, ignores the files. See
+[ADR 0024](adr/0024-hak-shipped-alloy-overrides.md), which supersedes 0012's ban.
+
+A shipped copy counts only for a player who asks for it: `alloy.contentshaders=1` in `cx.cfg`.
+By default CX takes its own `cx_*` stages and libraries only from your `development` folder, then your
+`override` folder, where nwn.ini's `[Alias]` puts them (DEVELOPMENT and OVERRIDE; by default inside the user
+directory, and a relative alias is taken under it), so a server's copy written for another CX build cannot
+break this one's frame. A content copy it ignores is named in `cx.log` once per session, with its size, and
+is not fetched again.
+
+- **Your folders are read once.** At startup CX lists both folders' `cx_*.shd` and reads them on a thread of
+  their own. Mid-play a name in neither folder asks the game whether it holds a copy (a lookup, no read), and
+  a copy fetched from the game is kept until the module changes. An edit or a deletion takes effect at the
+  next launch, or at once with the Workshop's hot reload on, which reads the folders again; a new file counts
+  once the game itself serves it. Paths outside ASCII work (the alias is read as UTF-8, as the user directory
+  is). A copy the game serves from a loose folder of yours that CX did not list (an alias pointing elsewhere)
+  still counts as yours, never as content.
+- **No library is an exception.** The silhouette look (`cx_silhouette`), the spell-targeting shape
+  (`cx_target`) and the content pairs' environment (`cx_content_f`, `cx_content_v`) follow the same rule: a
+  hak, NWSync or module copy counts only under `alloy.contentshaders`, so by default no server's copy can wrap
+  the content pairs of your own (a pair in your development folder among them). A server that ships one owns
+  keeping it in step with CX.
+- **`cx_lit_hooks`**, the region the lit stage splices in, goes through the same rule: your folders first, a
+  content copy only under the knob. A copy that breaks the lit program falls back to the stub.
+
+Whichever copy is taken, **a copy of the built-in is no override.** Byte for byte the embedded text (a BOM and
+CR line ends aside), it counts as stock, so whatever keys on stock (the fold's resolve, for one) behaves as built
+in. So does an unedited `/alloy shaderdump` file: a library's banner and text, or a stage's header and text.
 
 What shipping costs is **drift**, and it is not hypothetical: when the per-draw record grew
 in #120, every shipped copy went on reading each draw out of its neighbour's slot and the
@@ -54,10 +80,12 @@ There is also a headless trigger for offline work: put `alloy.dumpshaders=1` in
 
 1. `/alloy shaderdump`.
 2. Edit `cx_shader_dump/<resref>.shd`.
-3. Place it where your client's resource chain will find it — an `override/` directory
-   for local play, a hak for a module you control.
+3. Place it in your `development/` or `override/` folder (development wins; nwn.ini's `[Alias]` says where
+   they are), or in a hak for a module you control, which counts for players who set `alloy.contentshaders=1`.
 4. Restart the client and read `cx.log` in the game's `logs` folder. An override that loaded says so:
-   `shader override: <resref>.shd from resman (N bytes)`.
+   `shader override: <resref>.shd is the player's own, taken from development` (or `from override`; a hak's, NWSync's
+   or the module's copy is called `content's`), then `shader override: <resref>.shd from resman (N bytes)`. A copy of
+   the built-in says it counts as no override.
 
 ### Sizing tokens
 
@@ -154,7 +182,7 @@ These are the stage resrefs. The libraries they include are listed by the dump; 
 | `cx_bloomdn_fs` | fragment | Bloom downsample. Overriding it, `cx_bloomup_fs` or a library inside either (`cx_bloom_lib` holds the taps) keeps the bloom as fragment passes: the stock chain runs as `cx_bloom_cs`. |
 | `cx_bloomup_fs` | fragment | Bloom upsample. |
 | `cx_bloom_cs` | compute | The stock bloom: one dispatch per level, the same taps as the two stages above through `cx_bloom_lib`, the upsample added onto the level it writes. The square tile one group covers arrives as `CX_BLOOM_GROUP` -- 16x16 texels where the device seats 256 threads a group, 8x8 where it seats only Vulkan's guaranteed 128 -- and the dispatch counts its groups by the same number, so the stage declares `layout(local_size_x = CX_BLOOM_GROUP, local_size_y = CX_BLOOM_GROUP) in;` and keeps the `#ifndef CX_BLOOM_GROUP` guard. A size of its own would cover a fraction of every level and leave the rest unwritten, so a fork that does not name the macro is refused: the embedded stage builds instead, and `cx.log` says so. The levels' own format arrives as `CX_BLOOM_PACKED`, defined where the device offers `R11G11B10F` every way the chain reaches a level and absent where the levels are four half floats, so a fork keeps the `#ifdef CX_BLOOM_PACKED` pair around the `uDst` declaration: a storage qualifier that disagrees with the image makes every store undefined. |
-| `cx_resolve_fs` | fragment | The resolve: tonemap, dither, and the one stage that encodes to display space. |
+| `cx_resolve_fs` | fragment | The resolve: tonemap, dither, and the one stage that encodes to display space. `uSkyCover` is a set of bits: test `uSkyCover & 1` for the sky's coverage; bit 1 asks for alpha 1. |
 | `cx_postgam_fs` | fragment | The post stack's gamma stage (#375): the client's gamma option as `pow(c, g/2.2)`, display space in and out. |
 | `cx_smaaedge_fs` | fragment | The aa stage's first pass (#377): SMAA luma edges of the resolved frame. Carries the reference `SMAA.hlsl` under its GLSL port; `$AA$` is the preset the client's anti-aliasing option picked. |
 | `cx_smaawgt_fs` | fragment | The aa stage's second pass: SMAA blend weights from the edges and the embedded area/search tables. |
@@ -175,7 +203,7 @@ These are the stage resrefs. The libraries they include are listed by the dump; 
 | `cx_snow_fs` | fragment | The snowflake: a soft disc, the same contact fade. Alpha over the linear frame. |
 | `cx_splash_vs` | vertex | CX-102: rain splashes -- one instanced quad per crown part, the crown's landing point read out of the cover map's own depth (`uCoverDepth`, the plain-depth view of the layer `cx_weather_vs` only compares against), so an impact lands on a roof, a ledge or the ground and never under shelter. A crown stands only on a plane: a landing point off the plane of its four neighbouring cover texels is an edge and draws nothing, nor does a face steeper than about 80 degrees, and the crown's ring, sheet and beads are laid out in that plane, along its normal. A footstep crown takes the plane under the foot the same way, unless the cover map's hit there is a roof over it. A landing point the frame shows nothing at (`uSceneDepth` lies well past it -- a wall the keyhole dissolved) draws nothing either. `gl_InstanceID / CX_SPLASH_PARTS` is the crown, the remainder its part: index 0 the ring, 1 the crown's sheet of water (an upright quad turned to the camera, the cup drawn in `cx_splash_fs`) or a puddle's rebound column, the rest round beads thrown off the lip. The ring is strictly world-sized and fades with its screen size; every part fades out inside the first metre from the lens (`CX_SPLASH_NEAR`), so a camera inside a wall does not smear the crowns landing on it; a sub-pixel sheet or bead widens to about a pixel and gives the area back as scatter. The water standing at the landing point (`uWxStand`, the deferred twin's G3) decides the crown (`CxSplashByWater`): a full crown off bare ground, a lower, thinner one as water stands deeper, and in a formed puddle a ring and a short, thick rebound column. Same per-vertex light rig as the drops. No buffer, no attributes. |
 | `cx_splash_fs` | fragment | One crown part: a thin expanding ring as premultiplied scatter; the crown's sheet or a rebound column as water, its walls reflecting the sky brightest edge-on and see-through face-on (`CxCrownSheet`); or a lip bead as the falling drop's water bead (`CxWxBead`). No contact fade -- a splash sits ON the surface, and the depth test is what hides it behind an occluder. |
-| `cx_sky_fs` | fragment | CX-88: the sky wrapper for translated sky stage pairs (`customShaderFS` and optional `customShaderVS`), supplied with the whole-stage `cx_skyenv_f` sky fragment environment (`texture0Bound..texture10Bound`, `texUnit0..texUnit10`, `texUnitNoise`, `lightAreaAmbient`/`lightAreaDiffuse`/`lightAreaDiffuseDirection` from `CxPass`, compatibility macros, and `.mtr` parameter uniforms `cxSkyP*`/`cxSkyOn*`). Its `// $VANILLA-MAIN $SKYFS$` region is rewritten to `// $VANILLA-SKY <fs> [<vs>]`, with `main` renamed to `CxVanMain` and `gl_FragColor`/custom `out vec4` writing `CxVanOut`. The wrapper samples the diffuse (`CxWholeTexel`), calls `CxVanMain`, and encodes display-space output to linear (omitted under `CX_NATIVE` for HDR `cx_<stage>` native stages). When `customShaderVS` is named, it is hosted in `cx_ownlit_vs` (`// $VANILLA-SKY-VS`) with bindless handles and custom varyings carried to the fragment stage; otherwise `cx_own_vs` draws the dome. |
+| `cx_sky_fs` | fragment | CX-88: the sky wrapper for translated sky stage pairs (`customShaderFS` and optional `customShaderVS`), supplied with the whole-stage `cx_skyenv_f` sky fragment environment (`texture0Bound..texture10Bound`, `texUnit0..texUnit10`, `texUnitNoise`, `lightAreaAmbient`/`lightAreaDiffuse`/`lightAreaDiffuseDirection` from `CxPass`, compatibility macros, and `.mtr` parameter uniforms `cxSkyP*`/`cxSkyOn*`). Its `// $VANILLA-MAIN $SKYFS$` region is rewritten to `// $VANILLA-SKY <fs> [<vs>]`, with `main` renamed to `CxVanMain` and `gl_FragColor`/custom `out vec4` writing `CxVanOut`. The wrapper samples the diffuse (`CxWholeTexel`), calls `CxVanMain`, and encodes display-space output to linear (omitted under `CX_NATIVE` for HDR `cx_<stage>` native stages). When `customShaderVS` is named, it is hosted in `cx_ownlit_vs` (`// $VANILLA-SKY-VS`) with bindless handles and custom varyings carried to the fragment stage; otherwise `cx_own_vs` draws the dome. **The sky's own pixel** (`post.dlssskypx`): on a DLSS frame a plain stage draws through a second program, the library `cx_skypx` spliced in ahead of the hosted region (`// $VANILLA-SKY`, else the wrapper's `// $VANILLA-MAIN`) and its four names restored after the region's end line, so the stage's `dFdx`, `dFdy` and `fwidth` measure in the sky's own pixel (`post.dlssskypx` output pixels, 1.72 by default, the size Balanced draws stars at; 0 is off) and its `texture2D` taps take the DLSS texture bias the wrapper's own tap already has (`post.dlssmip` included). FSR, TAA and plain frames, DLAA at `post.dlssmip` 0, `post.dlssskypx` 0, the probe's faces and a native stage draw the program as written. The second program is built at the first DLSS frame with a hosted sky after each module change, mid-frame. An override of this wrapper that keeps the region gets the same; one without it draws as written on every frame. |
 | `cx_pass_cs` | compute | The wrapper a native stage's **pass** runs in: the whole-stage environment (`cx_stageenv`, the same one `cx_sky_fs` carries) plus the `// $VANILLA-MAIN $PASSCS$` region, replaced at build with the content compute stage a `#pragma cx_pass` line names, main renamed. `$PASSCS$` is expanded by the extender, so leave it a token. Overriding this replaces the environment a pass runs in, not the pass. |
 
 One more file appears in the dump: `cx_ownlit_bl_ref.shd`. It is **reference
@@ -218,13 +246,16 @@ entry can carry. `ShaderSource.SelfCheck` refuses a longer name.
   `targetShapeHarmsEnemies`, `targetShapeSpellId`, `targetShapeColour`, …). Shipping `cx_target.shd` instead
   replaces Alloy's version outright. A `cx_target.shd` made for an earlier build must drop its
   `CxDisplayOverlays` and `CxDisplayContent` and must not call `CxDisplayHook`: Alloy's overlay stage defines
-  those now.
+  those now. Like every `cx_*` library, a hak, NWSync or module copy of `cx_target.shd` counts only under
+  `alloy.contentshaders`; a content `inc_target.shd` is the engine's own name, which that switch leaves alone.
 
 ### The silhouette look
 
 A player who switches *Silhouettes for creatures out of sight* on (it is off by default) sees a creature their
-character hears but does not see as a silhouette: stock, a solid dark grey shape. A server restyles it by shipping `cx_silhouette.shd`. The file is one function. It is handed the surface and
-answers the look of a **whole** silhouette:
+character hears but does not see as a silhouette: stock, a solid dark grey shape. A server restyles it by shipping `cx_silhouette.shd`,
+which CX takes for a player who sets `alloy.contentshaders=1` (your own copy in `development` or `override` always
+counts). It compiles on its own before use, so a broken one is refused with a log line and cannot cost the frame.
+The file is one function. It is handed the surface and answers the look of a **whole** silhouette:
 
 ```glsl
 struct CxSilhouetteSurface
@@ -361,7 +392,10 @@ and a `main()` that is the stock opener, the two standard calls and the hand-off
 already, so it draws Alloy's own lit path and builds nothing. Every other pair gets programs of its own, a
 forward one and a deferred twin, plus a depth twin and two caster twins when its parts' depth is its own (see
 below). They compile in the background from the first time a part on the pair draws, and are saved to the
-shader cache. Until then that part draws the plain lit path.
+shader cache. Until then a part the pair only shades draws the plain lit path. One the pair places or cuts itself (its
+depth is its own, see below) sits out of the frame, its shadow too: the plain path would draw it out of place, or solid
+where it has holes. It waits a minute at most, then draws plain until the programs are there. `/alloy asyncpairs 0`
+draws both kinds plain meanwhile.
 
 **Arithmetic.** A content fragment half, a sky's included, compiles with exact float arithmetic: every float
 operation is marked `NoContraction`, so the driver evaluates an expression as you wrote it, which is what the stock
@@ -456,8 +490,10 @@ when the environment in use defines it.
 
 "View space" is world space with the eye at the origin, so `normalize(vPosView)` is the view direction and
 `m_view_inv * vPosView` is the world position, as they are in the engine. The full map is `cx_content_f.glsl`,
-and like every library it is overridable as `cx_content_f.shd`. `cx_constd_f.glsl` is the stand-in for
-`inc_standard`.
+and like every library it is overridable as `cx_content_f.shd` (and the vertex half's as `cx_content_v.shd`).
+A module's own copy of these two counts only under `alloy.contentshaders`, as every library's does: it would wrap
+every pair hosted while that module is loaded, your own included, not only the module's. A module that ships one
+owns keeping it in step with CX. `cx_constd_f.glsl` is the stand-in for `inc_standard`.
 
 **Parameters.** A uniform either half declares reads its `.mtr` `parameter` line under the engine's own upload
 rules:

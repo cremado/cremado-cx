@@ -45,16 +45,17 @@ internal static class FocusLossApprovedExamples
                          $"E38 a resize cut by focus loss keeps 500 x 380 and is saved ({win.W} x {win.H}, save {save})");
         }
 
-        // Given a press in a chat window's body, which grabs nothing
+        // Given a press on a chat window's bare scrollbar track, which grabs nothing (its empty body is the game's)
         // When the game window loses focus before the release
         // Then there is nothing to save, and the release that comes later goes to the game
         {
             var win = TwoTabs();
             var layout = new ChatLayout(win);
-            bool pressed = win.MouseDown(300, 250) && !win.Dragging;
+            win.ViewH = 272; win.ContentH = 816;   // the track is x 492-500, its thumb under y 290
+            bool pressed = win.MouseDown(497, 200) && !win.Dragging;
             bool save = ChatService.CancelPointer(layout, out bool any);
             check.Expect(pressed && !save && !any && !win.MouseUp(300, 250),
-                         $"E39 a body press cut by focus loss saves nothing and leaves the release to the game (save {save}, grab {any})");
+                         $"E39 a track press cut by focus loss saves nothing and leaves the release to the game (save {save}, grab {any})");
         }
 
         // Given the floating voice menu placed at (900, 40), 400 wide, being dragged by its title

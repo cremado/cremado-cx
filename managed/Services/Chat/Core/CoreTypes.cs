@@ -33,5 +33,12 @@ public enum BgMode { Solid, Linear, Radial, Conic }
 
 /// <summary>A clickable portrait rect in screen pixels, carrying its line's sender (a player name) and PlayerId for tell
 /// targeting (<see cref="TellTarget.OfLine"/>). <paramref name="TipOnly"/> marks the speaker's name in a line drawn
-/// without its portrait: hovering it shows the player-name tip, and a click on it is the text's, not a tell.</summary>
-public readonly record struct PortraitHit(float X, float Y, float W, float H, uint PlayerId, string Speaker, bool TipOnly = false);
+/// without its portrait: hovering it shows the player-name tip, and a click on it is the text's, not a tell. The rest is the
+/// line's: its time, which the portrait fades by, and what a right press reads to offer an ignore (<see cref="IgnoreList"/>).</summary>
+public readonly record struct PortraitHit(float X, float Y, float W, float H, uint PlayerId, string Speaker, bool TipOnly = false,
+                                          System.DateTime Ts = default, string Account = "", string Character = "", uint Channel = 0);
+
+/// <summary>The row, in screen pixels, of a note of <c>chat.ignorenote</c> or of a line in its place: where a right press opens the note or
+/// folds it away. <paramref name="Ts"/> is the line's time, which its text fades by.</summary>
+// Fork
+public readonly record struct NoteHit(float X, float Y, float W, float H, System.DateTime Ts, HeldLines Held);

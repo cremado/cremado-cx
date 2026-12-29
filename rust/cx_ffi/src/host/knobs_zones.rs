@@ -191,13 +191,22 @@ pub extern "C" fn cxrs_fz_get_hitch_ms() -> f32 {
     frame_zones::get_hitch_ms()
 }
 
+/// Copy the period accumulators into `out`, which the caller sized at `out_size` bytes. A size that is not
+/// this layout's refuses and writes nothing: the zone or event counts differ between the two sides, and the
+/// copy would run past the caller's struct.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cxrs_fz_snapshot(out: *mut FrameZonesSnapshot) -> u8 {
-    if out.is_null() {
+pub unsafe extern "C" fn cxrs_fz_snapshot(out: *mut FrameZonesSnapshot, out_size: usize) -> u8 {
+    if out.is_null() || out_size != core::mem::size_of::<FrameZonesSnapshot>() {
         return 0;
     }
     unsafe { *out = frame_zones::snapshot() };
     1
+}
+
+/// The byte size `cxrs_fz_snapshot` writes, for the caller's mismatch report.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_fz_snapshot_size() -> usize {
+    core::mem::size_of::<FrameZonesSnapshot>()
 }
 
 #[cfg(test)]
@@ -215,7 +224,7 @@ mod tests {
         assert_eq!(unsafe { cxrs_knob_store_get_live(0, ptr::null_mut()) }, 0);
         assert_eq!(unsafe { cxrs_knob_store_get_boot(-1, ptr::null_mut()) }, 0);
         assert_eq!(unsafe { cxrs_knob_store_lookup(ptr::null(), 0) }, -1);
-        assert_eq!(unsafe { cxrs_fz_snapshot(ptr::null_mut()) }, 0);
+        assert_eq!(unsafe { cxrs_fz_snapshot(ptr::null_mut(), cxrs_fz_snapshot_size()) }, 0);
 
         // Live knob bind/set/get/lookup roundtrip
         let key = b"ffi.test.steplog";
@@ -258,8 +267,15 @@ mod tests {
         cxrs_fz_mark_enroll_frame();
         assert_eq!(cxrs_fz_end_frame(freq / 50, freq), 1);
 
+        // A caller sized for another layout (upstream's 80 zones / 25 events: 5,640 B) is refused, untouched.
+        assert_eq!(cxrs_fz_snapshot_size(), 5816);
+        let mut short = [0x5A5A_5A5A_5A5A_5A5Au64; 5816 / 8];
+        let short_ptr = short.as_mut_ptr().cast::<FrameZonesSnapshot>();
+        assert_eq!(unsafe { cxrs_fz_snapshot(short_ptr, 5640) }, 0);
+        assert!(short.iter().all(|&w| w == 0x5A5A_5A5A_5A5A_5A5A), "a refused snapshot writes nothing");
+
         let mut snap = MaybeUninit::<FrameZonesSnapshot>::uninit();
-        assert_eq!(unsafe { cxrs_fz_snapshot(snap.as_mut_ptr()) }, 1);
+        assert_eq!(unsafe { cxrs_fz_snapshot(snap.as_mut_ptr(), cxrs_fz_snapshot_size()) }, 1);
         let snap = unsafe { snap.assume_init() };
         assert_eq!(snap.frames, 1);
         assert_eq!(snap.hitch_n, 1);

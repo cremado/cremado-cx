@@ -350,6 +350,8 @@ fn draws_that_agree_are_one_batch_which_says_what_they_agree_in() {
         no_cull: 0,
         coverage: 0,
         decal: 0,
+        faded: 0,
+        lift: 0,
     };
     assert_eq!(one, first);
     assert_eq!(two, Batch { start: 3, len: 1, vao: ARENA_FORMAT | 3, texture: s.rows[i[3]].tid, no_cull: 1, coverage: 1, ..first });
@@ -367,6 +369,23 @@ fn draws_that_agree_are_one_batch_which_says_what_they_agree_in() {
     assert_eq!(s.pass(true).batch.len(), 4);
     s.asks |= ask::BY_HANDLE;
     assert_eq!(s.pass(true).batch.len(), 2);
+}
+
+/// Sheets that lie on one another, and somebody who hides: each is a batch, which says how near the eye it is drawn and that nothing of it
+/// is solid.
+#[test]
+fn what_is_lifted_and_what_fades_as_a_whole_are_batches_of_their_own() {
+    let mut s = Show::new();
+    let i: [usize; 3] = core::array::from_fn(|k| s.sit(k + 1, 1, k as f32));
+    s.rows[i[1]].blend = 5 << LIFT_SHIFT;
+    s.rows[i[2]].blend = 1 << FADED_SHIFT;
+    s.w.seated.told();
+    let mut told: Vec<_> = s.pass(true).batch.iter().map(|b| (b.lift, b.faded, b.len)).collect();
+    told.sort();
+    assert_eq!(told, [(0, 0, 1), (0, 1, 1), (5, 0, 1)]);
+    s.rows[i[2]].blend = 5 << LIFT_SHIFT;
+    s.rows[i[0]].blend = 5 << LIFT_SHIFT;
+    assert_eq!(s.pass(true).batch.iter().map(|b| (b.lift, b.faded, b.len)).collect::<Vec<_>>(), [(5, 0, 3)]);
 }
 
 #[test]

@@ -151,6 +151,30 @@ public static unsafe partial class RustHost
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_ui_input_init(nint hooks, nint frames, UiManagedCallbacks* cbs);
 
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_ui_set_kept_press(nuint cb);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_ui_caps_arm(byte mode);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_ui_caps_held();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_ui_caps_chord();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_ui_caps_served();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_ui_caps_frame(byte busy, byte on);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_ui_cursor_update_depth();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte cxrs_ui_cursor_update_hooked();
+
     internal static bool UiModSettle(ref int shift, ref int ctrl, int sdlMods)
     {
         fixed (int* sp = &shift)
@@ -274,4 +298,29 @@ public static unsafe partial class RustHost
         fixed (UiManagedCallbacks* p = &cbs)
             return cxrs_ui_input_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, p) != 0;
     }
+
+    /// <summary>Register <c>void(byte btn, int x, int y, int mods)</c> for a press the mouse-look keeps from the pump.</summary>
+    internal static void UiSetKeptPress(nuint cb) => cxrs_ui_set_kept_press(cb);
+
+    /// <summary>CapsLock is the quickbar's modifier: 0 no, 1 while nothing takes typing, 2 even then (the bar's own bind mode).</summary>
+    internal static void UiCapsArm(int mode) => cxrs_ui_caps_arm((byte)mode);
+
+    /// <summary>CapsLock is held for the quickbar, as of the event being handled.</summary>
+    internal static bool UiCapsHeld() => cxrs_ui_caps_held() != 0;
+
+    /// <summary>A chord fired with CapsLock held: capitals are put back after it.</summary>
+    internal static void UiCapsChord() => cxrs_ui_caps_chord();
+
+    /// <summary>CapsLock has served as a modifier, and <see cref="UiCapsFrame"/> has not looked at capitals yet.</summary>
+    internal static bool UiCapsServed() => cxrs_ui_caps_served() != 0;
+
+    /// <summary>Once a frame: is CapsLock to be tapped now, so that capitals are as they were? <paramref name="busy"/>: the key is down,
+    /// or the window has key events still to handle. <paramref name="on"/>: capitals as the window last heard.</summary>
+    internal static bool UiCapsFrame(bool busy, bool on) => cxrs_ui_caps_frame(busy ? (byte)1 : (byte)0, on ? (byte)1 : (byte)0) != 0;
+
+    /// <summary>The engine's cursor-update calls in flight (0 outside one): a world pick inside one is the hover's.</summary>
+    internal static int UiCursorUpdateDepth() => cxrs_ui_cursor_update_depth();
+
+    /// <summary>Whether the engine's cursor update is hooked, so a press's own world pick can be told from the hover's.</summary>
+    internal static bool UiCursorUpdateHooked() => cxrs_ui_cursor_update_hooked() != 0;
 }

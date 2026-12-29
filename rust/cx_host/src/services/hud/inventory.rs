@@ -12,14 +12,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use cx_core::services::inventory::{
-    ALL_ASSOCIATES_CAN_INTERACT, BAG_MAX_ITEMS, BAG_PAGES, BAG_ROWS, BARTER_BOX_TAG,
+    ALL_ASSOCIATES_CAN_INTERACT, BAG_COLS, BAG_MAX_ITEMS, BAG_PAGES, BAG_ROWS, BARTER_BOX_TAG,
     CAST_SPELL_PROPERTY, EQUIPPED_ITEMS_COUNT, HEAD_SLOT_INDEX, HIT_MASK, INBOUND_INV_EXTERNAL_CHANGE,
     INBOUND_INV_SELECT_PANEL, INVALID_OID, InvItemData, LOOT_COLS, LOOT_MAX_ITEMS, LOOT_MAX_PAGES,
     LOOT_ROWS, LabelKey, LabelState, MAX_LABEL_LINES, MAX_SEEN, NO_PROPERTY, PORTRAIT_TAG, QUICK_ITEM_PROP,
-    QUICKBAR_BUTTON_COUNT, RADIAL_EQUIPPED, RADIAL_POSSESSED, SIZEOF_HIT_INFO, SLOT_COUNT,
+    RADIAL_EQUIPPED, RADIAL_POSSESSED, SIZEOF_HIT_INFO, SLOT_COUNT,
     SLOT_MASKS, STORE_BOX_TAG, TYPE_CREATURE, TYPE_ITEM, VERB_BARTER, VERB_DROP, VERB_NONE,
     VERB_USE, WORLD_GROUND, WORLD_OBJECT, WorldHitData, classify_inbound_inv_packet, drop_cell,
     drop_verb_code, flip_row, gold_target_allowed, label_invalidate, label_observe, label_reset,
@@ -38,7 +38,7 @@ use crate::engine::engine_gen::views::{
     CGuiPanel, CHitInfo, CNWBaseItem, CNWCCreature, CNWCItem, CNWCObject, CNWRules,
     CPanelInventory, Gob,
 };
-use crate::engine::engine_gen::{LayoutId, SymId, fns};
+use crate::engine::engine_gen::{SymId, fns};
 use crate::runtime::knobs::KnobRef;
 use crate::platform::native::{MAX_EXO_LEN, c_chars, decode_engine_bytes_to_utf8, destroy_exo_string, read_exo_bytes};
 use crate::runtime::service::HostContext;
@@ -130,10 +130,26 @@ static LEVELING_UP: AtomicBool = AtomicBool::new(false);
 static EQUIP_SEQ: AtomicI32 = AtomicI32::new(0);
 static BAG_SEQ: AtomicI32 = AtomicI32::new(0);
 
+/// The look into one of the player's bags that has no window ([`peek`]).
+struct PeekState {
+    /// The bag the server sends the contents of, 0 for none.
+    bag: AtomicU32,
+    /// How many items of such bags came.
+    seq: AtomicI32,
+    /// When the last look ended ([`crate::platform::clock::monotonic_ms`]), 0 before the first.
+    done_ms: AtomicU64,
+}
+
+static PEEK: PeekState = PeekState { bag: AtomicU32::new(0), seq: AtomicI32::new(0), done_ms: AtomicU64::new(0) };
+
+/// For how long after a look what the server sent for it may still come.
+const PEEK_TAIL_MS: u64 = 5_000;
+
 #[repr(C, align(8))]
 struct AlignedHitBuf([u8; SIZEOF_HIT_INFO]);
 
 struct InvState {
+    /// The items seen to arrive, each with the [`BAG_SEQ`] of its last arrival, or 0 when that was not in the player's backpack.
     seen: BTreeMap<u32, i32>,
     bartered: BTreeSet<u32>,
     bag_page_seq: [i32; BAG_PAGES as usize],
@@ -154,6 +170,8 @@ struct InvState {
     arrivals_seen: i32,
     arrival_oid: u32,
     arrival_page: i32,
+    /// What came of the bag [`PEEK`] names.
+    peeked: BTreeSet<u32>,
     // Inbound server-driven panel switches and external inventory-mutating events
     server_panel_seq: i32,
     server_panel_page: i32,
@@ -184,6 +202,7 @@ impl InvState {
             arrivals_seen: 0,
             arrival_oid: INVALID_OID,
             arrival_page: 0,
+            peeked: BTreeSet::new(),
             server_panel_seq: 0,
             server_panel_page: -1,
             external_seq: 0,
@@ -499,6 +518,9 @@ unsafe extern "C" fn on_add_item(box_ptr: isize, oid: u32, x: i32, y: i32, ghost
         let panel = my_panel();
         let bag = panel != 0 && box_ptr == CPanelInventory::new(panel).backpack_grid().ptr;
         let cont = panel != 0 && box_ptr == CPanelInventory::new(panel).container_grid().ptr;
+        if cont && !container_mode(panel) && take_peeked(oid) {
+            return;
+        }
         if !bag
             && box_ptr != 0
             && unsafe { CGuiObject::new(box_ptr).get_gui_obj_type() } == BARTER_BOX_TAG
@@ -527,12 +549,11 @@ unsafe extern "C" fn on_add_item(box_ptr: isize, oid: u32, x: i32, y: i32, ghost
             } else {
                 0
             };
+            if st.seen.len() >= MAX_SEEN && !st.seen_full && !st.seen.contains_key(&oid) {
+                forget_gone(&mut st);
+            }
             if st.seen.len() < MAX_SEEN || st.seen.contains_key(&oid) {
-                if bag {
-                    st.seen.insert(oid, seq);
-                } else {
-                    st.seen.entry(oid).or_insert(0);
-                }
+                st.seen.insert(oid, seq);
             } else if !st.seen_full {
                 st.seen_full = true;
                 notify_full = true;
@@ -550,6 +571,30 @@ unsafe extern "C" fn on_add_item(box_ptr: isize, oid: u32, x: i32, y: i32, ghost
     if notify_store {
         super::store::observe_inv_item_added(oid);
     }
+}
+
+/// An item has come for a container while no container is open: true when it is of a bag peeked into, or of one until just now.
+/// Nobody asked to see it, so the grid of the closed window stays empty: the next container finds no stranger in it, and later
+/// updates no icon to change.
+fn take_peeked(oid: u32) -> bool {
+    if PEEK.bag.load(Ordering::Acquire) == 0 {
+        let done = PEEK.done_ms.load(Ordering::Acquire);
+        return done != 0 && crate::platform::clock::monotonic_ms().saturating_sub(done) < PEEK_TAIL_MS;
+    }
+    state().lock().peeked.insert(oid);
+    PEEK.seq.fetch_add(1, Ordering::AcqRel);
+    true
+}
+
+/// Make room in [`InvState::seen`]: forget the items that are no more, those in a container, which arrive again when they come
+/// back, and those that were never the player's.
+fn forget_gone(st: &mut InvState) {
+    let (app, pid) = (app_ptr(), player_id());
+    st.seen.retain(|&oid, &mut stamp| {
+        let it = item_ptr(app, oid);
+        let item = CNWCItem::new(it);
+        it != 0 && unsafe { item.in_container() } == 0 && (stamp != 0 || unsafe { item.possessor() } == pid)
+    });
 }
 
 unsafe extern "C" fn on_container_pagenum(panel: isize, show: i32, count: u8) {
@@ -849,6 +894,26 @@ pub fn bag_arrived(page: i32, since: i32) -> bool {
     state().lock().bag_page_seq[page as usize] > since
 }
 
+/// The [`BAG_SEQ`] at which item `oid`, `it` in the client, last arrived in the player's backpack, if it still is there as far as
+/// the client knows; else 0. Its owner alone does not say so: the client names the player for an item listed in a trade, too, and
+/// for one that leaves an open bag, wherever it goes.
+fn backpack_stamp(st: &InvState, pid: u32, oid: u32, it: isize) -> i32 {
+    if it == 0 || st.bartered.contains(&oid) {
+        return 0;
+    }
+    let item = CNWCItem::new(it);
+    let there = unsafe { item.possessor() } == pid
+        && unsafe { item.in_container() } == 0
+        && (unsafe { item.repo_y() } as i32) < BAG_ROWS * BAG_PAGES;
+    if there { st.seen.get(&oid).copied().unwrap_or(0) } else { 0 }
+}
+
+/// [`backpack_stamp`] of item `oid` (`InventoryNative.InBackpack`).
+pub fn in_backpack(oid: u32) -> i32 {
+    let (pid, it) = (player_id(), item_ptr(app_ptr(), oid));
+    backpack_stamp(&state().lock(), pid, oid, it)
+}
+
 pub fn prune_bag_page(page: i32, since: i32) {
     let app = app_ptr();
     if app == 0 {
@@ -1008,6 +1073,113 @@ fn read_equip_boxes() -> [u32; SLOT_COUNT] {
         }
     }
     ids
+}
+
+/// The cells of one container page.
+const LOOT_CELLS: usize = (LOOT_COLS * LOOT_ROWS) as usize;
+
+/// The open container's item cells, as many as its page has, and whether it is a bag of the player's; none while no
+/// container is open or its grid is not the one the engine is known to have.
+fn open_container(app: isize, pid: u32) -> Option<(*const u32, bool)> {
+    let panel = my_panel();
+    if app == 0 || !container_mode(panel) {
+        return None;
+    }
+    let p = CPanelInventory::new(panel);
+    let g = p.container_grid();
+    let ids = unsafe { g.item_ids() };
+    if ids == 0 || unsafe { g.cols() } != LOOT_COLS || unsafe { g.rows() } != LOOT_ROWS {
+        return None;
+    }
+    // A bag, and not a chest; one opened from the quickbar was perhaps never shown in the inventory, and then nobody is
+    // known to have it.
+    let bag = if unsafe { p.container_is_item() } != 0 { item_ptr(app, unsafe { p.container_oid() }) } else { 0 };
+    let own = bag != 0 && [pid, INVALID_OID].contains(&unsafe { CNWCItem::new(bag).possessor() });
+    Some((core::ptr::with_exposed_provenance::<u32>(ids as usize), own))
+}
+
+/// Where item `oid` is with regard to the container open now (`InventoryNative.InOpenContainer`): 0 not on the page it
+/// shows, 1 on it and the container is a bag of the player's, 2 on it and it is not. A bag that is peeked into is as good as open.
+pub fn in_open_container(oid: u32) -> i32 {
+    if oid == 0 || oid == INVALID_OID {
+        return 0;
+    }
+    match open_container(app_ptr(), player_id()) {
+        Some((ids, own)) if on_grid(ids, LOOT_CELLS, oid) => if own { 1 } else { 2 },
+        Some(_) => 0,
+        None => i32::from(state().lock().peeked.contains(&oid)),
+    }
+}
+
+/// The backpack page item `oid` lies on, or lay when the client last heard (`InventoryNative.PageOf`): 0 off the screen, 1 on it with
+/// the item, 2 on it without.
+pub fn page_of(oid: u32) -> i32 {
+    let (panel, it) = (my_panel(), item_ptr(app_ptr(), oid));
+    if it == 0 || panel == 0 || (unsafe { CGuiPanel::new(panel).state() } != 1 && !container_mode(panel)) {
+        return 0;
+    }
+    let g = CPanelInventory::new(panel).backpack_grid();
+    let ids = unsafe { g.item_ids() };
+    if ids == 0
+        || unsafe { g.cols() } != BAG_COLS
+        || unsafe { g.rows() } != BAG_ROWS
+        || unsafe { g.page() } != unsafe { CNWCItem::new(it).repo_y() } as i32 / BAG_ROWS
+    {
+        return 0;
+    }
+    let ids = core::ptr::with_exposed_provenance::<u32>(ids as usize);
+    if on_grid(ids, (BAG_COLS * BAG_ROWS) as usize, oid) { 1 } else { 2 }
+}
+
+/// The player's own items CX has seen arrive: the backpack's, those in a bag of theirs that is open or peeked into, then the worn
+/// ones; returns how many. Only reads, unlike [`fill_backpack`], so it is safe while the inventory is closed
+/// (`InventoryNative.OwnItems`).
+pub fn own_items(out: &mut [u32]) -> usize {
+    let app = app_ptr();
+    let pid = player_id();
+    let cre = creature_ptr(pid);
+    if app == 0 || cre == 0 {
+        return 0;
+    }
+    // CX's window keeps what it saw on every page of the bag; the stock one only the page it shows.
+    let open = open_container(app, pid).filter(|&(_, own)| own);
+    let in_bag = |oid: u32| {
+        let it = item_ptr(app, oid);
+        it != 0 && unsafe { CNWCItem::new(it).in_container() } != 0
+    };
+    let mut n = 0usize;
+    {
+        // Non-reentrancy invariant: `item_ptr` is an unhooked engine lookup that never re-enters these hooks or takes `STATE`.
+        let guard = state().lock();
+        for &oid in guard.seen.keys() {
+            if n < out.len() && backpack_stamp(&guard, pid, oid, item_ptr(app, oid)) != 0 {
+                out[n] = oid;
+                n += 1;
+            }
+        }
+        for &oid in guard.loot.iter().filter(|_| open.is_some()).chain(guard.peeked.iter()) {
+            if n < out.len() && in_bag(oid) && !out[..n].contains(&oid) {
+                out[n] = oid;
+                n += 1;
+            }
+        }
+    }
+    if let Some((ids, _)) = open {
+        for i in 0..LOOT_CELLS {
+            let oid = unsafe { core::ptr::read_unaligned(ids.add(i)) };
+            if oid != INVALID_OID && n < out.len() && in_bag(oid) && !out[..n].contains(&oid) {
+                out[n] = oid;
+                n += 1;
+            }
+        }
+    }
+    for oid in worn_items(app, CNWCCreature::new(cre)) {
+        if oid != 0 && oid != INVALID_OID && n < out.len() && !out[..n].contains(&oid) {
+            out[n] = oid;
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The ids in the creature's own equip slots, less a helmet already taken off (`settle_worn_head`).
@@ -1663,6 +1835,68 @@ pub fn send_status(visible: bool) {
     }
 }
 
+/// `GuiContainer_Status`, major 25 minor 1: which container the player looks into. The stock client sends it with 0 as its window
+/// closes. The server takes any bag the player carries as well (`HandlePlayerToServerGuiContainerMessage`): from then on it sends what is
+/// in it, as for a window, and nothing opens, no script of the module's runs and the character does nothing. It must never name anything
+/// but an item: of a placeable the server checks nothing.
+const MSG_MAJOR_GUI_CONTAINER: u8 = 0x19; // not-an-offset: message major
+const MSG_MINOR_CONTAINER_STATUS: u8 = 0x01; // not-an-offset: message minor
+
+/// Have the server send what is in `bag`, one the player carries, with no window for it; 0: no more. Only while no container is open,
+/// for it would be closed. What comes is counted by [`peek_seq`] and told by [`in_open_container`] and [`own_items`].
+pub fn peek(bag: u32) {
+    peek_over();
+    let msg = raw_message_ptr();
+    let (Some(create), Some(write_oid), Some(get_buf), Some(send)) = (
+        fns::msg_create_write_message(),
+        fns::msg_write_object_id_client(),
+        fns::msg_get_write_message(),
+        fns::send_player_to_server_message(),
+    ) else {
+        return;
+    };
+    if msg == 0 {
+        return;
+    }
+    crate::runtime::log::global_info(&format!("[inv] peek 0x{bag:x}"));
+    PEEK.bag.store(bag, Ordering::Release);
+    unsafe {
+        create(msg, 4, u32::MAX, 1);
+        write_oid(msg, bag);
+        let mut buf: *mut u8 = core::ptr::null_mut();
+        let mut len: u32 = 0;
+        if get_buf(msg, (&raw mut buf) as usize as isize, (&raw mut len) as usize as isize) != 0 && !buf.is_null() {
+            send(msg, MSG_MAJOR_GUI_CONTAINER, MSG_MINOR_CONTAINER_STATUS, buf, len);
+        }
+    }
+}
+
+/// Another container has taken the peeked one's place, on the server as well: forget it, with nothing to tell.
+pub fn peek_over() {
+    if PEEK.bag.swap(0, Ordering::AcqRel) != 0 {
+        PEEK.done_ms.store(crate::platform::clock::monotonic_ms().max(1), Ordering::Release);
+    }
+    state().lock().peeked.clear();
+}
+
+/// The bag that is peeked into, 0 for none.
+pub fn peeked() -> u32 {
+    PEEK.bag.load(Ordering::Acquire)
+}
+
+/// Bumped by every item that comes of a bag peeked into.
+pub fn peek_seq() -> i32 {
+    PEEK.seq.load(Ordering::Acquire)
+}
+
+/// The server has taken item `oid` from the player: until it comes again it is not in the backpack, nor in the bag peeked into.
+/// While no window shows it the server only writes a line, and the client's own object stays as it was.
+pub fn forget(oid: u32) {
+    let mut st = state().lock();
+    st.seen.remove(&oid);
+    st.peeked.remove(&oid);
+}
+
 pub fn send_select_panel(page: i32) {
     crate::runtime::log::global_info(&format!("[inv] select page={page}"));
     let msg = msg_ptr();
@@ -2078,16 +2312,11 @@ pub fn quick_button_at(sx: i32, sy: i32, out_slot: &mut i32) -> isize {
     if qb == 0 {
         return 0;
     }
-    let buttons_off = builds::offset(LayoutId::QuickbarButtons);
-    let stride = builds::offset(LayoutId::QuickbarButtonStride);
-    if stride <= 0 {
+    let slot = super::quickbar::any_button_index(qb, obj);
+    if slot < 0 {
         return 0;
     }
-    let off = obj - qb - buttons_off;
-    if off < 0 || off % stride != 0 || (off / stride) >= QUICKBAR_BUTTON_COUNT as isize {
-        return 0;
-    }
-    *out_slot = (off / stride) as i32;
+    *out_slot = slot;
     obj
 }
 
@@ -2392,6 +2621,39 @@ mod tests {
         track_barter_add(0x99);
         clear_bartered();
         assert!(!is_bartered(0x99));
+    }
+
+    /// With no game there is nobody to send it to, and nothing is taken for peeked into.
+    #[test]
+    fn a_peek_with_no_game_leaves_nothing_behind() {
+        let _lock = TEST_LOCK.lock();
+        state().lock().peeked.insert(0x8000_0041);
+        assert_eq!(in_open_container(0x8000_0041), 1, "what came of a bag is in it");
+        assert_eq!(in_open_container(0x8000_0042), 0);
+        peek(0x8000_0011);
+        assert_eq!(peeked(), 0);
+        assert_eq!(in_open_container(0x8000_0041), 0, "a new look starts with an empty bag");
+        assert!(!take_peeked(0x8000_0041), "with no peek, what comes for a container is the window's");
+        PEEK.bag.store(0x8000_0011, Ordering::Release);
+        let before = peek_seq();
+        assert!(take_peeked(0x8000_0041) && peek_seq() == before + 1 && in_open_container(0x8000_0041) == 1);
+        peek_over();
+        assert_eq!((peeked(), in_open_container(0x8000_0041)), (0, 0));
+        assert!(take_peeked(0x8000_0042), "what was still on its way is not the window's either");
+        assert_eq!((peek_seq(), in_open_container(0x8000_0042)), (before + 1, 0), "nor is it of any bag");
+        PEEK.done_ms.store(0, Ordering::Release);
+        {
+            let mut st = state().lock();
+            st.peeked.extend([0x8000_0041, 0x8000_0042]);
+            st.seen.insert(0x8000_0043, 7);
+            st.seen.insert(0x8000_0044, 8);
+        }
+        forget(0x8000_0041);
+        forget(0x8000_0043);
+        assert_eq!((in_open_container(0x8000_0041), in_open_container(0x8000_0042)), (0, 1), "what the server took is in no bag");
+        let mut st = state().lock();
+        assert_eq!((st.seen.remove(&0x8000_0043), st.seen.remove(&0x8000_0044)), (None, Some(8)), "nor in the backpack");
+        st.peeked.clear();
     }
 
     unsafe fn stamp_worn_slot_at_offset(item: isize, slot: u32, offset: usize) {

@@ -154,6 +154,12 @@ public static unsafe partial class RustHost
     private static extern byte cxrs_nameplate_init(nint hooks, nint frames, nuint notePlateCb, nuint noteBubbleCb, nuint dismissBubblesCb);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_nameplate_ignore_check(nuint ignoredSpeakerCb);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_nameplate_ignore_any(byte on);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_nameplate_armed();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -269,6 +275,13 @@ public static unsafe partial class RustHost
 
     internal static bool NameplateInit(HookService hooks, nuint notePlateCb, nuint noteBubbleCb, nuint dismissBubblesCb)
         => cxrs_nameplate_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, notePlateCb, noteBubbleCb, dismissBubblesCb) != 0;
+
+    /// <summary>The chat's ignore check, asked by the speech-bubble hook for each spoken line (<c>chat.ignore</c>):
+    /// <c>byte(uint objectId, int minor)</c>, nonzero to drop the bubble; 0 clears it.</summary>
+    internal static void NameplateIgnoreCheck(nuint ignoredSpeakerCb) => cxrs_nameplate_ignore_check(ignoredSpeakerCb);
+
+    /// <summary>Whether anyone is ignored: with nobody, the bubble hook never asks.</summary>
+    internal static void NameplateIgnoreAny(bool on) => cxrs_nameplate_ignore_any(on ? (byte)1 : (byte)0);
 
     internal static bool NameplateArmed() => cxrs_nameplate_armed() != 0;
     internal static bool NameplateSuppressing() => cxrs_nameplate_suppressing() != 0;

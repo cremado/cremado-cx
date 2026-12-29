@@ -16,7 +16,7 @@ internal static partial class GpuGolden
         string cover = Function(ShaderSource.Get("cx_wx_shade.glsl"), "float CxWxCover(");
         check.Expect(cover.Length > 0, "snow flake: cx_wx_shade declares CxWxCover");
         if (cover.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 4) + cover + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 4) + cover + """
             void main()
             {
                 uint o = gl_WorkGroupID.x * uint(CX_GOLD_OUT);

@@ -28,6 +28,8 @@ public sealed unsafe partial class AlloyRenderer
         // now cut a batch the count does not predict. A small excess over the floor is that, not a regression.
         _log.Info($"AlloyRenderer: [alloy] {DbFeed.Stats()} | {DbTableNote()} | {DbPassNote()} "
                      + $"| {DbInputs.Stats()} | {DbEmitterChannels.Stats()} | {DbGui.Stats()} | {TileHlod.Stats()}");
+        // P60c: each recipe still on a stand-in, by name, on a line of its own whenever that set changed
+        if (DrawRecipe.StandInLine() is { } standIn) _log.Info($"AlloyRenderer: {standIn}");
         _log.Info($"AlloyRenderer: [alloy] {_ownLive} parts owned{CapacityNote()}" + " [" + OwnedTextures.TranscodeNote() + "; " + OwnedTextures.CacheNote() + "; " + OwnedTextures.UploadNote() + TexStream.Note() + TexLoad.Note() + ModelLoad.Note() + "; " + DdsReader.Note() + "; " + RasterReader.Note() + "] " +
                    $"({_litCount} lit" +
                    // #128: what the creature class costs, split. "Creatures are still vanilla" has three

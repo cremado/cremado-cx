@@ -174,6 +174,12 @@ void main()
     slots &= CX_CONTENT_SLOT_MASK;
 #endif
     cxFragNormal = (slots & CX_SLOT_NORMAL) != 0;
+#ifdef CX_HEADSKIN
+    // shadow.headskin (#454): a creature head part's lookups, sun and lamps, from that far toward each light, so its own
+    // skin and hair cast none on it while the head still shades the body and the ground. The record marks such a part
+    // with emi.w -2 (every other emi.w test reads it as a creature's -1); the deferred stages read the same mark by slot
+    cxHeadSkin = d.emi.w < -1.5 ? uHeadSkin : 0.0;
+#endif
     cxTransl = 1.0 - clamp(d.rot.w, 0.0, 1.0);
     // 22 = normal-map coverage: magenta where the material's map REACHED the shader, grey where it
     // did not. The one thing viz 7 cannot say, because a mesh normal and a mapped one paint the same
@@ -357,6 +363,9 @@ void main()
     // sunSss, snow scatter) must still sample the cascade, or a normal-mapped terminator band
     // (-uSss.x .. 0, where CxWrap already hit 0) short-circuits sunVis to 1 and glows through casters
     float sunGate = CxSunShadowGate(sunNdl, sunDot, uSss, uWeather.y > 0.0 ? uSnowLight.x : 0.0);
+    // P15: a creature part's record carries a nonzero occ.w (a head's pushed mesh, or the creature lane), and only
+    // a creature's own surface reads the moving-caster layer at the fitted bias (cx_sunshadow, CxSunRefDyn)
+    cxSunOnCreature = d.occ.w != 0.0 ? 1.0 : 0.0;
     float sunVis = (slots & CX_SLOT_NOSHADOW) != 0 ? 1.0 : CxSunShadow(vWorld, N, sunGate, sunRaw);
 #endif
     if ((slots & CX_SLOT_NOSHADOW) != 0) cxRecvShadow = 0.0;

@@ -391,6 +391,8 @@ public sealed unsafe partial class AlloyRenderer
         public long Drawn, Skipped;
         /// <summary>This frame's colour pass wrote the G-buffer.</summary>
         public bool GbufWritten;
+        /// <summary>What that pass draws into this frame, known before the prepass, which lays no depth for what it will not draw.</summary>
+        public VkTargets GbufSet;
         /// <summary>This frame's colour pass wrote G-buffer slot 3 (standing water, <see cref="G3"/>).</summary>
         public bool G3Written;
         /// <summary>This frame's deferred pass will run mover debt, so baked writers sample <c>uLmC</c>.</summary>
@@ -802,7 +804,9 @@ public sealed unsafe partial class AlloyRenderer
     {
         // the water stage is not the lit table's, but it takes the pass block's sun, ambient and fog as the lit stage does
         bool water = p.Id is ProgId.Water or ProgId.WaterFluid, passed = p.Lit || water;
-        loose = water ? VkStageWater(p, in vp, viewport, near, far) : VkStageLoose(p, in vp, viewport, near, far);
+        loose = water ? VkStageWater(p, in vp, viewport, near, far)
+              : VkGlowRate(p) is > 1 and var rate ? VkStageCoarse(p, rate, in vp, viewport, near, far)
+              : VkStageLoose(p, in vp, viewport, near, far);
         pass = passed ? VkArenaPass() : -1;
         return loose >= 0 && !(passed && pass < 0) && !(p.ReadsEngine && VkEngine() < 0);
     }
@@ -1160,14 +1164,20 @@ public sealed unsafe partial class AlloyRenderer
     private static PipelineId VkPipeline(VkProg p, int fmt, VkTargets targets, int blend)
         => VkTryPipeline(p, fmt, targets, blend, out PipelineId id, asyncOnly: false) ? id : default;
 
+    /// <summary>A pipeline's key in <see cref="VkProg.Pipes"/>: the arena format, the target set, the blend, the sample count, and
+    /// from bit 32 the glow layer's shading rate (<see cref="VkGlowRate"/>, 1 for every other set).</summary>
+    private static long VkPipeKey(VkProg p, int fmt, VkTargets targets, int blend)
+        => fmt | (long)targets << 4 | (long)blend << 10 | (long)(targets == VkTargets.Cover ? _vkCover.Samples : 1) << 24
+           | (long)(targets == VkTargets.Glow ? VkGlowRate(p) - 1 : 0) << 32;
+
     /// <summary>Resolve or build the pipeline for <paramref name="p"/>. When <paramref name="asyncOnly"/> is true
     /// (content programs outside the loading hold), queues a background whole-pipeline compile on <c>LinkWorker</c>
-    /// and returns false while compilation is in flight so the caller falls back to the prewarmed plain program
-    /// without stalling the frame thread.</summary>
+    /// and returns false while compilation is in flight, so the caller draws the prewarmed plain program or sits the part
+    /// out (<see cref="VkPairSitsOut"/>), and never stalls the frame thread.</summary>
     private static bool VkTryPipeline(VkProg p, int fmt, VkTargets targets, int blend, out PipelineId id, bool asyncOnly)
     {
         int samples = targets == VkTargets.Cover ? _vkCover.Samples : 1;
-        long key = fmt | (long)targets << 4 | (long)blend << 10 | (long)samples << 24;
+        long key = VkPipeKey(p, fmt, targets, blend);
         if (p.Pipes.TryGetValue(key, out id)) return !id.IsNull;
         VkColourState s = _vkc;
         var d = new PipelineDesc
@@ -1181,7 +1191,13 @@ public sealed unsafe partial class AlloyRenderer
         if (targets == VkTargets.Prepass) { d.Targets.ColorCount = PrepassTargets; d.Targets.Colors[1] = Format.R32Ui; }
         else if (targets == VkTargets.Decal) { d.Targets.Depth = Format.Unknown; VkDecalBlend(ref d); }
         else if (targets == VkTargets.Forward) { d.Targets.ColorCount = 1; d.Targets.Colors[0] = Format.Rgba16F; }
-        else if (targets == VkTargets.Glow) { d.Targets.ColorCount = 1; d.Targets.Colors[0] = Format.Rgba8; }
+        else if (targets == VkTargets.Glow)
+        {
+            d.Targets.ColorCount = 1;
+            d.Targets.Colors[0] = Format.Rgba8;
+            // #512: the stock glow programs shade once per block, 1 until the device draws a pipeline rate
+            if (VkGlowRate(p) is > 1 and var rate) d.FragmentSize = (byte)rate;
+        }
         else if (targets == VkTargets.Cover) { d.Targets.ColorCount = 1; d.Targets.Colors[0] = Format.Rgba16F; d.AlphaToCoverage = true; }
         // the depth the blended class lays after the OIT resolve, inside the forward pass: its colour masked off
         else if (targets == VkTargets.ForwardDepth)

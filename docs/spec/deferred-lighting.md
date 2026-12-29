@@ -136,7 +136,9 @@ resolve:
   non-PLT, non-env-mapped, non-emissive, bare-matte (`amb == dif`, no specular/roughness/height/illum/env/AO/
   no-shadow/no-wet maps or authored PBR overrides) `SrcAlpha`/`OneMinusSrcAlpha` soft-alpha bodies whose solid
   interiors (`>= 0.99`) still split into the deferred G-buffer like `WashBody`. Normal maps (`CX_SLOT_NORMAL`),
-  area-border (`CX_SLOT_BORDER`), and no-snow flags remain eligible.
+  area-border (`CX_SLOT_BORDER`), and no-snow flags remain eligible. Ours: a creature's part, or one of anything it
+  bears, never is. The pass knows none of the rules a creature's own surfaces take from its shadow (the head's, the
+  hat's), so a cloak's fur stays with `WashBody` and is lit with the rest of the creature.
 - **Accumulation (`ProgId.LitOitFoliage`, `CX_OIT_FOLIAGE`)**: when a frame has at least one eligible
   `WashFoliage` batch (and neither snow nor `/alloy viz` nor `/weather viz` is active), the OIT accum pass
   attaches two zero-extra-VRAM aliased `Rgba16F` targets alongside `oAccum` (`AliasLanes.Wide`) and `oReveal`
@@ -184,6 +186,8 @@ the light walk (`DeferredLights`, `cx_deferred_cs`), each with its own GPU term.
   adds after its own `ComputeLighting()` call: the twin carries it as self-illumination. A plain-blended
   content part whose pair has a twin splits the way a wash does (`Issue.SplitsSolid`), with no pull toward the eye: its
   fully covered texels draw through the twin and the rest blends.
+- A part of an object that fades as a whole (a hiding character, a body fading out), left with no texel over the
+  interiors' 0.99, has no interior to draw: it blends whole and unsplit (`Batch.Faded`), with nothing in the prepass.
 - A forward draw in those passes (a content pair with no twin, a viz batch) writes no G-buffer
   and can land on a pixel a twin already wrote. The record carries the twin's view depth; the reader drops it when the frame's depth no longer
   agrees within `CX_GB_RECORD` (Ssr's record test) plus `CxGbufDepthSlack`. The slack is the smaller depth step to each axis's two neighbours, so a grazing floor's slope is
@@ -219,7 +223,7 @@ Known deviations), so the twin writes the derivatives:
 | `rough`, `spec`, `fresnel` | the loop's `rough`, `specularity`, and `cxFresnel` at the call |
 | `coat`, `coatRough` | `cxCoat`, `cxCoatRough` |
 | `specC` | `cxF0` under the modern model, the specular colour under the engine's: the one colour each model's lobe reads. The reader rebuilds `cxSpecScale` from it with the lit stage's own `CxSpecScaleOf(specC, N.V, rough, coat)` instead of storing the product |
-| `slot` | the draw's ownership slot. The reader fetches what is per draw rather than per pixel by it: `cxSheen`/`cxSheenRough` (`CxSheenOf(uDraw[slot].ext1)`), `lmTexel` and `lmPick` (`uChart[slot]`) |
+| `slot` | the draw's ownership slot. The reader fetches what is per draw rather than per pixel by it: `cxSheen`/`cxSheenRough` (`CxSheenOf(uDraw[slot].ext1)`), `lmTexel` and `lmPick` (`uChart[slot]`), and a creature head part's mark (`uDraw[slot].emi.w` -2), under which the shadow record, the walk and the sun move the pixel's shadow lookups `shadow.headskin` toward each light, as the lit stage does off the same record; the sun also reads `occ.w`, nonzero on a creature's own surface, for `shadow.biasfit` |
 | `flags` | `CX_GB_DEFERRED`; `CX_GB_BAKED` (the loop's `baked`); `CX_GB_ONMOVER` (`onMover`); `CX_GB_FILM` (the `CxFilmStatics` gate: `wxFilm > 0 && baked && cxCoat > 0 && !CxGlossy(rough)`, a glossy base's mirror pass taking every static itself); `CX_GB_NOSHADOW` (`cxRecvShadow == 0`); `CX_GB_STOCKLOBE` (`cxModern == 0`: the engine's grazing forms); `CX_GB_NORMALMAP` (`cxFragNormal`: a normal-mapped fragment, where the softened N.L stops at the terminator) |
 | `diffT` (Wd) | d(final pixel) / d(`point`): albedo x matDiffuse x kd x coatT x wxTransmit x dirOcc, plus the couplings through `diffuse` (the legacy env pattern's `(ambient + diffuse) * pat`, the coat probe's `(ambient + diffuse) * cenv`), x keyhole x fog transmittance (`1 - CxFogRevealFactor`, the ramp the pixel took) |
 | `specT` (P) | d(final pixel) / d(`pointSpec`) = d/d(film): dirOcc x the ghost divide (`1/partA`, the part's own alpha `rot.w`, never the texture's coverage) x keyhole x fog transmittance (`1 - CxFogRevealFactor`, the ramp the pixel took) |
@@ -267,7 +271,8 @@ sample of it, scaled by `uDayDim`, in place of walking those lights.
   index (`uVolLive`) and moves the volume's entries to the end of each of a froxel's two live runs, with their two
   counts in the low bytes of the second header word, so the walk steps over both runs whole instead of testing each
   entry: from far out a froxel covers many tiles and its list is mostly baked lights. The measurements are in the
-  2026-12-16 note below.
+  2026-12-16 note below. Ours: under a cap (`light.bincap`, or `light.bincapauto`'s step) the volume's lights fill places
+  of their own, up to N beside the N lamps, for the walks that step over them would otherwise be left with fewer lamps.
 - **The fill** is `cx_lightvol_c`, through `CxPointLight` itself, when the set, its grid or a term of the light curve changes.
 - **Deviations from the walk**: the sample is trilinear, so a light's rim is smoothed over a cell; `light.fardist` does
   not fade a baked light with distance, and `light.relevance` does not drop it beside a brighter one.
@@ -281,6 +286,24 @@ its accumulation pass from 2.01 ms to 0.93 ms; in `perf-forestnight`, where 12 o
 settings measured the same (2.41 and 2.44 ms). With the camera pulled out over the whole area (484 trees, the same 298
 lights in the volume), the stage measured 5.41 ms with the knob off, 3.11 ms stepping over each baked entry one at a
 time, and 2.60 ms once the froxel build gathered them (below); with no light loop at all it measured 2.21 ms.
+
+## Carried lights (`light.carrycap`, `light.carrywrap`)
+
+A light a creature bears (a torch, a glowing item) adds 2^23 to its record's `w` (`AlloyLights.PackCode`, read by
+`CxLightCarried`), over its slot, static bit and set index. Every walk of the table then treats it alike: the forward
+loop and its blended form, the deferred walk and its film, the record's ranking, the mover debt, the blended foliage and
+the fog, which has no wrap to lose. Its curve runs under a soft ceiling (`CxCarryCeil`, `uCarry.x`; unchanged up to half the ceiling, then easing
+toward it and never past), and its sphere wrap is taken off with `light.carrywrap` 0 (`uCarry.y`). `cx_lightbuild` puts
+its floor under the same ceiling (`uLightCarry`), so no froxel drops a light the walk would keep. A carried light never joins the light
+volume, whose texels know neither rule, however still its bearer stands.
+
+## Moon shadows (`shadow.nightfill`)
+
+Under the moon, outdoors, a shadow gives a share of the light back to the DIFFUSE terms alone (`CxSunFill`, the share in
+the pass block's `uSceneEnv` word); every highlight keeps the shadow's own visibility. The lit stage, the deferred sun
+(`cx_defsun_cs`) and the blended foliage (`cx_oitfol_cs`) take it at the same places, and the deferred sun drops a pixel
+only where that share leaves it nothing. The keep under it, `uSunKeep`, is the area's own Shadow Opacity
+(`shadow.opacity`), which the fog's sun shafts take too.
 
 ## Where `lmSub` comes from (step 4)
 
@@ -298,8 +321,10 @@ resolution, which subtracts it.
 - `cx_moverdebt` runs 16x16 groups over the half-resolution rect. Each group builds its own world-space
   bounding sphere from the depth slab its pixels span, then culls every static light's mover spheres
   (`uDynMovers`, the table the forward walk's ray test reads) against it: a sphere is kept when the truncated
-  shadow cone it casts under its light reaches that sphere. A tile holds up to `CX_DEBT_TILE_CAP` (96) kept
-  (slot, sphere) hits and drops the rest.
+  shadow cone it casts under its light reaches that sphere. A tile holds up to `CX_DEBT_TILE_CAP` kept
+  (slot, sphere) hits: 64 slots times `CX_DYN_SPHERES` (16), 1024, every hit the slots and their spheres can make,
+  so no tile overflows. (The cap was 96, and a crowded tile dropped hits in the order its lanes' atomics landed,
+  which changed every frame: a creature's shadow from a baked lamp blinked out a tile at a time.)
 - A pixel then ray-tests the kept spheres from depth alone, and only one a sphere shadows reads the G-buffer
   at all. A baked pixel taps the light's dynamic cube page once per covering light and takes the two
   quantities from `CxMoverOwe`:
@@ -308,6 +333,7 @@ resolution, which subtracts it.
       ch < 4:  lmSub.y += lmMover[ch] * dfade * uLocalFade[slot] * (1 - vis)
       else:    lmSub.x += lum * dfade * (1 - mix(1, 1 - CxLocalBakedVis(...) * (1 - vis), uLocalFade[slot]))
       lmSub.x *= 1 - uLocalFloor
+      lmSub.xy *= 1 - uMoverLift             (shadow.dynfloor; 0 where it is not over shadow.floor)
 
   It stores `owe = min(lmSub.x / max(lmLum, 1e-5) + lmSub.y, 1)` and the view depth it was found at, as
   `rg16f`.
@@ -329,8 +355,9 @@ resolution, which subtracts it.
   brightest falls under the cut, and reproducing that per pixel needs the cluster walk the debt pass exists to
   avoid. A relevance-culled hot light therefore still owes its creature's shadow: slightly too dark, never
   missing.
-- **A tile past `CX_DEBT_TILE_CAP` drops the hits over it**, and a dropped hit is that mover's shadow missing
-  from that tile's pixels. The cap is 96 (static light, sphere) pairs over a 16x16 block of one surface slab.
+- **A debt tile keeps every hit**: `CX_DEBT_TILE_CAP` is 64 slots times `CX_DYN_SPHERES` (static light, sphere)
+  pairs over a 16x16 block of one surface slab, all the hits the slots can make, so no mover's shadow drops out of
+  a tile any more (at the old cap of 96 one did).
 - **A forward decal over a deferred surface** reads the light record (`acc`, the ambient class inside it) and
   lights a tile light through its own diffuse weight, as every light was lit before the ambient class had its own.
   The record has no lane for the split; a decal's material colours sit close to the surface's.
@@ -358,6 +385,12 @@ plus a depth/normal key; key 0 = no record), at full or half resolution (`shadow
 depth- and normal-aware upsample). The walk reads a light's visibility by slot match; **a shadowing light past the
 budget lights the pixel unshadowed** -- that is the budget, and it is what the forward cap's evicted candidates
 already did.
+
+The candidates are the uploaded cube lights that reach the 8x8 record group, gathered by the group itself (`uTiles`,
+`CxShRankTile`), so a light `light.bincap` dropped from a pixel's froxel, which the walk still lights from a
+neighbour's, keeps its claim to a lane. An area of more than 512 uploaded lights, a group more than
+`CX_SH_TILE_CAP` (128) of them reach, and `light.deferredtiles 0` rank the pixel's own froxel list instead
+(`CxShRank`), where such a light is lit unshadowed.
 
 Membership is a step, so the record **dissolves its own edge**. The pre-budget path hid that step behind a
 hardware tap for the (K+1)th light; nothing hides it now, and a full shadow ending at a hard contour would crawl
@@ -403,13 +436,14 @@ sets it:
 
 | limit | default | past it | knob |
 |---|---|---|---|
-| **lights a froxel can hold** (`CX_CLUSTER_CAP`) | 64, a build constant | the froxel drops the rest and counts the overflow on the `[alloy]` line | -- (`AlloyLights.ClusterCap`) |
+| **lights a froxel can hold** (`CX_CLUSTER_CAP`) | 64 | the froxel keeps the strongest at it (ours: upstream keeps the first in the table, which is sorted by the strength at the player) | `alloy.clustercap` (8 to 128, restart) |
 | **lights a froxel KEEPS** | all of them | -- | `light.bincap` (0 = keep all; a cap keeps the N strongest per froxel and draws the cluster grid where more overlap) |
+| **...in an area of 73 lights or more** | all of them (ours: upstream's step is on and has no knob) | the 32 strongest a froxel, from 209 lights the 24 strongest, until back to 56 | `light.bincapauto` (1 = upstream's step; it acts only with `light.bincap` at 0) |
 | **a light's binned + walked radius, as a share of its authored one** | 0.65 | not binned, and the walk's window fades it to 0 over the last 30% in f2 | `light.binreach` (a global share: a look change, not a perceptual cut) |
 | **a light's binned + walked radius, as a BRIGHTNESS** | 0.0003 display-linear | same window, per light | `light.floor` |
 | **a light's share of the pixel's brightest** | 0.01 | faded out over `[cut, full)` and skipped, per pixel, so no grid | `light.relevance` |
 | **lights with the full model at a pixel** | every light (off) | the plain engine curve: no near-field core, lobe spread 0, no subsurface leak | `light.fullmodel` (a share of the brightest, faded in over the octave below it) |
-| **lights a tile's list can hold** | 256 (`CX_TILE_CAP`, twice the froxel cap: a tile's list is the union of its froxels') | dropped, counted on the stats buffer's overflow words | -- (`light.deferredtiles 0` walks each pixel's froxel list instead) |
+| **lights a tile's list can hold** | 128 (`CX_TILE_CAP`, twice the froxel cap; `CX_FOL_TILE_CAP` is the foliage pass's own). With no cap and up to 512 lights a tile tests the whole table, else it takes the union of its froxels' lists | dropped, counted on the stats buffer's overflow words | `alloy.clustercap` (`light.deferredtiles 0` walks each pixel's froxel list instead) |
 | **lights an area may hold for the tile lists** | 4096 (`CX_TILE_LIGHTS`, the gather's bitmasks) | the walk falls back to each pixel's froxel list | -- (`DeferredLights.TileLights`) |
 | **lights a PIXEL may shadow** | 4 | lit **unshadowed**, counted as `lights unshadowed past the budget`; the lane at the budget's edge is faded toward unshadowed with it, so the boundary is continuous | `shadow.perpixel` (0 = no budget, and then every knob's off position is bit-identical to the pre-budget frame) |
 | **lights a pixel's shadow record can hold** | 4 (`CX_SH_MAX`) | the format's ceiling, so `shadow.perpixel` cannot exceed it | -- (`cx_shrec.glsl`) |
@@ -421,7 +455,7 @@ sets it:
 | **movers with a dynamic page** | every cube rank | the combined bake | `shadow.dynranks`, `shadow.dyncount` |
 | **mover spheres a hot light's ray test holds** | `CX_DYN_SPHERES` (`CasterPass.CubeDynSphere`) | a further mover folds into the box its extent grows least, so the test passes over a little more of the surface | -- |
 | **static lights that cast a creature's shadow onto baked ground** | every one holding a dynamic page | baked surfaces take no shadow from creatures under static lights | `lightmap.movers` |
-| **(static light, mover sphere) hits one debt tile keeps** | `CX_DEBT_TILE_CAP` (96) | dropped, so that mover owes nothing over that tile | -- |
+| **(static light, mover sphere) hits one debt tile keeps** | `CX_DEBT_TILE_CAP` (64 slots x `CX_DYN_SPHERES`, 1024: every hit the slots can make) | cannot be passed | -- |
 | **mirror (`light.hidden`) taps a pixel pays** | 1, for the strongest glossy lobe over `CX_MIRROR_FLOOR` | unshadowed reflection of the light | `light.hidden` |
 
 Three of those are per-pixel budgets on the SAME ranking -- `CxLightRank`: the light's **irradiance** at the

@@ -40,8 +40,9 @@ public static class FrameZones
         /// enters <see cref="Shadow"/> and <see cref="Alloy"/> through the world view's pass chain (single-threaded
         /// arm only) and <see cref="Ui"/> through the roll-call. Everything else it does is INSIDE this number.</summary>
         Seam,
-        /// <summary>Driver low-latency frame pacing sleep (<c>vkLatencySleepNV</c> / <c>vkAntiLagUpdateAMD</c>) run
-        /// at PostPresent ahead of the next frame's input poll.</summary>
+        /// <summary>Waiting at the end of the present, not work: the driver's low-latency sleep (<c>vkLatencySleepNV</c> /
+        /// <c>vkAntiLagUpdateAMD</c>) at PostPresent, and CX's own frame cap (<c>general.fpscap</c>) holding the game thread
+        /// until its grid's next point; 0 with both off. After <see cref="Net"/> on purpose: a paced menu frame is not rendered.</summary>
         Pace,
 
         /// <summary>Split marker, not a bracket.</summary>
@@ -246,10 +247,15 @@ public static class FrameZones
         /// <c>TileHlod.CheckLiveMembers</c>, which runs only on a frame the part, tile or reclass clock moved. The
         /// [alloy] line's <c>hlod:</c> clause says on how many frames it ran.</summary>
         HlodWalk,
+        /// <summary>Inside <see cref="ArenaPump"/> (NOT subtracted): the frees drained, and the mirrors
+        /// sent to the device (<c>MeshArena.Pump</c>).</summary>
+        ArenaDrain, ArenaUpload,
 
         Count,
     }
 
+    /// <summary>The zones this file names. The Rust accumulators hold their own count per row (<see cref="FzZoneArray"/>
+    /// over <see cref="Rows"/>): a span read from them is strided by that, and a zone past it is not kept there.</summary>
     private const int N = (int)Zone.Count;
 
     /// <summary>Accumulator ROWS, one per thread that brackets independently -- the game thread and a second
@@ -318,8 +324,13 @@ public static class FrameZones
         CollectGen, CollectEpoch, CollectSkip, CollectRefresh,
         /// <summary>The route's visible set was rebuilt (cadence, enrolment generation, epoch or a camera move).</summary>
         VisRebuild,
+        /// <summary>KiB of mesh arena spans sent to the device.</summary>
+        ArenaKiB,
+        /// <summary>Draws and groups of the additive class the glow pass issued.</summary>
+        GlowDraws, GlowGroups,
         Count,
     }
+    private const int NE = (int)Ev.Count;
     /// <summary>A hitch is a rendered frame longer than <see cref="HitchFactor"/> times the PREVIOUS period's
     /// mean frame (bootstrapped at the 60Hz budget) and short of a load stall. Relative on purpose: a plaza at
     /// 10ms dips to 14ms and a fixed 16.7 would report no hitch at all, and a weaker PC needs no retuning.</summary>
@@ -352,7 +363,11 @@ public static class FrameZones
     /// <summary>Drop this frame's brackets without folding them into the period -- the loading-screen and
     /// main-menu case. Without it the first in-module frame after a menu would carry the menu's ticks.
     /// Every row: a discarded frame discards the renderer's half too.</summary>
-    public static void Discard() { RustHost.FzDiscard(); ReadSched(); Array.Copy(_scNow, _scLast, (int)Sc.Count); }
+    public static void Discard()
+    {
+        RustHost.FzDiscard(); ReadSched(); Array.Copy(_scNow, _scLast, (int)Sc.Count);
+        SpikeFlagsNow();   // P57 (DESIGN_hitch D0): a menu or loading frame's flags and collections are not the next frame's
+    }
 
     /// <summary>The SCHEDULER column: what the main thread got from the kernel this frame, which separates a slow
     /// thread from a slow zone. cpu ≈ wall with no switches = the core itself was slow (SMT sibling, frequency,
@@ -546,8 +561,217 @@ public static class FrameZones
     /// reset. <paramref name="dt"/> is the present-to-present time the zones are measured against.</summary>
     public static void EndFrame(long dt)
     {
-        bool hitch = RustHost.FzEndFrame(dt, Stopwatch.Frequency);
+        // P54 (DESIGN_cpu2 C3a): the frame's CPU work (the frame minus Present minus Pace, game row) into the period's buckets
+        long work = dt - RustHost.FzGetFrame(RowGame, (int)Zone.Present) - RustHost.FzGetFrame(RowGame, (int)Zone.Pace);
+        _work[Math.Min((int)(Math.Max(work, 0L) * 1000.0 / Stopwatch.Frequency / WorkBucketMs), WorkBuckets - 1)]++;
+        // P57 (DESIGN_hitch D0): a frame past the 60 Hz budget into the spike ledger, with its own zones, events and flags
+        int flags = SpikeFlagsNow();
+        bool hitch = dt * 1000.0 / Stopwatch.Frequency > SpikeMs && General.SpikeLedger.V
+            ? EndSpike(dt, flags)
+            : RustHost.FzEndFrame(dt, Stopwatch.Frequency);
         Sched(dt, hitch);
+    }
+
+    /// <summary>A slow frame's end, folded between two snapshots of the accumulators: what the fold
+    /// added is the frame's own game-row zones and events, which go into the ledger. Cold: slow frames only.</summary>
+    private static bool EndSpike(long dt, int flags)
+    {
+        RustHost.FzSnapshot(out FzSnapshotData before);
+        bool hitch = RustHost.FzEndFrame(dt, Stopwatch.Frequency);
+        RustHost.FzSnapshot(out FzSnapshotData after);
+        KeepSpike(dt, flags, in before, in after);
+        return hitch;
+    }
+
+    /// <summary>What a slow frame carried besides its zones, as bits of the ledger's flag word.</summary>
+    [Flags]
+    public enum Spike
+    {
+        None = 0,
+        /// <summary>A window focus edge within <see cref="SpikeFocusFrames"/> frames before the frame ended.</summary>
+        Focus = 1,
+        /// <summary>The lightmap bake's scratch made, or freed, this frame.</summary>
+        ScratchMade = 2, ScratchFreed = 4,
+        /// <summary>An upload staging block made, or freed, this frame.</summary>
+        StagingMade = 8, StagingFreed = 16,
+        /// <summary>A collection the settle or its watcher asked for ran during the frame.</summary>
+        Settle = 32,
+        /// <summary>Gen0, gen1 or gen2 collections ended during the frame.</summary>
+        Gc0 = 64, Gc1 = 128, Gc2 = 256,
+        /// <summary>A demand the engine served took past <see cref="SlowDemandMs"/>.</summary>
+        SlowDemand = 512,
+    }
+
+    /// <summary>Slow frames the ledger keeps a period (the last ones), the budget a frame must pass, the frames a focus edge
+    /// counts for, and the demand time a demand must pass to be named.</summary>
+    public const int SpikeRing = 32, SpikeFocusFrames = 30;
+    /// <summary>The slow frames a period's ledger line names, its slowest; the rest are counted.</summary>
+    public const int SpikeWorst = 8;
+    public const double SpikeMs = 16.7, SlowDemandMs = 4.0;
+
+    /// <summary>The ledger: each kept frame's game-row zones and events, its time, wall clock and flags; the flags this
+    /// frame has collected so far; the frame count, the last focus edge, the collection counts seen; the slow demands.</summary>
+    private sealed class SpikeState
+    {
+        public readonly long[] Zones = new long[SpikeRing * N];
+        public readonly int[] Events = new int[SpikeRing * NE];
+        public readonly long[] Dt = new long[SpikeRing], Wall = new long[SpikeRing], Came = new long[SpikeRing];
+        public readonly int[] Flags = new int[SpikeRing];
+        public int Kept, FlagsNow, Gc0, Gc1, Gc2;
+        public long Frame, FocusAt = long.MinValue / 2;
+        public bool FocusLost;
+        public readonly byte[] DemandRef = new byte[SpikeRing * 16];
+        public readonly ushort[] DemandType = new ushort[SpikeRing];
+        public readonly long[] DemandTicks = new long[SpikeRing], DemandWall = new long[SpikeRing];
+        public int Demands;
+    }
+
+    private static SpikeState _spikes = new();
+
+    /// <summary>Mark this frame as carrying <paramref name="f"/>. Hot: one OR.</summary>
+    public static void Flag(Spike f) => _spikes.FlagsNow |= (int)f;
+
+    /// <summary>A window focus edge: lost (<paramref name="lost"/>) or gained, as the frame's own events saw it.</summary>
+    public static void FocusEdge(bool lost)
+    {
+        _spikes.FocusLost = lost;
+        _spikes.FocusAt = _spikes.Frame;
+    }
+
+    /// <summary>The game window has lost the focus and not regained it: the player is in another window.</summary>
+    public static bool FocusLost => _spikes.FocusLost;
+
+    /// <summary>An outermost engine demand that took <paramref name="ticks"/>, past <see cref="SlowDemandMs"/>: its restype
+    /// and resref into the ledger's own ring, copied, so the hook allocates nothing.</summary>
+    public static void SlowDemand(ushort type, ReadOnlySpan<byte> resref, long ticks)
+    {
+        SpikeState s = _spikes;
+        int slot = s.Demands++ % SpikeRing;
+        s.DemandType[slot] = type; s.DemandTicks[slot] = ticks; s.DemandWall[slot] = DateTime.UtcNow.Ticks;
+        Span<byte> dst = s.DemandRef.AsSpan(slot * 16, 16);
+        dst.Clear();
+        resref[..Math.Min(resref.Length, 16)].CopyTo(dst);
+        s.FlagsNow |= (int)Spike.SlowDemand;
+    }
+
+    /// <summary>The flags this frame carried, the ones read here added (a focus edge in reach, collections that ended, a
+    /// settle running), and the next frame's started empty.</summary>
+    private static int SpikeFlagsNow()
+    {
+        SpikeState s = _spikes;
+        s.Frame++;
+        int flags = s.FlagsNow;
+        s.FlagsNow = 0;
+        int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+        if (g0 != s.Gc0) flags |= (int)Spike.Gc0;
+        if (g1 != s.Gc1) flags |= (int)Spike.Gc1;
+        if (g2 != s.Gc2) flags |= (int)Spike.Gc2;
+        s.Gc0 = g0; s.Gc1 = g1; s.Gc2 = g2;
+        if (MemorySettle.TakeCollected()) flags |= (int)Spike.Settle;
+        if (s.Frame - s.FocusAt <= SpikeFocusFrames) flags |= (int)Spike.Focus;
+        return flags;
+    }
+
+    /// <summary>This frame into the ledger: its game-row zones and its events (what the fold between <paramref name="before"/>
+    /// and <paramref name="after"/> added; one the Rust side does not hold reads 0), the time, the wall clock and the flags. Only
+    /// on a slow frame; the period's <see cref="SpikeWorst"/> slowest are kept, a slower frame taking
+    /// the fastest kept one's place, and every slow frame is counted.</summary>
+    private static void KeepSpike(long dt, int flags, in FzSnapshotData before, in FzSnapshotData after)
+    {
+        SpikeState s = _spikes;
+        int slot = s.Kept;
+        if (s.Kept >= SpikeWorst)
+        {
+            slot = 0;
+            for (int i = 1; i < SpikeWorst; i++) if (s.Dt[i] < s.Dt[slot]) slot = i;
+            if (dt <= s.Dt[slot]) { s.Kept++; return; }
+        }
+        s.Came[slot] = s.Kept++;
+        ReadOnlySpan<long> z0 = before.Sum, z1 = after.Sum, e0 = before.EvSum, e1 = after.EvSum;
+        int zones = Math.Min(N, z1.Length / Rows), events = Math.Min(NE, e1.Length);
+        Span<long> zoneDst = s.Zones.AsSpan(slot * N, N);
+        Span<int> evDst = s.Events.AsSpan(slot * NE, NE);
+        zoneDst.Clear();
+        evDst.Clear();
+        for (int z = 0; z < zones; z++) zoneDst[z] = z1[z] - z0[z];
+        for (int e = 0; e < events; e++) evDst[e] = (int)(e1[e] - e0[e]);
+        s.Dt[slot] = dt; s.Wall[slot] = DateTime.UtcNow.Ticks; s.Flags[slot] = flags;
+    }
+
+    /// <summary>The words the ledger line names a flag by.</summary>
+    private static readonly (Spike Bit, string Name)[] SpikeNames =
+    [
+        (Spike.Focus, "focus"), (Spike.ScratchMade, "lm-made"), (Spike.ScratchFreed, "lm-free"), (Spike.StagingMade, "stage-made"),
+        (Spike.StagingFreed, "stage-free"), (Spike.Settle, "settle"), (Spike.Gc0, "gc0"), (Spike.Gc1, "gc1"), (Spike.Gc2, "gc2"),
+        (Spike.SlowDemand, "slow-demand"),
+    ];
+
+    /// <summary>The nested zones a ledger entry names beside its top-level ones, when over a millisecond.</summary>
+    private static readonly Zone[] SpikeNested =
+    [
+        Zone.Vulkan, Zone.Own, Zone.Wait, Zone.Lightmap, Zone.DbDirty, Zone.ArenaPump, Zone.ArenaDrain, Zone.ArenaUpload,
+        Zone.Demand, Zone.DemOther, Zone.Tex, Zone.Bake, Zone.Pose, Zone.Emit, Zone.Anim, Zone.Hlod,
+    ];
+
+    /// <summary>The events a ledger entry names when the frame had any.</summary>
+    private static readonly Ev[] SpikeEvents =
+    [
+        Ev.Appeared, Ev.CubeStatic, Ev.SunStatic, Ev.Mint, Ev.TexUpload, Ev.Demands, Ev.Transcode, Ev.CubeHeld, Ev.ArenaKiB,
+        Ev.GlowDraws,
+    ];
+
+    /// <summary>The period's ledger line, and its reset: the slowest frames kept (<see cref="SpikeWorst"/>), in the order they
+    /// came, with each one's wall clock, time, the top-level zones that took a millisecond or more, the nested ones named, its
+    /// events and its flags; then the slow demands. Empty when the period had neither. Cold.</summary>
+    public static string SpikeLine()
+    {
+        SpikeState s = _spikes;
+        if (s.Kept == 0 && s.Demands == 0) return "";
+        double k = 1000.0 / Stopwatch.Frequency;
+        int kept = Math.Min(s.Kept, SpikeWorst);
+        IFormatProvider inv = System.Globalization.CultureInfo.InvariantCulture;
+        var sb = new System.Text.StringBuilder();
+        sb.Append(inv, $"FrameZones: [spikes] {s.Kept} frames over {SpikeMs}ms");
+        if (s.Kept > kept) sb.Append(inv, $" (the {kept} slowest named)");
+        sb.Append(':');
+        Span<int> order = stackalloc int[(int)Zone.Nested];
+        Span<int> came = stackalloc int[SpikeWorst];
+        for (int i = 0; i < kept; i++) came[i] = i;
+        for (int a = 1; a < kept; a++)
+            for (int b = a; b > 0 && s.Came[came[b]] < s.Came[came[b - 1]]; b--) (came[b], came[b - 1]) = (came[b - 1], came[b]);
+        for (int i = 0; i < kept; i++)
+        {
+            int slot = came[i], at = slot * N;
+            sb.Append(' ').Append(new DateTime(s.Wall[slot], DateTimeKind.Utc).ToLocalTime().ToString("HH:mm:ss.fff", inv))
+              .Append(inv, $" {s.Dt[slot] * k:F1}ms");
+            long claimed = 0;
+            for (int z = 0; z < order.Length; z++) { order[z] = z; claimed += s.Zones[at + z]; }
+            for (int a = 1; a < order.Length; a++)
+                for (int b = a; b > 0 && s.Zones[at + order[b]] > s.Zones[at + order[b - 1]]; b--) (order[b], order[b - 1]) = (order[b - 1], order[b]);
+            foreach (int z in order) if (s.Zones[at + z] * k >= 1.0) sb.Append(inv, $" {(Zone)z} {s.Zones[at + z] * k:F1}");
+            double other = (s.Dt[slot] - claimed) * k;
+            if (other >= 1.0) sb.Append(inv, $" other {other:F1}");
+            foreach (Zone z in SpikeNested) if (s.Zones[at + (int)z] * k >= 1.0) sb.Append(inv, $" ({z} {s.Zones[at + (int)z] * k:F1})");
+            foreach (Ev e in SpikeEvents) if (s.Events[slot * NE + (int)e] > 0) sb.Append(inv, $" {e}={s.Events[slot * NE + (int)e]}");
+            foreach ((Spike bit, string name) in SpikeNames) if ((s.Flags[slot] & (int)bit) != 0) sb.Append(' ').Append(name);
+            sb.Append(';');
+        }
+        int demands = Math.Min(s.Demands, SpikeRing);
+        if (demands > 0)
+        {
+            sb.Append(inv, $" || slow demands {s.Demands} (over {SlowDemandMs}ms):");
+            for (int i = s.Demands - demands; i < s.Demands; i++)
+            {
+                int slot = i % SpikeRing;
+                ReadOnlySpan<byte> name = s.DemandRef.AsSpan(slot * 16, 16);
+                int len = name.IndexOf((byte)0);
+                sb.Append(' ').Append(new DateTime(s.DemandWall[slot], DateTimeKind.Utc).ToLocalTime().ToString("HH:mm:ss.fff", inv))
+                  .Append(inv, $" type {s.DemandType[slot]} '{System.Text.Encoding.ASCII.GetString(len < 0 ? name : name[..len])}' {s.DemandTicks[slot] * k:F1}ms;");
+            }
+        }
+        s.Kept = 0;
+        s.Demands = 0;
+        return sb.ToString();
     }
 
     /// <summary>The hitch row and the event columns; resets both.</summary>
@@ -578,7 +802,8 @@ public static class FrameZones
               .Append(CultureInfo.InvariantCulture, $" minflt {(double)_scAll[1] / frames:F1}|{(snap.HitchN > 0 ? (double)_scHitch[1] / snap.HitchN : 0):F1}")
               .Append(CultureInfo.InvariantCulture, $" majflt {_scAll[2]}|{_scHitch[2]}");
         sb.Append(" || events/frame all|hitch:");
-        for (int e = 0; e < (int)Ev.Count; e++)
+        ReadOnlySpan<long> evHeld = snap.EvSum;   // the events the Rust side holds: one past them is not kept there
+        for (int e = 0; e < Math.Min(NE, evHeld.Length); e++)
             sb.Append(CultureInfo.InvariantCulture, $" {(Ev)e} {(double)snap.EvSum[e] / frames:F1}|{(snap.HitchN > 0 ? (double)snap.EvHitch[e] / snap.HitchN : 0):F1}");
         return sb.ToString();
     }
@@ -600,7 +825,13 @@ public static class FrameZones
     /// thread a fourth clause appears, its own row -- no residual, and a frame should cost <c>max</c> of the two.</summary>
     public static string Period(int creatures)
     {
-        if (!RustHost.FzSnapshot(out FzSnapshotData snap)) return "";
+        if (!RustHost.FzSnapshot(out FzSnapshotData snap))
+        {
+            (long rust, long ours) = RustHost.FzSnapshotSizes();
+            ResetPeriod();
+            return string.Create(CultureInfo.InvariantCulture,
+                $"FrameZones: [zones] off: the Rust snapshot is {rust} bytes and this build reads {ours} (the zone or event counts differ between the two sides)");
+        }
         int frames = Math.Max(snap.Frames, 1);
         string line = "FrameZones: [zones] " + Row(snap.Sum, snap.DtSum, frames)
                     + RenderClause(snap.Sum, frames)
@@ -609,6 +840,7 @@ public static class FrameZones
             line += " || worst that RENDERED " + Row(snap.WorstDrew, snap.DtWorstDrew, 1) + RenderClause(snap.WorstDrew, 1);
         line += EnrollP99(in snap);
         line += HitchLine(in snap);
+        line += WorkClause();
         line += $" || over {snap.Frames} presents";
         line += string.Create(CultureInfo.InvariantCulture,
                     $" || creatures {creatures}: Seam:{PerCreatureUs(snap.Sum[(int)Zone.Seam], frames, creatures):F1} "
@@ -622,11 +854,37 @@ public static class FrameZones
     private static double PerCreatureUs(long ticks, int frames, int creatures)
         => creatures <= 0 ? 0.0 : ticks * 1e6 / Stopwatch.Frequency / frames / creatures;
 
+    /// <summary>The period's frames by CPU work (the frame minus Present minus Pace), in buckets of
+    /// <see cref="WorkBucketMs"/> ms, the last one open: a lock is a p99 question, and the line's other figures are averages.</summary>
+    private const int WorkBuckets = 64;
+    private const double WorkBucketMs = 0.25;
+    private static readonly int[] _work = new int[WorkBuckets];
+
+    /// <summary>The [zones] line's work clause: each percentile as the upper edge of the bucket it falls in.</summary>
+    private static string WorkClause()
+    {
+        long all = 0;
+        foreach (int n in _work) all += n;
+        if (all == 0) return "";
+        string Edge(double p)
+        {
+            long want = (long)Math.Ceiling(p * all), seen = 0;
+            for (int b = 0; b < WorkBuckets; b++)
+            {
+                seen += _work[b];
+                if (seen >= want) return b == WorkBuckets - 1 ? $">{b * WorkBucketMs:F2}" : $"{(b + 1) * WorkBucketMs:F2}";
+            }
+            return "?";
+        }
+        return $" || work p50/p95/p99 {Edge(0.50)}/{Edge(0.95)}/{Edge(0.99)} ms (frame minus Present minus Pace, {WorkBucketMs} ms buckets)";
+    }
+
     /// <summary>Close the period without building its line: the adaptive hitch threshold and the blame baseline
     /// roll forward from it, every period accumulator clears. <see cref="Period"/> is this plus the line.</summary>
     private static void ResetPeriod()
     {
         Array.Clear(_scAll, 0, (int)Sc.Count); Array.Clear(_scHitch, 0, (int)Sc.Count); _wallAll = _wallHitch = 0;
+        Array.Clear(_work);
         RustHost.FzResetPeriod(Stopwatch.Frequency);
     }
 
@@ -638,16 +896,18 @@ public static class FrameZones
         // WHOLE row: a render thread whose brackets are all nested ones (every zone under Alloy, with the
         // Alloy bracket itself opened on the game thread by some future arrangement) would sum to zero
         // top-level and vanish from the line while plainly having run.
+        // the Rust layout's own stride: a zone this file names past it is not held there (see N)
+        int stride = t.Length / Rows, zones = Math.Min(N, stride);
         long total = 0, any = 0;
-        for (int i = 0; i < (int)Zone.Nested; i++) total += t[N + i];
-        for (int i = 0; i < N; i++) if (i != (int)Zone.Nested) any += t[N + i];
+        for (int i = 0; i < (int)Zone.Nested; i++) total += t[stride + i];
+        for (int i = 0; i < zones; i++) if (i != (int)Zone.Nested) any += t[stride + i];
         if (any == 0) return "";
         double k = 1000.0 / Stopwatch.Frequency / frames;
         var sb = new System.Text.StringBuilder().Append(CultureInfo.InvariantCulture, $" || render thread {total * k:F1}ms =");
-        for (int i = 0; i < N; i++)
+        for (int i = 0; i < zones; i++)
         {
-            if (i == (int)Zone.Nested || t[N + i] == 0) continue;
-            sb.Append(CultureInfo.InvariantCulture, $" {(Zone)i}:{t[N + i] * k:F1}");
+            if (i == (int)Zone.Nested || t[stride + i] == 0) continue;
+            sb.Append(CultureInfo.InvariantCulture, $" {(Zone)i}:{t[stride + i] * k:F1}");
         }
         return sb.ToString();
     }
@@ -663,7 +923,8 @@ public static class FrameZones
         sb.Append(CultureInfo.InvariantCulture, $"{dt * k:F1}ms =");
         for (int i = 0; i < (int)Zone.Nested; i++) sb.Append(CultureInfo.InvariantCulture, $" {(Zone)i}:{t[i] * k:F1}");
         sb.Append(CultureInfo.InvariantCulture, $" other:{(dt - claimed) * k:F1}  (");
-        for (int i = (int)Zone.Nested + 1; i < N; i++)
+        int zones = Math.Min(N, t.Length / Rows);   // the Rust layout's stride (see N)
+        for (int i = (int)Zone.Nested + 1; i < zones; i++)
         {
             if (i > (int)Zone.Nested + 1) sb.Append(' ');
             sb.Append(CultureInfo.InvariantCulture, $"{(Zone)i}:{t[i] * k:F1}");
@@ -678,6 +939,7 @@ public static class FrameZones
     /// fields.</summary>
     private static void ResetAll()
     {
+        Array.Clear(_work);
         Array.Clear(_scAll); Array.Clear(_scHitch);
         _wallAll = 0; _wallHitch = 0;
         RustHost.FzResetAll();
@@ -714,7 +976,8 @@ public static class FrameZones
 
         EndFrame(f);
         RustHost.FzSnapshot(out FzSnapshotData snap);
-        check.Expect(snap.Sum[(int)Zone.Alloy] >= f && snap.Sum[N + (int)Zone.Alloy] >= f,
+        ReadOnlySpan<long> sum = snap.Sum;
+        check.Expect(sum[(int)Zone.Alloy] >= f && sum[sum.Length / Rows + (int)Zone.Alloy] >= f,
                      "EndFrame folds BOTH rows into the period");
         string line = Period(0);
         check.Expect(line.Contains("render thread ") && line.Contains("other:"),
@@ -751,10 +1014,19 @@ public static class FrameZones
                 && (int)Zone.DemMdl == 47 && (int)Zone.DemOther == 48
                 && (int)Zone.Image == 49 && (int)Zone.TexRead == 50 && (int)Zone.TexDecode == 51
                 && (int)Zone.Bsp == 52 && (int)Zone.Buckets == 53 && (int)Zone.Bcn == 54
-                && (int)Zone.Count == 80
+                && (int)Zone.Count == 82
                 && System.Runtime.CompilerServices.Unsafe.SizeOf<FzZoneArray>() == Rows * (int)Zone.Count * sizeof(long)
-                && (int)Ev.Demands == 10 && (int)Ev.MdlDemands == 14 && (int)Ev.Count == 25;
+                && (int)Ev.Demands == 10 && (int)Ev.MdlDemands == 14 && (int)Ev.Count == 28;
         if (!ord) log.Info("FrameZones.SelfCheck: FAILED -- Zone/Ev ordinals drifted from Rust cx_core constants");
+        // The Rust tables hold every zone and event this file names: our last zone and event (ArenaDrain and ArenaUpload,
+        // ArenaKiB..GlowGroups are appended after upstream's) come back through a frame's fold, and the snapshot copies.
+        RustHost.FzSetFrame(RowGame, N - 1, 5);
+        Count((Ev)(NE - 1), 2);
+        EndFrame(Stopwatch.Frequency / 1000);
+        bool held = RustHost.FzSnapshot(out FzSnapshotData heldSnap) && heldSnap.Sum[N - 1] == 5 && heldSnap.EvSum[NE - 1] == 2;
+        if (!held)
+            log.Info($"FrameZones.SelfCheck: FAILED -- zone {(Zone)(N - 1)} or event {(Ev)(NE - 1)} is not held on the Rust side, so the [zones] and [spikes] lines read it as 0");
+        ResetAll();
 
         long f = Stopwatch.Frequency;
         // Oracle: hand arithmetic. One second over 1000 frames is 1000 us a frame, over 10 creatures 100 us each.
@@ -831,7 +1103,106 @@ public static class FrameZones
             if (!tb) log.Info("FrameZones.SelfCheck: FAILED -- thread/box table: " + thr);
         }
         r &= sc && tb && ord;
-        log.Info(ok && s && w && t && h && r ? "FrameZones.SelfCheck: passed"
+        log.Info(ok && s && w && t && h && r && held ? "FrameZones.SelfCheck: passed"
                                    : "FrameZones.SelfCheck: see failures above");
+        SpikeSelfCheck(log);
+    }
+
+    /// <summary>Off-device. Oracles, by hand: three synthetic slow frames (25 ms of Alloy with the bake's
+    /// scratch freed, 18 ms of Net with a 12 ms demand of a named resource, 30 ms of Present right after a focus edge) come back
+    /// in the ledger line in order with their zones, flags and the demand; a 16.6 ms frame between them does not; the line
+    /// resets the ledger; with the knob off nothing is kept.</summary>
+    internal static void SpikeSelfCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "FrameZones.SpikeSelfCheck");
+        bool knob = General.SpikeLedger.V;
+        SpikeState saved = _spikes;
+        long ms = Stopwatch.Frequency / 1000;
+        string line = "", after = "", off = "", many = "";
+        try
+        {
+            General.SpikeLedger.V = true;
+            ResetAll();
+            // the collection counts seen so far, so the first slow frame does not read every collection since boot as its own
+            _spikes = new SpikeState { Gc0 = GC.CollectionCount(0), Gc1 = GC.CollectionCount(1), Gc2 = GC.CollectionCount(2) };
+            RustHost.FzSetFrame(RowGame, (int)Zone.Alloy, 20 * ms);
+            RustHost.FzSetFrame(RowGame, (int)Zone.Vulkan, 17 * ms);
+            Flag(Spike.ScratchFreed);
+            EndFrame(25 * ms);
+            RustHost.FzSetFrame(RowGame, (int)Zone.Alloy, 16 * ms);
+            EndFrame(Stopwatch.Frequency * 166 / 10000);
+            RustHost.FzSetFrame(RowGame, (int)Zone.Net, 12 * ms);
+            SlowDemand(2017, "appearance"u8, 12 * ms);
+            EndFrame(18 * ms);
+            FocusEdge(lost: true);
+            RustHost.FzSetFrame(RowGame, (int)Zone.Present, 28 * ms);
+            EndFrame(30 * ms);
+            line = SpikeLine();
+            after = SpikeLine();
+            General.SpikeLedger.V = false;
+            RustHost.FzSetFrame(RowGame, (int)Zone.Alloy, 40 * ms);
+            EndFrame(45 * ms);
+            off = SpikeLine();
+            // P58 (the P57 review's c5): eleven slow frames; the eight slowest are named, in the order they came
+            General.SpikeLedger.V = true;
+            _spikes = new SpikeState { Gc0 = GC.CollectionCount(0), Gc1 = GC.CollectionCount(1), Gc2 = GC.CollectionCount(2) };
+            foreach (int t in (ReadOnlySpan<int>)[20, 31, 18, 24, 33, 17, 29, 22, 35, 19, 26])
+            {
+                RustHost.FzSetFrame(RowGame, (int)Zone.Alloy, (t - 1) * ms);
+                EndFrame(t * ms);
+            }
+            many = SpikeLine();
+        }
+        finally
+        {
+            General.SpikeLedger.V = knob;
+            _spikes = saved;
+            ResetAll();
+        }
+        int a = line.IndexOf(" 25.0ms Alloy 20.0", StringComparison.Ordinal), c = line.IndexOf(" 18.0ms Net 12.0", StringComparison.Ordinal),
+            d = line.IndexOf(" 30.0ms Present 28.0", StringComparison.Ordinal);
+        check.Expect(line.StartsWith("FrameZones: [spikes] 3 frames over 16.7ms:", StringComparison.Ordinal),
+                     $"the ledger did not keep exactly the three slow frames ({line})");
+        check.Expect(a > 0 && c > a && d > c, $"the three frames are not in order with their zones ({a}, {c}, {d})");
+        check.Expect(!line.Contains(" 16.6ms", StringComparison.Ordinal) && !line.Contains(" 16.5ms", StringComparison.Ordinal),
+                     "a 16.6 ms frame was kept");
+        // a collection the runtime ran meanwhile may add gc or settle flags of its own, so each entry is searched, not matched
+        string ea = Entry(line, a), ec = Entry(line, c), ed = Entry(line, d);
+        check.Expect(ea.Contains(" (Vulkan 17.0) lm-free", StringComparison.Ordinal) && ec.Contains(" slow-demand", StringComparison.Ordinal)
+                     && ed.Contains(" focus", StringComparison.Ordinal),
+                     $"a frame's nested zone or flag is not on its own entry ({ea}|{ec}|{ed})");
+        check.Expect(!ea.Contains(" focus", StringComparison.Ordinal) && !ea.Contains(" slow-demand", StringComparison.Ordinal)
+                     && !ec.Contains(" lm-free", StringComparison.Ordinal) && !ec.Contains(" focus", StringComparison.Ordinal)
+                     && !ed.Contains(" lm-free", StringComparison.Ordinal) && !ed.Contains(" slow-demand", StringComparison.Ordinal),
+                     "a flag leaked onto another frame's entry");
+        check.Expect(line.Contains("|| slow demands 1 (over 4ms):", StringComparison.Ordinal) && line.Contains(" type 2017 'appearance' 12.0ms;", StringComparison.Ordinal),
+                     "the slow demand is not named with its restype, resref and time");
+        check.Expect(after.Length == 0 && off.Length == 0, $"the line did not reset the ledger, or the knob off still kept ({after.Length}, {off.Length})");
+        // the slowest eight of 20 31 18 24 33 17 29 22 35 19 26, by hand: 35 33 31 29 26 24 22 20, named as they came
+        int last = 0;
+        bool inOrder = true;
+        foreach (int t in (ReadOnlySpan<int>)[20, 31, 24, 33, 29, 22, 35, 26])
+        {
+            int at = many.IndexOf($" {t}.0ms Alloy", StringComparison.Ordinal);
+            inOrder &= at > last;
+            last = Math.Max(at, last);
+        }
+        check.Expect(many.StartsWith("FrameZones: [spikes] 11 frames over 16.7ms (the 8 slowest named):", StringComparison.Ordinal) && inOrder
+                     && !many.Contains(" 19.0ms", StringComparison.Ordinal) && !many.Contains(" 18.0ms", StringComparison.Ordinal)
+                     && !many.Contains(" 17.0ms", StringComparison.Ordinal),
+                     $"past eight slow frames the line does not name the eight slowest in the order they came ({many})");
+        log.Info(check.Ok
+            ? "FrameZones.SpikeSelfCheck: passed (three slow frames come back in order with their zones, flags and the slow demand; a "
+            + "16.6 ms frame is not kept; the line resets the ledger; general.spikeledger off keeps nothing; past eight slow frames "
+            + "the eight slowest are named in the order they came, with the count)"
+            : "FrameZones.SpikeSelfCheck: FAILED -- the [spikes] line cannot be trusted this session");
+    }
+
+    /// <summary>The ledger entry starting at <paramref name="at"/>, up to its closing semicolon; empty when not found.</summary>
+    private static string Entry(string line, int at)
+    {
+        if (at < 0) return "";
+        int end = line.IndexOf(';', at);
+        return end < 0 ? line[at..] : line[at..end];
     }
 }

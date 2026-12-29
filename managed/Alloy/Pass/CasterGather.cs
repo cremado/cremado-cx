@@ -88,7 +88,7 @@ internal static unsafe class CasterGather
     // count, and the dispatch then bakes the finer run it does have, so a caster never bakes nothing.
     /// <summary>Uints per source record, and their order -- index count, first index, base vertex, OWNERSHIP
     /// slot (the sphere index, and the <c>baseInstance</c> the depth stages read <c>uDraw</c> through), batch,
-    /// batch output base, the DYNAMIC flag (1 = a mover this frame, which the set filter tests), then count
+    /// batch output base, the SET word (<see cref="SetWord"/>: a mover this frame, and the views it sits out), then count
     /// and first index at detail level 1 and at level 2. Otherwise <see cref="CullPass.SrcUints"/>'s layout.</summary>
     internal const int SrcUints = 11;
     /// <summary>The source word that carries the set flag -- the one word the standing staging rewrites
@@ -103,6 +103,23 @@ internal static unsafe class CasterGather
     /// only; <see cref="SetDynamic"/> = movers only. Applied BEFORE the cull and independent of
     /// <c>/shadow gather 0</c>, because the filter is what the two arrays' contents MEAN, not a cull.</summary>
     internal const int SetAll = 0, SetStatic = 1, SetDynamic = 2;
+    /// <summary>The weather's cover view: the still casters, under the cover's own admission (<c>weather.coverall</c>)
+    /// rather than the shadows' one.</summary>
+    internal const int SetCover = 3;
+    /// <summary>The set word's bits: the dynamic half, a caster every shadow view skips (a mesh <c>shadow.meshflags</c>
+    /// refuses and the cover keeps), and one the cover view skips (a hidden cast-only mesh only the shadows take).</summary>
+    internal const uint SetWordDyn = 1u;
+    internal const byte ViewNoShadow = 2, ViewNoCover = 4;
+
+    /// <summary>The set word a caster stages: its dynamic flag and the views its admission leaves out.</summary>
+    internal static uint SetWord(bool dyn, byte view) => (dyn ? SetWordDyn : 0u) | view;
+
+    /// <summary>Both dispatches' set filter on the CPU: does a view of <paramref name="set"/> admit a caster whose
+    /// staged set word is <paramref name="word"/>? The weather self-check holds it to the GLSL's lines.</summary>
+    internal static bool SetAdmits(uint word, int set)
+        => !((set == SetStatic || set == SetCover) && (word & SetWordDyn) != 0u)
+           && !(set == SetDynamic && (word & SetWordDyn) == 0u)
+           && (word & (set == SetCover ? ViewNoCover : (uint)ViewNoShadow)) == 0u;
     /// <summary>Uints per <c>DrawElementsIndirectCommand</c>. Fixed by GL.</summary>
     internal const int CmdUints = 5, CmdBytes = CmdUints * 4;
     /// <summary>Count-buffer words past the per-batch counts: the receiver-cull tally, then triangles baked
@@ -160,7 +177,8 @@ internal static unsafe class CasterGather
     internal const uint BindView = SsboSlots.ViewTbl;
     internal const int ViewShift = 18;
     /// <summary>Floats per view-table record, the shader's <c>CxView</c>: mat4 vp + (focus, reach) + (dir, along)
-    /// + (receiver, point, set, layer) + (the two detail thresholds, two spare). std430 gives it no padding.</summary>
+    /// + (receiver, point, set, layer) + (the two detail thresholds, a point view's near plane, spare). std430 gives it no
+    /// padding.</summary>
     internal const int ViewFloats = 32;
 
     /// <summary>The view table's GLSL declaration, shared by the layered dispatch and both layered depth
@@ -188,6 +206,13 @@ internal static unsafe class CasterGather
         return (byte*)&v.LodR1 - (byte*)&v;
     }
 
+    /// <summary>Where the view record keeps a point view's near plane (the depth stages' <c>d.z</c>), in bytes.</summary>
+    internal static long ViewNearAt()
+    {
+        CasterViewRec v = default;
+        return (byte*)&v.Near - (byte*)&v;
+    }
+
     /// <summary>What <c>CasterPass.SelfCheck</c> pins about the layered dispatch, on <see cref="SourceSafe"/>'s
     /// argument: every term whose silent drift deletes a shadow, spelled from the same constants.</summary>
     internal static bool LayerSafe()
@@ -201,8 +226,10 @@ internal static unsafe class CasterGather
             && layer.Contains("vec4 s = slot < uSphN ? uSph[slot] : vec4(0.0, 0.0, 0.0, 1e30);")
             && layer.Contains("if (uCull != 0 && s.w < 1e29)")
             && layer.Contains($"uint b = i * {SrcUints}u;")
-            && layer.Contains("if (set == 1 && uSrc[b + 6u] != 0u) return;")
-            && layer.Contains("if (set == 2 && uSrc[b + 6u] == 0u) return;")
+            && layer.Contains("uint sw = uSrc[b + 6u];")
+            && layer.Contains("if ((set == 1 || set == 3) && (sw & 1u) != 0u) return;")
+            && layer.Contains("if (set == 2 && (sw & 1u) == 0u) return;")
+            && layer.Contains("if ((sw & (set == 3 ? 4u : 2u)) != 0u) return;")
            // CX-50: the detail pick, reading this view's own thresholds out of the view table's d lane --
            // whose float offsets are pinned against the struct DECLARATION both depth stages share -- and
            // the command taking the PICKED run. A pick whose result nothing reads is full detail
@@ -263,8 +290,12 @@ internal static unsafe class CasterGather
            // CX-50: ...and the stride is the one the staging writes, spelled as a LITERAL in the GLSL and
            // interpolated here, so a record that grows on one side only fails this.
             && gather.Contains("uint b = i * 11u;") && SrcUints == 11
-            && gather.Contains("if (uSet == 1 && uSrc[b + 6u] != 0u) return;")
-            && gather.Contains("if (uSet == 2 && uSrc[b + 6u] == 0u) return;")
+           // ...and the word's two view bits, spelled as literals against the constants the staging packs
+            && gather.Contains("uint sw = uSrc[b + 6u];")
+            && gather.Contains("if ((uSet == 1 || uSet == 3) && (sw & 1u) != 0u) return;")
+            && gather.Contains("if (uSet == 2 && (sw & 1u) == 0u) return;")
+            && gather.Contains("if ((sw & (uSet == 3 ? 4u : 2u)) != 0u) return;")
+            && SetWordDyn == 1u && ViewNoShadow == 2 && ViewNoCover == 4 && SetCover == 3
            // CX-50: the detail pick, and the command taking the PICKED run rather than the record's level-0
            // words -- a pick whose result nothing reads is full detail everywhere, silently. Every word index
            // is a LITERAL in the GLSL against the const the staging writes at, so the two cannot renumber

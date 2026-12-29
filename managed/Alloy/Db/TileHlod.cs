@@ -30,10 +30,11 @@ internal static partial class TileHlod
 
     /// <summary>Recipe flags disallowed on HLOD members. Note: <see cref="RecipeFlag.Wash"/> marks any flat
     /// single-sheet mesh (including opaque terrain/floor/wall tiles) and is NOT excluded here; actual see-through
-    /// washes are excluded by requiring <c>cls == Opaque</c> and <c>wash == 0</c>.</summary>
+    /// washes are excluded by requiring <c>cls == Opaque</c> and <c>wash == 0</c>. A <see cref="RecipeFlag.CastOnly"/>
+    /// mesh (a hidden shadow copy) draws in no colour pass, so no proxy may fold it in either.</summary>
     private const RecipeFlag DisallowedRecipeFlags =
         RecipeFlag.Fades | RecipeFlag.Dangly | RecipeFlag.Skinned | RecipeFlag.AnimMesh
-        | RecipeFlag.Coverage | RecipeFlag.TwoSided | RecipeFlag.Beaming;
+        | RecipeFlag.Coverage | RecipeFlag.TwoSided | RecipeFlag.Beaming | RecipeFlag.CastOnly;
 
     private enum BuildPhase : byte { Idle, Building, Committed }
 

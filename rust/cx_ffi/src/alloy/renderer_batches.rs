@@ -2,7 +2,7 @@
 //! for `cx_core::alloy::renderer_batches`:
 //! - `AlloyRenderer.Batches.cs` (sort keys, bucket routing, bulk sort, cut census, static cache)
 //! - `AlloyRenderer.Uniforms.cs` & `PassBlock.cs` (`CxPass` std140 packing, fog & border math)
-//! - `DrawRecordBlock.cs` (`CxDraw` 72-float / 288-byte record packing & `WritePerFrame`)
+//! - `DrawRecordBlock.cs` (`CxDraw` 76-float / 304-byte record packing & `WritePerFrame`)
 //! - `ParamRow.cs` (`Ext2.Y` ORM/footprints bit-packing & parameter setter)
 //! - `Issue.cs` (AO/OIT/content/blend classifiers & draw upload planning)
 //! - `RecordUploads.cs` (upload telemetry tracker)

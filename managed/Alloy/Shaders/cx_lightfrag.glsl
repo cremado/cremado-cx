@@ -113,12 +113,13 @@ vec3 CxTranslucent(vec3 c, float att, float ndlRaw)
 }
 
 // The area sun's diffuse on N, through the softened, wrapped dot and the light through a transparent part
-// (inc_lighting.shd:426-429); `spec` the light its highlight takes, softened but never wrapped.
+// (inc_lighting.shd:426-429); `spec` the light its highlight takes, softened but never wrapped. The night fill
+// (CxSunFill) lifts the diffuse alone: a highlight in a moon shadow stays at the shadow's own visibility.
 vec3 CxSunLight(vec3 N, float vis, float fade, out vec3 spec)
 {
     float ndl = dot(N, uAreaDir);
     spec = uAreaDiffuse * (CxWrap(ndl, 0.0) * vis * fade);
-    return uAreaDiffuse * (CxWrap(ndl, uWrapN) * vis * fade) + CxTranslucent(uAreaDiffuse, 1.0, ndl);
+    return uAreaDiffuse * (CxWrap(ndl, uWrapN) * CxSunFill(vis) * fade) + CxTranslucent(uAreaDiffuse, 1.0, ndl);
 }
 
 // #132: there is no encode here any more, and no highlight shoulder either. Every Alloy stage
@@ -310,9 +311,31 @@ float CxLightFarFade(float viewDepth, float radius, float rw)
     return 1.0 - smoothstep(lFar * 0.75, lFar, max(viewDepth - rEff, 0.0));
 }
 
+const int CX_LIGHT_CARRIED = 8388608;
+/// The carried bit: every carried light's record holds it, and CxPointLight then puts that light under light.carrycap
+/// and, with light.carrywrap off, gives it no sphere wrap. Tested at half the bit: slot -1 or -2 sits just under 2^23.
+bool CxLightCarried(int w) { return w >= CX_LIGHT_CARRIED / 2; }
+
+/// light.carrycap: a carried light's soft ceiling, `cap` in units of its colour (0 = none). Unchanged up to half the
+/// cap, then easing toward the cap with no kink and never reaching it, so the outer pool keeps the engine's curve.
+/// AlloyLights.CarryCeil is its C# twin, pinned to this text.
+float CxCarryCeil(float att, float cap)
+{
+    float k = cap * 0.5;
+    return cap <= 0.0 || att <= k ? att : k + k * (1.0 - exp(-(att - k) / k));
+}
+
+/// P32: light.relevance's curve for a light of record word <paramref name="w"/>, `v` = fade / (at.x + at.y f2): a carried
+/// light at its ceiling, as CxPointLight lights with it (CxLightImportance's own rule, for the walks that inline the curve).
+float CxCarryImp(float v, int w)
+{
+    return CxLightCarried(w) ? CxCarryCeil(uFalloff.x * v, uCarry.x) / max(uFalloff.x, 1e-8) : v;
+}
+
 // light.relevance: how brightly light `li` could reach `worldPos` -- CxPointLight's curve and reach fade
 // times the colour's luma, zero at and past the reach. Continuous in position, so a per-fragment cut on
-// it has no edge to draw. Ratios only: the global gain and the rim exponent cancel out of them.
+// it has no edge to draw. Ratios only: the rim exponent cancels out of them, and so does the global gain
+// but for a carried light, whose ceiling sits on the gained curve.
 float CxLightImportance(uint li, vec3 worldPos)
 {
     vec4 pr = uLights[li * 2u];
@@ -327,7 +350,12 @@ float CxLightImportance(uint li, vec3 worldPos)
         fade *= min((r2 - f2) / (r2 * 0.3), 1.0);
     }
     vec2 at = uAtten.x > 0.0 ? uAtten : vec2(1.0, 1.0);
-    return fade / (at.x + at.y * f2) * dot(abs(uLights[li * 2u + 1u].rgb), vec3(0.299, 0.587, 0.114));
+    vec4 cs = uLights[li * 2u + 1u];
+    float v = fade / (at.x + at.y * f2);
+    // P32: a carried light at its ceiling, as CxPointLight lights with it. The brightest light is the cut's
+    // reference, and a torch's raw peak there dropped every other light within a few centimetres of it.
+    if (CxLightCarried(int(cs.w))) v = CxCarryCeil(uFalloff.x * v, uCarry.x) / max(uFalloff.x, 1e-8);
+    return v * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114));
 }
 
 // #674: one light's colour, attenuation and geometry -- the per-light body, shared by the cluster loop
@@ -335,7 +363,9 @@ float CxLightImportance(uint li, vec3 worldPos)
 // False = out of reach (nothing to add). `c` is the linearised colour, `att` the engine's curve (#140,
 // #142) already floored at 0, `f2` the range-normalised distance squared (the cap's ranking term),
 // `ndlRaw` the geometric dot and `ndl` the wrapped one (#139 sphere wrap, #143 floor) times the surface fade.
-bool CxPointLight(vec4 pr, vec3 c0, vec3 worldPos, vec3 N,
+// `carried` is the record's carried bit (CxLightCarried): that light's att goes under light.carrycap's ceiling
+// (uCarry.x), and with light.carrywrap off (uCarry.y 0) it takes the floor alone, no sphere wrap.
+bool CxPointLight(vec4 pr, vec3 c0, vec3 worldPos, vec3 N, bool carried,
                   out vec3 c, out vec3 L, out float att, out float f2, out float ndlRaw, out float ndl)
 {
     c = vec3(0.0); L = vec3(0.0); att = 0.0; f2 = 0.0; ndlRaw = 0.0; ndl = 0.0;
@@ -388,6 +418,10 @@ bool CxPointLight(vec4 pr, vec3 c0, vec3 worldPos, vec3 N,
         att += cxLod * uHot.x * fade * t * t / at.x;   // light.fullmodel: a faint light keeps the tail, not the core
     }
     att = max(att, 0.0);
+    // P31: a carried light sits on or in its carrier, so the curve's 1/at.x peak lands on the carrier itself. The
+    // ceiling only ever lowers att: CxLightImportance and the build's floor take it too, and the build's per-light
+    // bound, on the uncapped curve, stays above it.
+    if (carried) att = CxCarryCeil(att, uCarry.x);
     float invD = inversesqrt(max(dd, 1e-8));
     L = d * invD;
     ndlRaw = dot(N, L);
@@ -399,6 +433,9 @@ bool CxPointLight(vec4 pr, vec3 c0, vec3 worldPos, vec3 N,
     // so placed lights read exactly as they did; only a light held at arm's length differs --
     // which is the case where a punctual terminator cuts a low-poly facet in half.
     float s = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0);
+    // a carried light sits on or in its carrier: as a sphere it would light the far side of the body carrying it
+    // (light.carrywrap on, uCarry.y 1, keeps the wrap exactly as a placed light's)
+    if (carried && uCarry.y <= 0.0) s = 0.0;
     // max, not sum: at arm's length the sphere term is already at full strength and adding the
     // #143 floor on top of it would wrap past the point of looking lit at all.
     // the fade rides the lit term alone: stock's subsurface leak (ndlRaw) and the ambient class never take it
@@ -412,19 +449,22 @@ vec3 CxPointDiffuse(vec3 c, float att, float ndlRaw, float ndl)
     return c * (att * ndl) + c * (att * max(ndlRaw + uSss.x, 0.0) * uSss.y * cxLod);
 }
 
-// #674: a static light's record carries its cube slot PLUS this when it is in the lightmap pages
-// (AlloyLights.LightStatic), and CX-56 its bake-set index PLUS ONE times CX_LIGHT_SET above that
-// (AlloyLights.LightSetStride; 0 = no entry). Decode: w >= 128 is static, set = (w - 128) / 512 - 1,
-// slot = w - 256 - 512 * (set + 1).
+// A light record's w (AlloyLights.PackCode): its cube slot, PLUS 256 for a static light (in the lightmap pages) with its
+// bake-set index PLUS ONE times 512 above that (0 = no entry), and PLUS 2^23, the carried bit, over all of it; the rest
+// stays under 2^22. Decode: take the carried bit off (CxLightFields), then w >= 128 is static,
+// set = (w - 128) / 512 - 1, slot = w - 256 - 512 * (set + 1).
 const float CX_LIGHT_STATIC = 256.0;
 const int CX_LIGHT_SET = 512;
+/// The record's w without the carried bit: the slot, static and set fields the three decoders below read.
+int CxLightFields(int w) { return CxLightCarried(w) ? w - CX_LIGHT_CARRIED : w; }
 /// Is this record a static light (in the lightmap pages)? The one test of the encoding above.
 bool CxLightIsStatic(int w)
 {
+    w = CxLightFields(w);
     return w >= 128;
 }
-int CxLightSet(int w) { return CxLightIsStatic(w) ? (w - 128) / CX_LIGHT_SET - 1 : -1; }
-int CxLightSlot(int w) { return CxLightIsStatic(w) ? w - 256 - CX_LIGHT_SET * (CxLightSet(w) + 1) : w; }
+int CxLightSet(int w) { w = CxLightFields(w); return CxLightIsStatic(w) ? (w - 128) / CX_LIGHT_SET - 1 : -1; }
+int CxLightSlot(int w) { w = CxLightFields(w); return CxLightIsStatic(w) ? w - 256 - CX_LIGHT_SET * (CxLightSet(w) + 1) : w; }
 // CX-56: which of the surface's four mover shares is this light's -- its place in the record's pick, 4 = none.
 int CxPickChan(int set, vec4 pick)
 {
@@ -533,7 +573,7 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
         if (rel)
         {
             float impFade = uReach > 0.0 ? rFade * clamp((r2 - f2) / (r2 * 0.3), 0.0, 1.0) : rFade;
-            float share = (impFade / (at.x + at.y * f2) * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114))) * invRelMax;
+            float share = (CxCarryImp(impFade / (at.x + at.y * f2), int(cs.w)) * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114))) * invRelMax;
             if (uRelevance.x > 0.0)
             {
                 relW = smoothstep(uRelevance.x, uRelevance.y, share);
@@ -551,10 +591,15 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
             cLin *= farW;
         }
         int slot = CxLightSlot(int(cs.w));
+        // P25/P31: CxPointLight's two carried rules, inlined with the rest of its body -- with light.carrywrap off a
+        // carried light takes no sphere wrap, and its curve goes under light.carrycap's ceiling
+        bool carried = CxLightCarried(int(cs.w));
         float invD = inversesqrt(max(dd, 1e-8));
         vec3 L = d * invD;
         float ndlRaw = dot(N, L);
-        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        float sWrap = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0);
+        if (carried && uCarry.y <= 0.0) sWrap = 0.0;
+        float wWrap = max(sWrap, uWrapN);
         float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
         float ndlCut = cxFragNormal ? 0.0 : -CX_SOFTEN;
         if (tWrap <= ndlCut && slot != -2) continue;
@@ -567,6 +612,7 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
             att += cxLod * uHot.x * fade * t * t / at.x;
         }
         att = max(att, 0.0);
+        if (carried) att = CxCarryCeil(att, uCarry.x);
         vec3 c = cLin * relW;
         if (slot == -2) { acc += c * att; continue; }   // the ambient class: c*att, no N.L, no shadow (vanilla)
         float ndl = min(smoothstep(0.0, 2.0, tWrap * (1.0 / (1.0 + CX_SOFTEN)) + CX_SOFTEN / (1.0 + CX_SOFTEN)) * 2.0, 1.0) * CxSurfFade(L);
@@ -646,10 +692,14 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
         int w = int(cs.w);
         if (baked > 0.5 && CxLightIsStatic(w)) continue;
         int slot = CxLightSlot(w);
+        // P25/P31: CxPointLight's two carried rules, inlined (no sphere wrap with light.carrywrap off; light.carrycap)
+        bool carried = CxLightCarried(w);
         float invD = inversesqrt(max(dd, 1e-8));
         vec3 L = d * invD;
         float ndlRaw = dot(N, L);
-        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        float sWrap = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0);
+        if (carried && uCarry.y <= 0.0) sWrap = 0.0;
+        float wWrap = max(sWrap, uWrapN);
         float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
         if (tWrap <= ndlCut && cxTransl <= 0.0 && slot != -2) continue;
         float f2 = dd / rr;
@@ -672,6 +722,7 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
             att += uHot.x * fade * t * t / at.x;
         }
         att = max(att, 0.0);
+        if (carried) att = CxCarryCeil(att, uCarry.x);
         if (slot == -2) { acc += cLin * att; cxAmbWalk += cLin * att; continue; }
         acc += CxTranslucent(cLin, att, ndlRaw);
         if (tWrap <= ndlCut) continue;
@@ -756,10 +807,14 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
         int w = int(cs.w);
         if (baked > 0.5 && CxLightIsStatic(w)) continue;
         int slot = CxLightSlot(w);
+        // P25/P31: CxPointLight's two carried rules, inlined (no sphere wrap with light.carrywrap off; light.carrycap)
+        bool carried = CxLightCarried(w);
         float invD = inversesqrt(max(dd, 1e-8));
         vec3 L = d * invD;
         float ndlRaw = dot(N, L);
-        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        float sWrap = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0);
+        if (carried && uCarry.y <= 0.0) sWrap = 0.0;
+        float wWrap = max(sWrap, uWrapN);
         float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
         if (tWrap <= ndlCut && cxTransl <= 0.0 && slot != -2) continue;
         float f2 = dd / rr;
@@ -782,6 +837,7 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
             att += uHot.x * fade * t * t / at.x;
         }
         att = max(att, 0.0);
+        if (carried) att = CxCarryCeil(att, uCarry.x);
         if (slot == -2) { acc += cLin * att; cxAmbWalk += cLin * att; continue; }
         acc += CxTranslucent(cLin, att, ndlRaw);
         if (tWrap <= ndlCut) continue;
@@ -960,7 +1016,7 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
         }
 #endif
         vec3 c, L; float att, f2, ndlRaw, ndl;
-        if (!CxPointLight(pr, cs.rgb, worldPos, N, c, L, att, f2, ndlRaw, ndl)) continue;
+        if (!CxPointLight(pr, cs.rgb, worldPos, N, CxLightCarried(w), c, L, att, f2, ndlRaw, ndl)) continue;
         if (uBorderColor.w > 0.0)
         {
             float farW = CxLightFarFade(viewDepth, pr.w, min(uReach > 0.0 ? uReach * uReach : 1.0, CxReachCut(abs(c))));
@@ -1115,6 +1171,9 @@ vec3 CxClusteredLightLm(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float on
     // a baked shadow keeps uLocalFloor of its light (cx_bake_f), so a mover's takes back only the rest
     // (the channel shares in y were baked without the floor already)
     lmSub.x *= 1.0 - uLocalFloor;
+    // #487c shadow.dynfloor: a moving caster's shadow keeps max(shadow.floor, dynfloor) of its lamp, so what the hot pair and
+    // the tap took (y off a channel's share, x off the estimate) is cut by the lift; 0 leaves the debt as before, untouched
+    if (uMoverLift != 0.0) lmSub.xy *= 1.0 - uMoverLift;
     // the daylight ratio; lmSub stays in the undimmed units the caller's baked term is compared in
     cxLod = 1.0;   // the walk's last light must not shade a later caller of the shared body (cx_material's film)
     spec *= uDayDim;

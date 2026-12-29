@@ -41,7 +41,7 @@ internal static partial class GpuGolden
         int inF = Unsafe.SizeOf<GlowCase>() / sizeof(float), outF = Unsafe.SizeOf<GlowAnswer>() / sizeof(float);
         const string Label = "golden content self-illumination";
         // the stand-in's coverage cut is a discard, which a compute stage refuses; TintEnv's CxCoverCut never takes it
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n#define discard return\n" + CaseBlocks(inF, outF)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n#define discard return\n" + CaseBlocks(inF, outF)
             + feat[featAt..(feat.IndexOf('\n', featAt) + 1)] + r.Host
             + "void main()\n{\n    int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;\n"
             + "    cxGoldDye = vec4(0.0, 0.0, uIn[i], uIn[i + 1]);\n    cxGoldSlot = vec4(0.0);\n"

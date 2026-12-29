@@ -205,7 +205,8 @@ public sealed unsafe partial class AlloyRenderer
         var t = new RustAlloyParticleTerms
         {
             View = *view, Proj = *proj, Eye = eye, Additive = additive ? 1 : 0, React = !(PostChain.Jittered && additive) ? 1 : 0,
-            Lit = lit ? 1 : 0, Viz = Particles.VizMode, Soft = soft ? 1 : 0, SunMedia = 1f, LocalMedia = 1f, Has = lit ? 1u : 0u,
+            Lit = lit ? 1 : 0, Viz = Particles.VizMode, Soft = soft ? 1 : 0, Slab = Particles.FogSlabM,
+            SunMedia = 1f, LocalMedia = 1f, Has = lit ? 1u : 0u,
         };
         if (lit)
         {

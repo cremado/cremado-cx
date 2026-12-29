@@ -59,4 +59,10 @@ public sealed unsafe partial class CasterPass
     /// (<c>CxTexH</c> / <c>uTexH[(vDraw &lt;&lt; 3) + 0]</c>) so all masked casters sharing
     /// <c>(cut, vao, prim)</c> draw in one batch without per-texture descriptor binds.</summary>
     internal static string CastLayerMaskFs => SlotPrograms.Gl(ProgEffect.CasterMasked, null, embeddedOnly: true).Fs;
+
+    /// <summary><c>cx_viewtbl</c>'s <c>CxCastPush</c> on a point light's face, transcribed: how far the head push moves a
+    /// vertex at face depth <paramref name="z"/>, <paramref name="len"/> from the light. None where the near plane clips it,
+    /// and never past the far plane.</summary>
+    internal static float CastPushAt(float push, float z, float len, float near, float far)
+        => z < near ? 0f : MathF.Max(MathF.Min(push, len * (far / MathF.Max(z, 1e-6f) - 1f)), 0f);
 }

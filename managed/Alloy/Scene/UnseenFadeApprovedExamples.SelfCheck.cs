@@ -74,7 +74,7 @@ internal static partial class GpuGolden
 {
     private static void UnseenFadeApprovedSelfCheck(VkBackend vk, Checker check, ExtenderLog log)
     {
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + Unseen.LookText(null)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + Unseen.LookText(null)
             + CaseBlocks(4, 3) + SlotCase, "golden silhouette fade");
         float[] cases =
         [

@@ -4,6 +4,7 @@
 use core::ptr::null;
 
 use super::recipe_class as cls;
+use super::stage::write::FADED_SHIFT;
 use super::stage::{MAPS, Row, STAGED};
 use crate::alloy::renderer_batches::types::{BatchCutKeyPod, CUT_TERM_COUNT};
 use crate::alloy::renderer_batches::{apply_cut_census, classify_batch_cut};
@@ -178,7 +179,7 @@ impl Pass {
             tex: if merges { ANY_TEXTURE } else { row.tid },
             feat: row.feat,
             cls: i32::from(row.cls),
-            blend: row.blend,
+            blend: row.blend & !(1 << FADED_SHIFT),
             mode: row.mode,
             lit: row.lit,
             dis: row.dissolves,
@@ -186,7 +187,7 @@ impl Pass {
             a2c: coverage,
             decal: row.decal,
             fluid,
-            _pad1: 0,
+            faded: (row.blend >> FADED_SHIFT & 1) as u8,
             _pad2: 0,
         };
         Open { key: words(key), maps }

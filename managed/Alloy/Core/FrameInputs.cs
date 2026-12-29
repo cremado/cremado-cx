@@ -111,6 +111,9 @@ public static class FrameInputs
     public static bool Interior { get => _cur.Interior; set => _cur.Interior = value; }
     /// <summary>The area is on its night palette: the area directional is the moon. False until an area is known.</summary>
     public static bool Night { get => _cur.Night; set => _cur.Night = value; }
+    /// <summary>The engine's global <c>shadowalpha</c> this frame, 0..1: how dark the stock game draws a sun or moon
+    /// shadow. 1 (full strength) until the first fold, and wherever the symbol did not resolve.</summary>
+    public static float ShadowAlpha { get => _cur.ShadowAlpha; set => _cur.ShadowAlpha = value; }
     /// <summary>The current area's world XY extent in metres -- its tile grid times
     /// <see cref="AreaBorder.TileSize"/>, so tile (0,0) spans [0,10) and the area runs to
     /// (TileWidth, TileHeight) * 10. Zero until an area is known. Read once per frame beside
@@ -200,6 +203,9 @@ public static class FrameInputs
     /// <summary>A static light's index in the bake's set (-1 = none), uploaded above the static bit: what a
     /// baked surface's pick names its mover shares by.</summary>
     public static int[] AreaLightSetIndex { get => _cur.AreaLightSetIndex; set => _cur.AreaLightSetIndex = value; }
+    /// <summary>A creature carries this light (<c>DbLights.Carried</c>): uploaded as the record's carried bit, which puts
+    /// it under <c>light.carrycap</c> and, with <c>light.carrywrap</c> off, lights it with no sphere wrap.</summary>
+    public static bool[] AreaLightCarried { get => _cur.AreaLightCarried; set => _cur.AreaLightCarried = value; }
     /// <summary>Area lights that resolved to a real cube slot on the last walk. Zero while cubes render is
     /// exactly the "shadows are on but invisible" state -- the receiver's no-slot path returns full light
     /// and says nothing.</summary>
@@ -224,9 +230,11 @@ public static class FrameInputs
         Array.Resize(ref _cur.AreaLightPosRange, n); Array.Resize(ref _cur.AreaLightColor, n);
         Array.Resize(ref _cur.AreaLightId, n); Array.Resize(ref _cur.AreaLightSlot, n); Array.Resize(ref _cur.AreaLightAmbient, n);
         Array.Resize(ref _cur.AreaLightStatic, n); Array.Resize(ref _cur.AreaLightSetIndex, n);
+        Array.Resize(ref _cur.AreaLightCarried, n);
     }
 
-    public static void RecordAreaLight(IntPtr id, Vector3 pos, float range, Vector3 color, bool ambient = false, bool isStatic = false, int setIndex = -1, bool ghost = false)
+    public static void RecordAreaLight(IntPtr id, Vector3 pos, float range, Vector3 color, bool ambient = false, bool isStatic = false, int setIndex = -1,
+                                       bool ghost = false, bool carried = false)
     {
         if (!float.IsFinite(range) || range < 0f) range = 0f;
         if (LightCount == AreaLightPosRange.Length)
@@ -241,6 +249,7 @@ public static class FrameInputs
         AreaLightAmbient[LightCount] = ambient;
         AreaLightStatic[LightCount] = isStatic && !ambient;
         AreaLightSetIndex[LightCount] = setIndex;
+        AreaLightCarried[LightCount] = carried;
         AreaLightSlot[LightCount++] = -1;
         if (!ghost) LiveLightCount = LightCount;
     }
@@ -286,6 +295,7 @@ public static class FrameInputs
         public bool[] LocalLightCarried = new bool[InitialLights];
         public bool Interior;
         public bool Night;
+        public float ShadowAlpha = 1f;
         public Vector2 AreaExtent;
         public IntPtr AreaPtr;
         public byte ChanceLightning;
@@ -301,6 +311,7 @@ public static class FrameInputs
         public bool[] AreaLightAmbient = new bool[InitialLights];
         public bool[] AreaLightStatic = new bool[InitialLights];
         public int[] AreaLightSetIndex = new int[InitialLights];
+        public bool[] AreaLightCarried = new bool[InitialLights];
         public int LightsWithCube;
     }
 

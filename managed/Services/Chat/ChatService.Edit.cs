@@ -111,9 +111,10 @@ public sealed unsafe partial class ChatService
     }
 
     /// <summary>Take the keyboard: reset the line, start SDL text input, gate gameplay keys. Targets the focused
-    /// window, falling back to Main; refuses if neither has a sendable channel, and whenever the line would not
-    /// be visible (out of game, HUD hidden, app unfocused, a NUI window over the box) -- each would eat every key unseen.
-    /// <paramref name="draft"/> takes back the line parked on the target tab (<c>chat.drafts</c>).</summary>
+    /// window, falling back to Main; refuses if neither has a sendable channel, and whenever the line could not
+    /// be visible (out of game, HUD hidden, app unfocused) -- each would eat every key unseen. Under a NUI window the box is
+    /// lifted over it (<see cref="LiftTyping"/>).
+    /// <paramref name="draft"/> takes back the line parked (<c>chat.drafts</c>) or cut off on the target tab.</summary>
     internal static void Open(bool draft = true)
     {
         if (_layout == null) return;
@@ -130,36 +131,58 @@ public sealed unsafe partial class ChatService
             if (_settings.Open) _settings.Reset();
         }
         ChatWindow target = _layout.Focused;
-        if (!UiInputService.AppFocused || Hidden(target))
+        if (!UiInputService.AppFocused)
         {
-            _log?.Info($"[chat] open refused: focused={UiInputService.AppFocused} nuiOver={Hidden(target)}");
+            _log?.Info("[chat] open refused: focused=False");
             return;
         }
         if (IsTyping) ParkDraft();
         IsTyping = true;
+        Typed();
+        LiftTyping();
         if (TypingSignal.Focus()) NotifyChatBar(TypingSignal.EventFocus, target.SendChannel);
         Edit.Clear();
         _completer.Reset();
         _typingTab = target.Active;
-        if (draft && ChatKnobs.Drafts.V) { Edit.Load(_typingTab.Draft); _typingTab.Draft = ""; }
+        if (draft && ChatKnobs.Drafts.V) TakeBack(ref _typingTab.Draft);
+        else if (draft) TakeBack(ref _typingTab.CutLine);
         if (EngineFn.SdlStartTextInput != null) EngineFn.SdlStartTextInput();
         KeyboardMode(true);
         Rebuild();
     }
 
+    /// <summary>How long after its last key an open line outlives a fade over it, and a settings box a server window. Closed in mid-sentence, the letters
+    /// that follow are the game's keys: they walk, rest and fire quickslots.</summary>
+    // Fork: upstream, and v0.17.3 before it, close the line at once.
+    internal const int MidLineMs = 2000;
+
+    /// <summary>When a line or a settings box was opened or last took a key, on <see cref="Environment.TickCount64"/>'s clock.</summary>
+    private static long _typedAt;
+
+    /// <summary>The typist's hands are on the line now.</summary>
+    private static void Typed() => _typedAt = Environment.TickCount64;
+
+    /// <summary>The last key of an open line lies less than <see cref="MidLineMs"/> back.</summary>
+    private static bool MidLine => Environment.TickCount64 - _typedAt < MidLineMs;
+
+    /// <summary>For a check: the last key lies <paramref name="ms"/> further back.</summary>
+    internal static void AgeTypingForCheck(int ms) => _typedAt -= ms;
+
     /// <summary>Why the typing bar / settings edit box cannot be seen or safely own keyboard input right now,
-    /// or null when chat input is visible and focused.</summary>
+    /// or null when chat input is visible and focused, or covered in the middle of being typed (<see cref="MidLineMs"/>).</summary>
     internal static string? UnusableTypingReason(ChatWindow w)
     {
         if (!GameGate.InGame) return "out of game or HUD hidden";
-        if (GameGate.ScreenFade) return "screen fade active";
+        bool midLine = MidLine;
+        if (GameGate.ScreenFade && !midLine) return "screen fade active";
         if (RustHost.UiHostLiveHudHidden()) return "HUD toggled off";
         if (!UiInputService.AppFocused) return "window unfocused";
-        if (Hidden(w)) return "a NUI window covers the typing line";
+        if (!midLine && Hidden(w)) return "a NUI window covers the typing line";
         return null;
     }
 
-    /// <summary>Cancel any active typing bar or inline settings field edit without submitting.</summary>
+    /// <summary>Cancel any active typing bar or inline settings field edit without submitting. The player did not ask for
+    /// it, so the typed line is kept (<see cref="KeepCutLine"/>).</summary>
     private static void CloseActiveInput()
     {
         if (_settings.Editing)
@@ -168,7 +191,26 @@ public sealed unsafe partial class ChatService
             SyncFieldKeyboard();
             Rebuild();
         }
-        if (IsTyping) CloseChat(false);
+        if (IsTyping) { KeepCutLine(); CloseChat(false); }
+    }
+
+    /// <summary>With <c>chat.drafts</c> off, a line cut off half-typed (the window lost focus, the HUD went away) waits on
+    /// the focused tab, the one it would have gone out on, and comes back the next time typing opens there; Esc still
+    /// drops it. A waiting line is never overwritten. With drafts on, <see cref="ParkDraft"/> keeps it.</summary>
+    private static void KeepCutLine()
+    {
+        if (!ChatKnobs.Drafts.V && _layout?.Focused is ChatWindow win) win.Active.CutLine ??= KeptLine.Of(Edit.Text, win.SendChannel, LiveRoster);
+    }
+
+    /// <summary>The roster a line is kept against: none once the module is gone, when its players are going too.</summary>
+    private static IPlayerResolver? LiveRoster => GameGate.InModule ? _playerResolver : null;
+
+    /// <summary>Type on where the line waiting in <paramref name="kept"/> left off, on the way it was going
+    /// (<see cref="KeptLine.Back"/>), and empty the slot. With none waiting the line starts empty.</summary>
+    private static void TakeBack(ref KeptLine? kept)
+    {
+        Edit.Load(kept?.Back(_layout!.Focused.SendChannel, _playerResolver) ?? "");
+        kept = null;
     }
 
     /// <summary>Window focus-loss callback: immediately close active typing/edit input so unfocused or overlay
@@ -184,7 +226,7 @@ public sealed unsafe partial class ChatService
     /// only an empty slot takes one, so a prefilled or command line closing unsent leaves an older draft alone.</summary>
     private static void ParkDraft()
     {
-        if (ChatKnobs.Drafts.V && _typingTab != null && _typingTab.Draft.Length == 0) _typingTab.Draft = Edit.Text;
+        if (ChatKnobs.Drafts.V && _typingTab != null) _typingTab.Draft ??= KeptLine.Of(Edit.Text, _typingTab.SendChannel ?? Channel.Talk, LiveRoster);
     }
 
     /// <summary>The typing moved to another tab or window (a click, a tell opening): park the line on the old tab and
@@ -195,19 +237,47 @@ public sealed unsafe partial class ChatService
         Tab now = _layout.Focused.Active;
         if (ReferenceEquals(now, _typingTab)) return;
         ParkDraft();
-        Edit.Load(now.Draft);
-        now.Draft = "";
+        TakeBack(ref now.Draft);
         _typingTab = now;
         _completer.Reset();
         Rebuild();
     }
 
-    /// <summary>True when a NUI window covers the box's centre, so the line would be typed unseen.</summary>
-    internal static bool Hidden(ChatWindow w) => HiddenAt(w, UiInputService.NuiCovers(w.X + w.W * 0.5f, w.Y + w.H * 0.5f));
+    /// <summary>True when a NUI window covers the box's centre or its typing line, so the line would be typed unseen.</summary>
+    internal static bool Hidden(ChatWindow w) => HiddenAt(w, CoveredForCheck ?? Covered(w));
+
+    /// <summary>For a check: whether a NUI window covers the chat, in place of asking nuklear.</summary>
+    internal static bool? CoveredForCheck;
+
+    private static bool Covered(ChatWindow w)
+    {
+        float line = w.StripTop + w.WinFooterH * 0.5f;
+        return UiInputService.NuiCovers(w.X + w.W * 0.5f, w.Y + w.H * 0.5f) || UiInputService.NuiCovers(w.X + w.W * 0.2f, line)
+            || UiInputService.NuiCovers(w.X + w.W * 0.5f, line) || UiInputService.NuiCovers(w.X + w.W * 0.8f, line);
+    }
+
+    /// <summary>The box a line is typed in stands over a NUI window that covers it for as long as the line is open. Asked as the
+    /// line opens and closes, and each frame: a window that comes later lifts it too.</summary>
+    // Fork: upstream, and v0.17.3 before it, refuse to open the line, and close one a window comes to cover. The Enter does nothing
+    // then, and the letters after it are the game's keys (a D and a Y at the notice board, 2026-12-29).
+    internal static void LiftTyping()
+    {
+        if (_layout == null) return;
+        ChatWindow typed = _layout.Focused;
+        bool moved = false;
+        foreach (ChatWindow w in _layout.Windows)
+        {
+            bool up = IsTyping && ReferenceEquals(w, typed) && (w.Lifted || Hidden(w));
+            if (up == w.Lifted) continue;
+            w.Lifted = up;
+            w.Dirty = moved = true;
+        }
+        if (moved) Rebuild();
+    }
 
     /// <summary>Whether <paramref name="w"/>'s typed line would be unseen: a NUI window covers its centre and the
     /// window draws under NUI.</summary>
-    internal static bool HiddenAt(ChatWindow w, bool nuiCovers) => nuiCovers && !w.AboveNui;
+    internal static bool HiddenAt(ChatWindow w, bool nuiCovers) => nuiCovers && !w.OnTop;
 
     /// <summary>
     /// Release the keyboard. <paramref name="submit"/> recalls the line into history; either way the
@@ -237,10 +307,11 @@ public sealed unsafe partial class ChatService
             {
                 var (switchTo, tellTarget, rest) = ChatCommands.Parse(text, out bool tellByPlayer, out bool tellByServer);
                 Channel sendCh = switchTo ?? win.SendChannel;
-                // A channel word always sends, an empty message too, as vanilla does. A tell word sends only with a
-                // target, which is looked up even with no message after it: a name nobody bears gets the engine's
-                // feedback either way.
-                bool sent = switchTo == null ? !string.IsNullOrEmpty(rest) : sendCh != Channel.Tell || tellTarget != null;
+                // A channel word that only picks its channel (PicksChannel) sends nothing; any other one sends, as in
+                // vanilla. A tell word sends only with a target, which is looked up even with no message after it: a name
+                // nobody bears gets the engine's feedback either way.
+                bool picks = ChatCommands.PicksChannel(text, ChatKnobs.IsSticky);
+                bool sent = switchTo == null ? !string.IsNullOrEmpty(rest) : !picks && (sendCh != Channel.Tell || tellTarget != null);
                 if (sent)
                 {
                     TellTarget.Target tellTo = default;
@@ -252,13 +323,15 @@ public sealed unsafe partial class ChatService
                     _log?.Info($"[chat] submit: ch={sendCh} fi={_layout!.FocusedIndex} tab={win.ActiveTab} pin=#{PlayerIdentity.LogTag(win.Active.PinnedName)} tell=#{PlayerIdentity.LogTag(tellTo.Name)}");
                     Send(sendCh, tellTo, rest);
                 }
-                win.AfterSubmit(sendCh, sent, ChatKnobs.IsSticky);
+                if (picks && !win.CanSelect(sendCh)) EchoLocal(CantPick(win, sendCh, text.Trim()));
+                else win.AfterSubmit(sendCh, sent, ChatKnobs.IsSticky);
             }
             if (text.Length > 0 && ChatKnobs.HistSave.V) HistoryFile.SaveAsync(_histPath, Edit.History, _log);
         }
         else { ParkDraft(); Edit.Clear(); }
         _typingTab = null;
         IsTyping = false;
+        LiftTyping();
         if (_layout != null) foreach (ChatWindow w in _layout.Windows) w.ChannelListOpen = false;
         // After the send, like vanilla's HandleEnter (ParseChatString, then the unfocus event). Cancel
         // paths (Esc, focus loss, a window losing its sendable channel) all funnel here too, so the
@@ -270,6 +343,14 @@ public sealed unsafe partial class ChatService
         // real gate that stops chars reaching us. Stopping SDL text input here breaks the console.
         KeyboardMode(false);
         Rebuild();
+    }
+
+    /// <summary>What chat answers to a channel word (<paramref name="word"/>) that picks a channel its tab does not show. The
+    /// tab keeps the channel it has: moved on to its first one, a whisper typed next would be said aloud.</summary>
+    private static string CantPick(ChatWindow win, Channel ch, string word)
+    {
+        static string Name(Channel c) => FilterChannel.Label(ChatWindow.Bit(c));
+        return $"{Name(ch)} is not shown in this tab, so {Name(win.SendChannel)} stays selected. To send there, type the message after {word}.";
     }
 
     /// <summary>Register the chat service's own window-management commands into the shared registry. Every
@@ -295,6 +376,7 @@ public sealed unsafe partial class ChatService
     public static void InsertUtf8(IntPtr text)
     {
         if (text == IntPtr.Zero) return;
+        Typed();
         if (Owns(IsTyping, _settings) && _layout != null && UnusableTypingReason(_layout.Focused) != null)
         {
             CloseActiveInput();
@@ -323,6 +405,10 @@ public sealed unsafe partial class ChatService
     /// field), or on Esc for the gear panel on <paramref name="above"/>'s side of NUI so band order holds.</summary>
     private static bool OnChatKey(bool above, uint key, int mods)
     {
+        // While the typing line owns the keyboard, Esc closes an open portrait menu first; every other key stays the
+        // line's (Enter sends it). Never while a game dialog is up: its keys are its own.
+        if (IsTyping && key == KeyEsc && _ign.Menu.Open && !Native.ModalPanelUp()) { CloseSpeakerMenu(); return true; }
+        Typed();
         if (Owns(IsTyping, _settings) && _layout != null && UnusableTypingReason(_layout.Focused) is string why)
         {
             _log?.Info($"[chat] key rejected ({why}) -- closing typing line");

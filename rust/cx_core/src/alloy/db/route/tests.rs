@@ -41,6 +41,7 @@ pub struct World {
     pub src: Kept<[u8]>,
     pub dst: Kept<[u8]>,
     pub decal: Kept<[u8]>,
+    pub cast_only: Kept<[u8]>,
     pub fading: Kept<[u8]>,
     pub cast_ok: Kept<[u8]>,
     pub dangly_at: Kept<[i32]>,
@@ -123,6 +124,7 @@ impl World {
             src: Kept::all(0, N),
             dst: Kept::all(1, N),
             decal: Kept::all(0, N),
+            cast_only: Kept::all(0, N),
             fading: Kept::all(0, N),
             cast_ok: Kept::all(1, N),
             dangly_at: Kept::all(0, N),
@@ -180,7 +182,7 @@ impl World {
         (c.no_cull, c.moves, c.feat) = (t.two_sided.lent(), self.moves.lent(), t.feat.lent());
         (c.centre_x, c.centre_y, c.centre_z) = (self.middle.lent(), self.middle.lent(), self.middle.lent());
         (c.world_box, c.cast_ok, c.fading) = (t.bounds.lent().cast::<SceneBox>(), self.cast_ok.lent(), self.fading.lent());
-        (c.moved_at, c.dangly_at) = (self.moved_at.lent(), self.dangly_at.lent());
+        (c.moved_at, c.dangly_at, c.cast_only) = (self.moved_at.lent(), self.dangly_at.lent(), self.cast_only.lent());
         let db = &mut self.route.scene.db;
         (db.parts, db.objects) = (self.parts.lent(), self.objects.lent());
         Pass {
@@ -673,6 +675,46 @@ fn who_waits_and_who_moves_are_drawn_as_the_order_has_them() {
     w.level.fill(0);
     assert_eq!(w.pass(ONCE | AREA | FREE | KEPT | KEPT_BLENDED | NAMED | NAMED_BLENDED).0.solid[0], [4, 1, 8, 2].map(|p| w.seat(p) as i32));
     same_as_whole(&mut w, &taken, ONCE & !PREPARE | AREA | KEPT_BLENDED | NAMED | NAMED_BLENDED, "by name");
+}
+
+/// A closed copy that a model keeps for its shadow: a pass writes its record when there is none that stands, or when it reads other bones,
+/// and has nothing more to do with it. An area is taken down whole beside it, and nobody waits.
+#[test]
+fn who_is_there_for_a_shadow_is_routed_for_its_record_alone() {
+    let mut w = World::new();
+    let (seen, shade) = (w.sit(1, 0, 10.0), w.sit(2, 0, 10.0));
+    (w.cast_only[shade], w.seated.at.feat[shade][1], w.record[shade].feat[1]) = (1, -1.0, -1.0);
+    let of = |w: &mut World| w.whole().solid[0].clone();
+    assert_eq!(of(&mut w), [seen as i32]);
+    w.gate(shade).rec_gen.store(0, Relaxed);
+    assert_eq!(of(&mut w).len(), 2);
+    w.built(shade);
+    w.seated.at.bone[shade] = 128;
+    assert_eq!(of(&mut w).len(), 2, "it was given bones");
+    w.record[shade].feat[1] = 128.0;
+    assert_eq!(of(&mut w), [seen as i32]);
+    w.seated.at.bone[shade] = -1;
+    w.record[shade].feat[1] = -1.0;
+    let (taken, n) = w.take(ONCE | AREA | FREE);
+    assert_eq!((taken.still[0].clone(), taken.solid[0].len(), n.waiting_count), (vec![seen as i32], 0, 0));
+    w.gate(shade).rec_gen.store(0, Relaxed);
+    let (taken, n) = w.take(ONCE | AREA | FREE);
+    assert_eq!((taken.still[0].clone(), taken.solid[0].clone(), n.waiting_count), (vec![seen as i32], vec![shade as i32], 0));
+}
+
+/// The hair of somebody who hides, whose own shader drops the game's half: it is drawn whole in its own class, and gone with him.
+#[test]
+fn a_pair_that_drops_the_fade_draws_whole_while_its_object_fades() {
+    let mut w = World::new();
+    let i = w.sit(1, 0, 10.0);
+    w.seated.at.feat[i][0] = 4.0;
+    let mut of = |tint: f32, what: u8| {
+        (w.tint[1][3], w.traits[4]) = (tint, what);
+        let (told, n) = w.pass(ONCE | FREE);
+        (told.solid[0].len(), told.behind[0].len(), if n.count > 0 { w.alpha[0] } else { -1.0 })
+    };
+    assert_eq!((of(0.5, 0), of(0.5, traits::UNFADED)), ((0, 1, 0.5), (1, 0, 1.0)));
+    assert_eq!((of(0.0, traits::UNFADED), of(1.0, traits::UNFADED)), ((0, 0, -1.0), (1, 0, 1.0)));
 }
 
 /// Parts come, go, move, fade and are cut before a camera that walks; a pass from kept slots draws what a pass from nothing does, and

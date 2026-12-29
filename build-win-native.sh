@@ -95,6 +95,11 @@ if [ ! -f build/cxfsr.lib ] || [ "$(cat build/cxfsr.lib.key 2>/dev/null)" != "$f
   echo "$fsr_key" > build/cxfsr.lib.key
 fi
 
+# NVIDIA DLSS Super Resolution: cx_dlss.dll, loaded only once DLSS is picked, never linked into version.dll. NGX's
+# static library and headers come from the SDK DLSS_SDK names (tools/paths.py: the environment, then local.env); the
+# SDK never enters this tree. Without it the build ships no DLSS and CX refuses it ("this build has no DLSS").
+bash native/dlss/build-dlss.sh build
+
 # tools/abi/check-win-symbols.py needs llvm-undname and a real nwmain.exe; a CI runner has neither.
 echo ">> skipping the symbol check (no nwmain.exe here; build-win.sh runs it on the dev box)" >&2
 
@@ -122,9 +127,17 @@ for lib in shaderc_shared.dll vma.dll; do
   printf '%s  %s\n' "$want" "build/win/$lib" | sha256sum -c - >/dev/null || { echo "!! build/win/$lib SHA-256 mismatch against tools/nuget-native.sha256" >&2; exit 1; }
   cp "build/win/$lib" "$OUT/"
 done
+# DLSS rides beside version.dll as two files: our shim and NVIDIA's signed release runtime, the one build-dlss.sh
+# checked (never the SDK's dev runtime).
+DLSS=false
+if [ -f build/cx_dlss.dll ] && [ -f build/nvngx_dlss.dll ]; then
+  cp build/cx_dlss.dll build/nvngx_dlss.dll "$OUT/"
+  DLSS=true
+fi
 BUILDS=$(awk -F'\t' '$1 == "name" { printf "%s%s", sep, $2; sep = ", " }' managed/Framework/Builds/*.tsv)
 sed "s/@VERSION@/$CX_VERSION/g; s/@BUILDS@/$BUILDS/g" packaging/README-win.txt > "$OUT/README.txt"
-packaging/licenses.sh "$OUT/LICENSES.txt"
+if [ "$DLSS" = true ]; then packaging/licenses.sh "$OUT/LICENSES.txt" "$(cat build/dlss_sdk.txt)"
+else packaging/licenses.sh "$OUT/LICENSES.txt"; fi
 # Contents, not the folder: the README says "unpack here" and that has to be true.
 python -c "import shutil; shutil.make_archive('$OUT', 'zip', '$OUT')"
 echo ">> artifacts ($OUT/, $OUT.zip):"; ls -1 "$OUT"

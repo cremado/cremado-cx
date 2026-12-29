@@ -66,7 +66,7 @@ void main()
         vec4 cc = uProj * cv;
         cxClusterXY = (cc.xy / max(cc.w, 1e-3) * 0.5 + 0.5) * vec2(uGrid.xy);
         float ndl = clamp(dot(vNrm, uAreaDir), 0.0, 1.0);
-        vec3 sun = uAreaDiffuse * (ndl * CxSunShadow(world, vNrm, ndl, ndl));
+        vec3 sun = uAreaDiffuse * (ndl * CxSunFill(CxSunShadow(world, vNrm, ndl, ndl)));
         vec3 point = CxClusteredDiffuse(world, vNrm, max(-cv.z, 1e-3));
         // the 0.15 floor and the sun-facing wrap, as every other owned stage runs them (a content
         // lighting fork's term; stock's ambient is flat)

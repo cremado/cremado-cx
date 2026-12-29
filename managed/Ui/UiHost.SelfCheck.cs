@@ -361,6 +361,17 @@ public static partial class UiHost
                 check.Expect(!AnySuppressChords, "no window suppresses chords by default");
                 upper.SuppressChords = true;
                 check.Expect(AnySuppressChords, "a window can withhold chords");
+                int yielded = 0;
+                check.Expect(!YieldToChord(3, 0) && AnySuppressChords, "a window that is no small menu withholds hotkeys to the end");
+                upper.YieldToChord = () => { yielded++; upper.SuppressChords = false; };
+                check.Expect(!YieldToChord(4, 0) && !YieldToChord(0x1B, 0) && yielded == 0 && !HotkeyHolds(0x1B, 0),
+                    "a key no hotkey holds, and Escape, leave a small menu open");
+                lo.SuppressChords = true;
+                check.Expect(!YieldToChord(3, 0) && yielded == 0, "a small menu stays while another window withholds hotkeys too");
+                lo.SuppressChords = false;
+                check.Expect(HotkeyHolds(3, 0) && YieldToChord(3, 0) && yielded == 1 && !AnySuppressChords,
+                    "a hotkey pressed over a small menu closes it and may fire");
+                upper.YieldToChord = null;
                 upper.SuppressChords = false;
                 FireChords(3, 0); FireMouseChords(2, 0);
                 check.Expect(tc.Fired == 3 && tc.FiredMouse == -1 && tm.FiredMouse == 2 && tm.Fired == -1, "fall-through key/mouse fire reaches the chord consumer that wants it, a mouse button asked as key -button");

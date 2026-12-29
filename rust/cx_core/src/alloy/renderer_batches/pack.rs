@@ -1,5 +1,5 @@
-//! Verus-verified `DrawRecordBlock` (`CxDraw`, 72 floats / 288 bytes std430),
-//! `PassBlock` (`CxPass`, 6000 bytes std140), `ParamRow` (`Ext2.Y` bit packing),
+//! Verus-verified `DrawRecordBlock` (`CxDraw`, 76 floats / 304 bytes std430),
+//! `PassBlock` (`CxPass`, 6016 bytes std140), `ParamRow` (`Ext2.Y` bit packing),
 //! `RecordUploads` telemetry state machine, and dirty-record upload span planning.
 
 use crate::math::{abs_f32, round_ties_even_f32};
@@ -13,16 +13,16 @@ use super::types::{
     AMB_FLOAT, DIF_FLOAT, DRAW_BYTES, DRAW_FLOATS, DRAW_STD430_ALIGN, DirtySpanPod, DrawRecordPod,
     EMI_FLOAT, EXT_FLOAT, EXT2_EXACT_F32_MAX, EXT2_FOOTPRINTS_MOD, EXT2_ORM_BIT, EXT2_UPPER_MUL,
     FEAT_FLOAT, FEAT_W_UVS_BIT, FOOTPRINT_DIRT, FOOTPRINT_MAX, FOOTPRINT_MUD, FOOTPRINT_OFF,
-    FOOTPRINT_ON, FOOTPRINT_SAND, FOOTPRINT_SNOW, MODEL_FLOAT, NO_SNOW_BIT, NO_WET_BIT,
+    FOOTPRINT_ON, FOOTPRINT_SAND, FOOTPRINT_SNOW, MODEL_FLOAT, NO_SNOW_BIT, NO_WET_BIT, OCC_FLOAT,
     PARAM_CUSTOM_SPECULAR_COLOR, PARAM_CX_CLEARCOAT, PARAM_CX_CLEARCOAT_ROUGHNESS,
     PARAM_CX_EMISSIVE_STRENGTH, PARAM_CX_FOOTPRINTS, PARAM_CX_METALLIC, PARAM_CX_ORM,
     PARAM_CX_RAIN_WETNESS, PARAM_CX_ROUGHNESS, PARAM_CX_SHEEN_COLOR, PARAM_CX_SHEEN_ROUGHNESS,
     PARAM_CX_SNOW_COVER, PARAM_METALLICNESS, PARAM_ROUGHNESS, PARAM_SPECULARITY, PASS_BYTES,
     PASS_MAX_CASCADES, PASS_MAX_CUBES, PB_AMBIENT, PB_ATTEN, PB_BORDER_BOX, PB_BORDER_COLOR,
-    PB_BOUNDS, PB_DAY_DIM, PB_DIFFUSE, PB_DIR, PB_DYN_NEAR, PB_DYN_PAGE, PB_FADE, PB_FALLOFF, PB_FULL_MODEL,
+    PB_BOUNDS, PB_CARRY, PB_DAY_DIM, PB_DIFFUSE, PB_DIR, PB_DYN_NEAR, PB_DYN_PAGE, PB_FADE, PB_FALLOFF, PB_FULL_MODEL,
     PB_GRID, PB_HOT, PB_LIGHT, PB_LIGHT_FLOOR, PB_LOCAL_FLOOR, PB_LOCAL_PCSS, PB_LOCAL_PLANE,
-    PB_LOCAL_SOFT, PB_PROBE_GAIN, PB_PROBE_MIPS, PB_REACH, PB_RELEVANCE, PB_SCENE_ENV,
-    PB_SEARCH_TAPS, PB_SH_BUDGET, PB_SHADE, PB_SHADE_MAP, PB_SHADE_SLOPE, PB_SSS, PB_SUN_BIAS, PB_SUN_CASCADES, PB_SUN_DYN, PB_SUN_FOCUS,
+    PB_LOCAL_SOFT, PB_MOVER_LIFT, PB_MOVER_SOFT, PB_PROBE_GAIN, PB_PROBE_MIPS, PB_REACH, PB_RELEVANCE, PB_SCENE_ENV,
+    PB_SEARCH_TAPS, PB_SH_BUDGET, PB_SHADE, PB_SHADE_MAP, PB_SHADE_SLOPE, PB_SSS, PB_SUN_BIAS, PB_SUN_CASCADES, PB_SUN_DYN, PB_SUN_DYN_BIAS, PB_SUN_FOCUS, PB_SUN_KEEP,
     PB_SUN_PENUM, PB_SUN_RADIUS, PB_SUN_TEXEL, PB_SUN_VP, PB_TILE, PB_WRAP, PB_WRAP_N, PB_Z,
     PBR_FLOAT, PREV_FLOAT, ParamRowPod, PassBlockFillIn, RECORD_WHOLE_COUNT, RECORD_WHOLE_GREW,
     RECORD_WHOLE_NONE, REVEAL_FLOAT, ROT_FLOAT, RecordFrameStatePod, RecordUploadTrackerPod,
@@ -40,14 +40,14 @@ pub const MAX_RECORD_CAP_CHECKED: i32 = 1_000_000;
 // 1. DrawRecordBlock & PassBlock Layout Contracts (Verus-Verified)
 // ===========================================================================
 
-/// Verifies `CxDraw` (`DrawRecordBlock`) 72-float / 288-byte std430 partition invariants:
+/// Verifies `CxDraw` (`DrawRecordBlock`) 76-float / 304-byte std430 partition invariants:
 /// exact stride, 16-byte alignment, contiguous non-overlapping regions, and `RevealFloat` inside `Ext`.
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(ok =>
     ensures
         ok,
-        DRAW_FLOATS == 72,
-        DRAW_BYTES == 288,
+        DRAW_FLOATS == 76,
+        DRAW_BYTES == 304,
         DRAW_BYTES % DRAW_STD430_ALIGN == 0,
         PREV_FLOAT == 44,
         EXT_FLOAT == 60,
@@ -55,11 +55,12 @@ pub const MAX_RECORD_CAP_CHECKED: i32 = 1_000_000;
         MODEL_FLOAT + 16 == ROT_FLOAT,
         FEAT_FLOAT + 4 == PREV_FLOAT,
         PREV_FLOAT + 16 == EXT_FLOAT,
-        EXT_FLOAT + 12 == DRAW_FLOATS,
+        EXT_FLOAT + 12 == OCC_FLOAT,
+        OCC_FLOAT + 4 == DRAW_FLOATS,
         EXT_FLOAT <= REVEAL_FLOAT && REVEAL_FLOAT < DRAW_FLOATS,
 ))]
 pub const fn draw_record_layout_valid() -> bool {
-    DRAW_FLOATS == 72
+    DRAW_FLOATS == 76
         && DRAW_BYTES == DRAW_FLOATS * 4
         && (DRAW_BYTES % DRAW_STD430_ALIGN) == 0
         && MODEL_FLOAT == 0
@@ -72,11 +73,12 @@ pub const fn draw_record_layout_valid() -> bool {
         && FEAT_FLOAT == SPC_FLOAT + 4
         && PREV_FLOAT == FEAT_FLOAT + 4
         && EXT_FLOAT == PREV_FLOAT + 16
-        && EXT_FLOAT + 12 == DRAW_FLOATS
+        && EXT_FLOAT + 12 == OCC_FLOAT
+        && OCC_FLOAT + 4 == DRAW_FLOATS
         && REVEAL_FLOAT == EXT_FLOAT + 11
 }
 
-/// Checked byte offset for record `slot` inside a `cap`-record SSBO (`slot * 288`), or `-1` if OOB.
+/// Checked byte offset for record `slot` inside a `cap`-record SSBO (`slot * 304`), or `-1` if OOB.
 #[inline]
 #[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(off =>
@@ -135,17 +137,17 @@ pub const fn decode_feat_w_i32(val: i32) -> (bool, bool) {
     (dangly, uv_sets)
 }
 
-/// Verifies all 43 `CxPass` (`PassBlock`) member byte offsets are strictly ordered,
-/// non-overlapping, std140-aligned, and contained within `[0, PASS_BYTES = 6000)`.
+/// Verifies all 48 `CxPass` (`PassBlock`) member byte offsets are strictly ordered,
+/// non-overlapping, std140-aligned, and contained within `[0, PASS_BYTES = 6016)`.
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(ok =>
     ensures
         ok,
-        PASS_BYTES == 6_000,
+        PASS_BYTES == 6_016,
         PASS_BYTES % 16 == 0,
 ))]
 pub const fn pass_block_layout_valid() -> bool {
-    PASS_BYTES == 6_000
+    PASS_BYTES == 6_016
         && (PASS_BYTES % 16) == 0
         && PB_LIGHT == 0
         && PB_LIGHT + PASS_MAX_CUBES * 16 == PB_DYN_PAGE
@@ -186,14 +188,19 @@ pub const fn pass_block_layout_valid() -> bool {
         && PB_LIGHT_FLOOR + 4 == PB_FULL_MODEL
         && PB_FULL_MODEL + 4 == PB_SUN_PENUM
         && PB_SUN_PENUM + 4 == PB_SEARCH_TAPS
-        && PB_SEARCH_TAPS + 4 <= PB_BORDER_BOX
+        && PB_SEARCH_TAPS + 4 == PB_SUN_KEEP
+        && PB_SUN_KEEP + 4 == PB_SUN_DYN_BIAS
+        && PB_SUN_DYN_BIAS + 4 == PB_BORDER_BOX
         && (PB_BORDER_BOX % 16) == 0
         && PB_BORDER_BOX + 16 == PB_BORDER_COLOR
         && PB_BORDER_COLOR + 16 == PB_SHADE_MAP
         && PB_SHADE_MAP + 16 == PB_SHADE_SLOPE
         && PB_SHADE_SLOPE + 16 == PB_SHADE
         && PB_SHADE + SHADE_SIDE * SHADE_SIDE * 2 == PB_DYN_NEAR
-        && PB_DYN_NEAR + PASS_MAX_CUBES * 4 == PASS_BYTES
+        && PB_DYN_NEAR + PASS_MAX_CUBES * 4 == PB_CARRY
+        && PB_CARRY + 8 == PB_MOVER_SOFT
+        && PB_MOVER_SOFT + 4 == PB_MOVER_LIFT
+        && PB_MOVER_LIFT + 4 == PASS_BYTES
 }
 
 // ===========================================================================
@@ -1144,7 +1151,8 @@ pub fn fill_shade(blk: &mut [u8], texels: &[f32]) {
     put_vec4(blk, PB_SHADE_SLOPE, place[3], place[4], 0.0, 0.0);
 }
 
-/// Fill the `CxPass` (`PassBlock`, 6000-byte std140) staging block (`AlloyRenderer.FillPassBlock`).
+/// Fill the `CxPass` (`PassBlock`, 6016-byte std140) staging block (`AlloyRenderer.FillPassBlock`), but for our fork's members,
+/// which the shim writes behind this.
 ///
 /// Hardens against C# unchecked `CascadeCount`/`CubeCount` overflow, `CubeFaceSize <= 0` div-by-zero,
 /// subnormal `range`/`lodScale` Infinity, and `frameSeq * 0.618034f % 1f` precision loss / negative wrap.

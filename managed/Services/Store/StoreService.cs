@@ -490,7 +490,8 @@ public sealed unsafe class StoreService : IExtenderService
         var check = new Checker(log, "StoreService.SelfCheck");
         check.Expect(StoreKnobs.FastBuy.Default == StoreKnobs.FastBuyOff && !StoreKnobs.MultiBuy.Default,
             "fast buying options default to off so plain clicks never surprise players");
-        check.Expect(StoreKnobs.MultiSell.Default, "bulk sell prompt defaults to on");
+        check.Expect(!StoreKnobs.MultiSell.Default && StoreKnobs.QuickSell.Default == StoreKnobs.QuickSellOff,
+            "fast selling options default to off here, so nothing is sold that the player did not drag to the store");
 
         var okQuote = new RustStoreSellQuote { Ok = 1, Status = RustHost.SellStatusOk, Equipped = 0, Price = 250, StoreGold = -1, StackSize = 1 };
         string line = FormatSellTooltip(in okQuote, true, true, "Shift+Right-click", "Shift+Click");

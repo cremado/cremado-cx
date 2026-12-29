@@ -86,9 +86,15 @@ internal static unsafe partial class LightmapBake
     /// <summary>The page finish in flight: texel rows of its union encoded so far.</summary>
     private sealed class EncodeState { public int Row; }
     private static readonly EncodeState _enc = new();
-    /// <summary>Frames the next page has waited for the static caster set, and the most casters it waited on.</summary>
-    private sealed class HeldWaitState { public int Frames, Peak; }
+    /// <summary>Frames the next page has waited for the static caster set and the most casters it waited on; the frames
+    /// it waited for textures, when the current texture wait began (0 = none), whether it tripped
+    /// <see cref="TexWaitCeiling"/>, and the pages this visit baked past it.</summary>
+    private sealed class HeldWaitState { public int Frames, Peak, TexFrames, CeilPages; public long TexSince; public bool TexTripped; }
     private static readonly HeldWaitState _held = new();
+    /// <summary>Seconds a page may wait for textures still loading (or tile casts still on a guess). Past this it bakes
+    /// anyway and says so loudly, but is not written to the disk cache: a texture that never lands would otherwise hold
+    /// the loading screen to its cap and leave the area unbaked with no line saying why.</summary>
+    private const float TexWaitCeiling = 10f;
     /// <summary>Texel rows of a union one encode dispatch covers: about 3 ms of a full-width union on a
     /// mid-range card. The background takes one band a frame, the hold as many as its steps allow.</summary>
     private const int EncodeRows = 128;
@@ -108,6 +114,18 @@ internal static unsafe partial class LightmapBake
             _held.Peak = Math.Max(_held.Peak, CasterPass.HeldStill);
             return false;
         }
+        // ...nor is it while textures load: a masked caster casts solid and a tile card on a guess, and the page is cached
+        bool texWait = Db.DrawRecipe.TexturesPending > 0 || AlloyRenderer.CastGuessesOpen;
+        if (!texWait) { _held.TexTripped = false; _held.TexSince = 0; }
+        else if (!_held.TexTripped)
+        {
+            if (_held.TexSince == 0) _held.TexSince = Stopwatch.GetTimestamp();
+            _held.TexFrames++;
+            if ((Stopwatch.GetTimestamp() - _held.TexSince) / (float)Stopwatch.Frequency < TexWaitCeiling) return false;
+            _held.TexTripped = true;
+            _log?.Always($"LightmapBake: the texture wait hit its {TexWaitCeiling:F0} s CEILING after {_held.TexFrames} frame(s) -- "
+                         + $"{TexWaitClause()}; pages bake now and are not written to the disk cache until the wait clears");
+        }
         int page = Queued().Lowest;
         // the lowest page first, so every resident one is baked before a page that waits for room holds the bake up
         if (page == int.MaxValue || page >= Layers && !VkEnsurePages(page + 1, exact: false)) return false;
@@ -124,6 +142,9 @@ internal static unsafe partial class LightmapBake
         if (_bakeRects.Count == 0) return false;
         if (!VkScratch()) return false;
         Band();
+        // past the texture wait's ceiling the page bakes for the screen only (CopySlice leaves NoCache rects out)
+        for (int k = 0; k < _bakeRects.Count; k++) _rects[_bakeRects[k]].NoCache = texWait;
+        if (texWait) _held.CeilPages++;
         float near = CasterPass.CubeNearPlane;
         for (int l = 0; l < _setN; l++)
         {
@@ -152,11 +173,16 @@ internal static unsafe partial class LightmapBake
         if (_logLeft > 0) _log?.Info($"LightmapBake: page {page} bake begins -- {_bakeRects.Count} rects, {_bakeLights.Count} static lights, "
                                      + $"{crowded} rects touched by more than {Channels} (their weaker lights' creature shadows are the live estimate)"
                                      + (_held.Frames > 0 ? $", after {_held.Frames} frame(s) waiting for up to {_held.Peak} casters to join the static set" : "")
+                                     + (_held.TexFrames > 0 ? $", after {_held.TexFrames} frame(s) waiting for textures to land" : "")
                                      + (_knownLogged ? "" : "; known differences on baked surfaces: no static specular beyond the one directional lobe, non-Static placeables cast no shadow from static lights, a fixed-disc penumbra where the live loop runs PCSS"));
         _knownLogged = true;
-        _held.Frames = 0; _held.Peak = 0;
+        _held.Frames = 0; _held.Peak = 0; _held.TexFrames = 0;
         return true;
     }
+
+    /// <summary>The texture wait's two terms, for the ceiling line and the hold's release line.</summary>
+    private static string TexWaitClause()
+        => $"{Db.DrawRecipe.TexturesPending} texture(s) still loading, {AlloyRenderer.CastGuessCount()} tile part(s) casting on a guess";
 
     /// <summary>The page's rects cut to the band the scratch holds: its column 0 at the leftmost cell, and only the
     /// rects whose cells end inside it. The rest stay queued for a later band of the same page.</summary>

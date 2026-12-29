@@ -126,7 +126,22 @@ public static unsafe partial class SceneDb
                                   + "was never taken off the list when it died. Counted on /alloy.");
                 break;
         }
+        // fork #471: a graft can join a kilt to its cloak with no attach edge between them; the kilt asks again
+        if (why == LinkRefusal.None) CloakWatch.PieceLinked(parent, piece);
         return why == LinkRefusal.None;
+    }
+
+    /// <summary>Which record owns <paramref name="piece"/>, where both columns agree. The owner column is a
+    /// back link, so it answers only while that owner's own list still names the index: a freed owner, or one
+    /// whose list has moved on, owns nothing -- so a recycled index never inherits the last tenant's owner.</summary>
+    internal static DbId PieceOwner(DbId piece)
+    {
+        if ((uint)piece.Index >= MaxObjects) return default;
+        DbId owner = ObjSeamAppendOwner[piece.Index];
+        if (!Objects.Valid(owner)) return default;
+        foreach (DbId c in Pieces(owner))
+            if (c.Index == piece.Index) return owner;
+        return default;
     }
 
     /// <summary>Splices <paramref name="piece"/> out of what <paramref name="parent"/> owns and answers

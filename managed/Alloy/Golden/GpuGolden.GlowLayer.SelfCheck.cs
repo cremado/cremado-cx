@@ -31,7 +31,7 @@ internal static partial class GpuGolden
         check.Expect(Function("vec3 A(vec3 c) { return c; }\nvec3 B(vec3 c)\n{\n    return c;\n}\n", "vec3 A(")
                      == "vec3 A(vec3 c) { return c; }\n", "glow layer: a one-line function is spliced alone");
 
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 1)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 1)
             + RustHost.ShdTokens(lin) + over + albedo + RustHost.ShdTokens(mesh) + RustHost.ShdTokens(display) + """
             void main()
             {

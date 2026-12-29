@@ -129,8 +129,8 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The <c>CxPass</c> block's binding point, pinned by <see cref="UboSlots.Pass"/> against
     /// <c>cx_pass.glsl</c>'s own <c>layout(std140, binding = 0)</c>.</summary>
     internal const uint PassBinding = UboSlots.Pass;
-    /// <summary>The block's std140 size, 6000 by glslang reflection, rounded to a vec4.</summary>
-    internal const int PassBytes = 6000;
+    /// <summary>The block's std140 size, its last member's end (<c>uMoverLift</c>'s, 6016) rounded to a vec4.</summary>
+    internal const int PassBytes = 6016;
     /// <summary>Member byte offsets in <c>CxPass</c>, read off glslang's std140 reflection of
     /// <c>cx_pass.glsl</c>. The declaration is pinned by <see cref="RendererContract.SelfCheck"/>; reorder a
     /// member and these move with it. The two float arrays are std140's 16-byte stride.</summary>
@@ -141,8 +141,10 @@ public sealed unsafe partial class AlloyRenderer
                        PbTile = 3504, PbGrid = 3520, PbReach = 3532, PbFalloff = 3536, PbWrap = 3548, PbZ = 3552,
                        PbAtten = 3560, PbHot = 3568, PbSss = 3576, PbWrapN = 3584, PbDayDim = 3588, PbRelevance = 3592,
                        PbBounds = 3600, PbShBudget = 3604, PbLightFloor = 3608, PbFullModel = 3612,
-                       PbSunPenum = 3616, PbSearchTaps = 3620, PbBorderBox = 3632, PbBorderColor = 3648,
-                       PbShadeMap = 3664, PbShadeSlope = 3680, PbShade = 3696, PbDynNear = 5744;
+                       PbSunPenum = 3616, PbSearchTaps = 3620, PbSunKeep = 3624, PbSunDynBias = 3628,
+                       PbBorderBox = 3632, PbBorderColor = 3648,
+                       PbShadeMap = 3664, PbShadeSlope = 3680, PbShade = 3696, PbDynNear = 5744,
+                       PbCarry = 6000, PbMoverSoft = 6008, PbMoverLift = 6012;
     /// <summary>The sun terms the last staged pass block carried -- the cascade count, the fourth column of
     /// <c>uSunVp[0]</c> and the live focus. The receiver's own witness, for the <c>[sunrx]</c> clause on
     /// <c>CasterPass</c>'s period line.</summary>
@@ -204,7 +206,7 @@ public sealed unsafe partial class AlloyRenderer
     {
         PassBinds++;
         PassStageState ps = _ps;
-        bool hasBorder = Db.TileBuild.HasBorder;
+        bool hasBorder = Db.TileBuild.HasBorder && Renderer.BorderDark.V;   // our fork: alloy.borderdark 0 = mode 0
         bool borderIndoors = FrameInputs.Interior || !SceneFog.TrySky(out _) || FrameInputs.Blind;
         var key = new PassKey(_frameSeq, viewport[0], viewport[1], viewport[2], viewport[3], near, far, _lodScale,
                               _capturing, _planar, EnvProbe.Ready, _sceneEnv,
@@ -255,6 +257,10 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The staged block's bytes, as long as the allocation; empty before the first <see cref="PassBegin"/>.</summary>
     internal static ReadOnlySpan<byte> PassStaged => _passStage.Span;
 
+    /// <summary>A golden's block filled as every pass fills one, from the frame inputs and knobs the golden set: the one
+    /// path a block's <c>uSunKeep</c> takes into a frame.</summary>
+    internal static void PassBlockForCheck(PassBlock* blk) => FillPassBlock(blk);
+
     /// <summary>Every <c>CxPass</c> member from this pass's state: the engine's area terms, the cascade and
     /// cube receivers as <see cref="CasterPass"/> published them, and the probe. A stale cascade or cube set
     /// leaves its half zero, which the receivers read as nothing to sample.</summary>
@@ -268,7 +274,7 @@ public sealed unsafe partial class AlloyRenderer
         }
         bool cascadesFresh = CasterPass.CascadesFresh;
         bool cubesFresh = CasterPass.CubesFresh;
-        bool hasBorder = Db.TileBuild.HasBorder;
+        bool hasBorder = Db.TileBuild.HasBorder && Renderer.BorderDark.V;   // our fork: alloy.borderdark 0 = mode 0
         bool borderIndoors = FrameInputs.Interior || !SceneFog.TrySky(out _) || FrameInputs.Blind;
         var inp = new RustPassBlockFillIn
         {
@@ -334,6 +340,22 @@ public sealed unsafe partial class AlloyRenderer
             cubesFresh ? CasterPass.CubeDynNear.AsSpan() : ReadOnlySpan<float>.Empty,
             cubesFresh ? CasterPass.CubeFade.AsSpan() : ReadOnlySpan<float>.Empty,
             FrameInputs.Interior ? ReadOnlySpan<float>.Empty : StageResources.Shade());
+
+        // our fork's members, which Rust's fill does not know. Each is 0 in a block somebody fills himself (the bake, a
+        // golden's rig), which reads as the pass without it.
+        // shadow.opacity: the share of the sun a sun shadow leaves; 0 is the full-strength shadow.
+        blk->SunKeep = AlloyLights.SunShadowKeep;
+        // shadow.nightfill: the moon's diffuse share in its shadows, in uSceneEnv's word: the fill wrote whether the area
+        // declares an env map there, which no stage reads.
+        blk->SunFill = AlloyLights.SunShadowFill;
+        // P15 shadow.biasfit: the cap on the moving-caster layer's sun bias; 0 is none.
+        blk->SunDynBias = CasterPass.SunDynBiasCap;
+        // #487 shadow.dynsoft: a moving caster's lamp shadow sized by its own page's blocker search, on a baked receiver (the
+        // mover debt and the forward hot walk, CxMoverVisQ) and in the deferred record's searched lane.
+        blk->MoverSoft = Shadows.DynSoft.V ? 1f : 0f;
+        // #487c shadow.dynfloor: the share of a moving caster's debt a lamp keeps back, so that its shadow keeps
+        // max(shadow.floor, dynfloor) of the lamp on a baked receiver; 0 (today's debt) at or below the floor.
+        blk->MoverLift = AlloyLights.MoverLift;
 
         // Cold (read once per period by CasterPass's [sunrx] clause): what this pass block ACTUALLY carries
         // for the sun, taken off the staged bytes rather than off the publisher, so the witness cannot

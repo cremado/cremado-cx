@@ -323,7 +323,8 @@ public static unsafe class Native
 
     /// <summary>The path the engine's alias <paramref name="aliasName"/> (no colon) maps to, as its own
     /// <c>GetAliasPath</c> answers it -- <c>nwn.ini</c>'s <c>[Alias]</c> included -- or null before the engine has
-    /// loaded its aliases, on an unknown build, or for an unknown alias. MAIN THREAD.</summary>
+    /// loaded its aliases, on an unknown build, or for an unknown alias. Decoded as UTF-8, as <see cref="UserDirectory"/>
+    /// is, so a user directory with a non-ASCII name is the same folder through either. MAIN THREAD.</summary>
     public static string? AliasPath(string aliasName)
     {
         if (EngineFn.AliasGetPath == null || aliasName.Length is 0 or > ResRef.Chars) return null;
@@ -339,7 +340,8 @@ public static unsafe class Native
             // A CExoString is {char* buf; int len; int cap}; GetAliasPath only reads it, so a forged shell serves.
             ExoStringRec shell = new() { Buf = buf, Len = (uint)n };
             var path = (ExoStringRec*)new CExoAliasList(aliases).AliasGetPath((IntPtr)(&shell), 0);
-            return path == null || path->Buf == null || path->Len == 0 ? null : path->Text;
+            return path == null || path->Buf == null || path->Len == 0 ? null
+                 : Encoding.UTF8.GetString(path->Buf, (int)Math.Min(path->Len, MaxExoLen));
         }
     }
 }

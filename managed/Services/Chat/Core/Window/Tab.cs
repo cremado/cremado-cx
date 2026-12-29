@@ -34,9 +34,14 @@ public sealed class Tab
     /// send reverts to. Session memory: the shell clears it on relog and it is not persisted.</summary>
     public Channel StickyChannel = Channel.Talk;
 
-    /// <summary>The unsent input line parked on this tab (<c>chat.drafts</c>): set when chat closes unsent or the
-    /// typing moves to another tab, taken back when typing returns here. Session memory, not persisted.</summary>
-    public string Draft = "";
+    /// <summary>The unsent input line parked on this tab (<c>chat.drafts</c>), null for none: set when chat closes unsent or
+    /// the typing moves to another tab, taken back when typing returns here. Session memory, not persisted.</summary>
+    public KeptLine? Draft;
+
+    /// <summary>The line cut off half-typed here while <c>chat.drafts</c> is off, null for none: chat closed because the
+    /// window lost focus or the line could no longer be seen, not on Esc. Taken back the next time typing opens here.
+    /// Session memory: the shell clears it on relog and it is not persisted.</summary>
+    public KeptLine? CutLine;
 
     /// <summary>A Tell tab (Tell-only or player-pinned). Always ephemeral: shows a close-X when not the lone
     /// tab, hidden from settings, and excluded from the persisted layout.</summary>

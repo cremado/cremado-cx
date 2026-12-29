@@ -331,6 +331,7 @@ public static unsafe partial class DbAnim
     {
         if (!SceneDb.Scenes.Valid(scene)) return;
         long t0 = FrameZones.Now, hit0 = FrameZones.Ticks(FrameZones.Zone.HitFoldAi);
+        CutsBegin();
         AdvanceScenePass(scene);
         // No _poseGen bump: Animate runs once per SCENE (~8 a frame), and a bump here recomposed every dirty
         // object at each one (24k part composes a frame for ~94 that stepped). A step marks Moved, which
@@ -409,6 +410,7 @@ public static unsafe partial class DbAnim
     public static void Settle()
     {
         long t = FrameZones.Now, hit0 = FrameZones.Ticks(FrameZones.Zone.HitFold);
+        CutsBegin();
         // The WHOLE list, as Animate walks it: an object already on it, behind the cursor, that moved again is
         // not re-appended, so a tail walk would miss it. Skip reset + re-walk when neither objects nor part
         // pose/tree clocks moved since the last completed compose.
@@ -473,6 +475,7 @@ public static unsafe partial class DbAnim
     {
         if (!SceneDb.Objects.Valid(obj)) return;
         long t0 = FrameZones.Now;
+        CutsBegin();
         // The engine's AnimateExternal bumps the scene's counter either side of the Gob::Animate call, which
         // is exactly "let this one object step again". Forcing its own stamp says that without giving every
         // OTHER object a second step this frame.
@@ -665,6 +668,7 @@ public static unsafe partial class DbAnim
         _hasDangly[i] = dangly;
         _hasSkin[i] = skin;
         _view.HasLight[i] = light;
+        NoteLightOnly(i);
         _flags[i] |= ObjAnim.PoseOwed;
         if (dangly || skin) ActiveAdd(i);
         // The new tree owes a stitch and a palette, and the step tail is the only thing that pays them: a
@@ -827,6 +831,9 @@ public static unsafe partial class DbAnim
         // "Dying" before it tears anything down, and an object attached to this one may have to go with it.
         ObjectDying(obj);
         if (!SceneDb.Objects.Valid(obj)) return;
+        if (_lightOnly[i]) ProbeQueueGone(i, LightRunCase.Destroyed);
+        _lightOnly[i] = false;
+        _lightSteps[i] = 0;
         ClearQueue(i);
         LookAtClear(i);
         int first = SceneDb.ObjPartFirst[i], n = SceneDb.ObjPartCount[i];
@@ -840,6 +847,7 @@ public static unsafe partial class DbAnim
         // The engine's own order: ~CAurBehaviorAttach calls Gob::RemoveAttachment @0x43f8f0, so a dying object
         // is off its parent's carry list before the slot can be re-tenanted.
         ForgetKids(i);
+        PieceBindForget(i);
         ClearBehavior(i);
         _flags[i] = ObjAnim.None;
         _addIn[i] = null;
@@ -973,7 +981,9 @@ public static unsafe partial class DbAnim
                  + (_litUncarried != 0 ? $" ({_litUncarried} with no column)" : "")
                  + $" | {DanglyPeriod(frames)}"
                  + $" | {RatePeriod(frames)}"
-                 + $" | {_gusts} moved-object gust(s)";
+                 + $" | {_gusts} moved-object gust(s)"
+                 + CutsPeriod(frames)
+                 + LightProbePeriod() + FocusLighting.Period();
         if (_unbound != 0) s += $", {_unbound} UNBOUND animation node(s) -- no part of that name";
         if (_queueFull != 0) s += $", {_queueFull} queue overflow(s) -- oldest run dropped";
         if (_noBlock != 0) s += $", {_noBlock} REFUSED play(s) -- no run block left";

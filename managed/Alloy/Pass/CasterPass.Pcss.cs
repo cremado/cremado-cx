@@ -9,6 +9,10 @@ public sealed unsafe partial class CasterPass
     /// search down to <c>CxSunTaps</c>' fixed cross.</summary>
     internal static float SunPenumbraScale => ShadowMath.SunPenumbraScale(Shadows.SunAngle.V, _mapSize);
 
+    /// <summary><c>uSunDynBias</c> -- the cap on the moving-caster layer's sun bias at the live cascade resolution
+    /// (<see cref="ShadowMath.SunBiasDynCap"/>); 0, no cap, with <c>shadow.biasfit</c> off.</summary>
+    internal static float SunDynBiasCap => ShadowMath.SunBiasDynCap(Shadows.CsmBias.V, _mapSize, Shadows.BiasFit.V);
+
     /// <summary>The contact-hardening half of the receiver contract, against the embedded GLSL -- an
     /// independent artifact, never a restatement of the C# beside it. Each pin names the silent failure it
     /// stands between: a filter that stops hardening, a search ring that picked up the disc's dither, a disc
@@ -46,9 +50,14 @@ public sealed unsafe partial class CasterPass
           "sun disc: rotated per fragment by CxShadowNoise, taa phase only added on top");
         // Matching kernels across the split: one radius, one tap count, one rotation, min-composed.
         check.Expect(sun.Contains("float vs = CxSunDisc(uSunShadow, uv, layer, ref, texel, rs, taps, rot, plane);")
-          && sun.Contains("float vd = uSunDyn[i] > 0.5 ? CxSunDisc(uSunDynShadow, uv, layer, ref, texel, rs, taps, rot, plane) : 1.0;")
+          && sun.Contains("float vd = uSunDyn[i] > 0.5 ? CxSunDisc(uSunDynShadow, uv, layer, CxSunRefDyn(i, ndc, slope), texel, rs, taps, rot, plane) : 1.0;")
           && sun.Contains("        return min(vs, vd);"),
           "sun disc: the dynamic layer takes the SAME radius, taps and rotation, min-composed");
+        // P15: the moving-caster layer's fitted bias, on a creature's own surface only, read by the cross and the disc alike.
+        check.Expect(sun.Contains("float cxSunOnCreature = 0.0;")
+          && sun.Contains("float b = uSunDynBias > 0.0 && cxSunOnCreature > 0.5 ? min(uSunBias[i], uSunDynBias) : uSunBias[i];")
+          && sun.Contains("float refD = CxSunRefDyn(i, ndc, slope);"),
+          "sun bias fit: the dynamic layer's cap, gated on a creature's surface, in the cross and the disc");
         // One search for both layers, min-composed, because depth is a min-of-blockers.
         check.Expect(sun.Contains("if (dyn) zk = min(zk, texture(uSunDynShadowRaw, vec3(t, layer)).r);"),
           "sun penumbra: one ring reads both layers and keeps the nearer blocker");

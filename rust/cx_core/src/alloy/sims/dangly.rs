@@ -1765,6 +1765,10 @@ pub fn dangly_joints_step(
         quiet &= d <= qp2 && v2 <= qv2;
     }
     if quiet {
+        // a cell the part has just taken holds another part's bones: it gets this part's pose even at rest
+        if hdr.fresh != 0 {
+            write_bones(&local, bones_out);
+        }
         return false;
     }
     write_bones(&local, bones_out);

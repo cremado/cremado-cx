@@ -50,10 +50,12 @@
 //! with `last_try` 1, and an eviction reads back through `cxrs_vk_buf_create_readback`.
 
 use alloc::boxed::Box;
+use core::ffi::c_void;
 use core::mem::size_of;
 
 use cx_vk::api;
 use cx_vk::error::{LineBuf, Outcome, Refusal, TextOut};
+use cx_vk::execute::ngx::{NgxCreate, NgxDevice, NgxEvaluate, NgxMade, NgxSpec};
 use cx_vk::toolchain::shaderc::CompileResult;
 use cx_vk::types::{
     BindlessHandle, BufferDescFfi, BufferId, DeviceCaps, DeviceFeatures, DeviceLocalFfi, Format, ImageDescFfi,
@@ -474,6 +476,13 @@ pub unsafe extern "C" fn cxrs_vk_dev_features(dev: *const Device, out: *mut Devi
 pub unsafe extern "C" fn cxrs_vk_dev_bindless_cap(dev: *const Device) -> u32 {
     let d = dev_or!(dev, 0);
     api::dev_bindless_cap(d)
+}
+
+/// The largest pipeline fragment shading rate the device draws: 4, 2, or 1 for none. **Thread:** any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_dev_coarse_shading(dev: *const Device) -> u8 {
+    let d = dev_or!(dev, 1);
+    api::dev_coarse_shading(d)
 }
 
 /// Does the physical device offer extension `name` (bytes, no NUL)? **Thread:** any.
@@ -1919,11 +1928,102 @@ pub unsafe extern "C" fn cxrs_vk_fx_forget(dev: *const Device) -> u8 {
     status(api::fx_forget(d))
 }
 
+/// Lets FSR's context go while DLSS draws, freed once no submit can reach it; 1 when there was one. The next
+/// `cxrs_vk_fx_fsr_ready` makes it afresh. **Thread:** game.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_fx_fsr_drop(dev: *const Device) -> u8 {
+    let d = dev_or!(dev, 0);
+    api::fx_fsr_drop(d).unwrap_or(false) as u8
+}
+
 /// Why DoF cannot run given wave ops and depth linearity: returns 1 and writes why when it cannot.
 /// **Thread:** static.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cxrs_vk_fx_dof_refusal_of(waves: u8, linear_depth: u8, buf: *mut u8, cap: usize, out_len: *mut usize) -> u8 {
     unsafe { text(buf, cap, out_len, |t| api::fx_dof_refusal_of(waves != 0, linear_depth != 0, t)) }.unwrap_or(true) as u8
+}
+
+// ====================================================================================================
+// NVIDIA NGX: the managed side loads `cx_dlss.dll` and hands its two command-buffer calls over
+// ====================================================================================================
+
+/// Why the device carries none of NGX's extensions: 1 and the reason, or 0 when it carries them. **Thread:** any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_refusal(dev: *const Device, buf: *mut u8, cap: usize, out_len: *mut usize) -> u8 {
+    let d = dev_or!(dev, 1);
+    unsafe { text(buf, cap, out_len, |t| api::ngx_refusal(d, t)) }.unwrap_or(true) as u8
+}
+
+/// The extensions the device was made with, one a line. **Thread:** any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_device_exts(dev: *const Device, buf: *mut u8, cap: usize) -> usize {
+    let d = dev_or!(dev, 0);
+    unsafe { text_total(buf, cap, |t| api::ngx_exts(d, false, t)) }
+}
+
+/// The extensions the instance was made with, one a line. **Thread:** any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_instance_exts(dev: *const Device, buf: *mut u8, cap: usize) -> usize {
+    let d = dev_or!(dev, 0);
+    unsafe { text_total(buf, cap, |t| api::ngx_exts(d, true, t)) }
+}
+
+/// The device as the shim's `cxdlss_init` takes it. **Thread:** any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_device(dev: *const Device, out: *mut NgxDevice) -> u8 {
+    let d = dev_or!(dev, BAD);
+    if !out_ok(out) {
+        return BAD;
+    }
+    unsafe { give(out, Ok(api::ngx_device(d))) }
+}
+
+/// Makes a DLSS feature with `create` (the shim's `cxdlss_create`) on a submit of its own, waited out: `rw` x `rh` frames into
+/// `dw` x `dh`. The feature and NGX's result are written whatever the status, and a feature is the caller's to release.
+/// **Thread:** game.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_create(
+    dev: *const Device,
+    create: Option<NgxCreate>,
+    rw: u32,
+    rh: u32,
+    dw: u32,
+    dh: u32,
+    mode: i32,
+    preset: u32,
+    flags: i32,
+    out_feature: *mut *mut c_void,
+    out_result: *mut u32,
+) -> u8 {
+    let d = dev_or!(dev, BAD);
+    let Some(create) = create else { return BAD };
+    if !out_ok(out_feature) || !out_ok(out_result) {
+        return BAD;
+    }
+    let mut made = NgxMade::NONE;
+    let r = api::ngx_create(d, create, NgxSpec { sizes: [rw, rh, dw, dh], mode, preset, flags }, &mut made);
+    unsafe {
+        out_feature.write(made.feature);
+        out_result.write(made.result);
+    }
+    status(r)
+}
+
+/// Names the feature evaluates run from here on, with the shim's `cxdlss_evaluate`; both null for none. A list still held
+/// goes first, and its refusal is the status: the feature changes all the same. **Thread:** game.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_select(dev: *const Device, evaluate: Option<NgxEvaluate>, feature: *mut c_void) -> u8 {
+    let d = dev_or!(dev, BAD);
+    status(api::ngx_select(d, evaluate, feature))
+}
+
+/// NGX's answer (an `NVSDK_NGX_Result`) to the first evaluate it refused, 0 for none; `forget` 1 clears it.
+/// **Thread:** game.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_vk_ngx_failed(dev: *const Device, forget: u8) -> u32 {
+    let d = dev_or!(dev, 0);
+    api::ngx_failed(d, forget != 0).unwrap_or(0)
 }
 
 // ====================================================================================================

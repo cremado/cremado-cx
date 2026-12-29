@@ -33,6 +33,13 @@ public interface IPlayerResolver
     /// <summary>PlayerId → the creature object id that player plays, or null when the id is stale / unknown.</summary>
     uint? CreatureOf(uint playerId) => null;
 
+    /// <summary>PlayerId → both names in one roster walk: the CHARACTER (<see cref="NameOf"/>) and the PLAYER
+    /// (<see cref="PlayerNameOf"/>).</summary>
+    (string? Character, string? Account) Who(uint playerId) => (NameOf(playerId), PlayerNameOf(playerId));
+
+    /// <summary>A creature object id → its player's character and player names; (null, null) for one no player plays.</summary>
+    (string? Character, string? Account) OfCreature(uint creatureId) => (null, null);
+
     /// <summary>The local player's ingest-space playerId, or null off-module / pre-load. Used to
     /// distinguish outbound Tell echoes (which carry your own id) from genuine incoming Tells.</summary>
     uint? LocalIngestId() => null;

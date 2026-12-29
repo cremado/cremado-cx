@@ -770,6 +770,27 @@ pub(crate) fn run(sh: &Shared, b: &mut Backend, cmd: vk::CommandBuffer, on_async
     Ok(())
 }
 
+/// Lets FSR's context go while another upscaler draws, freed once no submit can reach it; true when there was one. A list
+/// still held may name it, so that list goes first. The next [`ready`] makes the context afresh; those retired earlier are
+/// swept here too, since nothing asks [`ready`] meanwhile.
+pub(crate) fn drop_current(sh: &Shared, b: &mut Backend) -> bool {
+    if !b.exec.upscale.context.is_null() {
+        // a held list that was refused logged why and settled its own tokens
+        let _ = record::submit_held(sh, b, None);
+    }
+    let mut retired = core::mem::take(&mut b.exec.upscale.retired);
+    sweep(b, &mut retired, api().fsr_destroy, false);
+    let stamp = sync::submits(b, Lane::Graphics);
+    let u = &mut b.exec.upscale;
+    let ctx = core::mem::replace(&mut u.context, ptr::null_mut());
+    if !ctx.is_null() {
+        retired.push(Retired { ctx, stamp });
+        vk_size_settle_clear(&mut u.settle);
+    }
+    u.retired = retired;
+    !ctx.is_null()
+}
+
 /// Destroys the FSR contexts, retired, current and prewarmed. Precondition: the GPU is idle. A build a worker
 /// still runs is left to it (the shim joins its workers before close). Idempotent.
 pub(crate) fn close(sh: &Shared, b: &mut Backend) {
@@ -813,6 +834,7 @@ mod tests {
     use super::*;
     use core::mem::{offset_of, size_of};
     use core::ptr::NonNull;
+    use crate::backend::fake::Fake;
 
     #[test]
     #[cfg(target_pointer_width = "64")]
@@ -902,6 +924,23 @@ mod tests {
         let mut t = TextOut::new(&mut buf);
         assert!(!say(Readiness::Refused, Some("no"), &mut t));
         assert_eq!(&buf[..2], b"no");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the fake device takes the operating system's locks")]
+    fn a_context_let_go_is_freed_past_the_last_submit_that_may_name_it() {
+        let mut f = Fake::new();
+        assert!(!drop_current(&f.sh, &mut f.b), "there is none");
+        assert!(crate::resources::copy::one_shot(&f.sh, &mut f.b, "an upscale", |_, _, _| true).is_ok());
+        f.b.exec.upscale.context = NonNull::dangling().as_ptr();
+        assert!(drop_current(&f.sh, &mut f.b));
+        assert!(f.b.exec.upscale.context.is_null());
+        // the submit has not been seen to finish
+        assert!(!drop_current(&f.sh, &mut f.b), "it goes once");
+        assert_eq!(f.b.exec.upscale.retired.len(), 1);
+        sync::refresh(&f.sh, &mut f.b);
+        assert!(!drop_current(&f.sh, &mut f.b));
+        assert!(f.b.exec.upscale.retired.is_empty());
     }
 
 }

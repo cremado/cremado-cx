@@ -115,6 +115,7 @@ fn a_new_part_has_every_word_written() {
         custom: [1.0, 2.0, 3.0, 4.0],
         feat: [0.0, -1.0, 3.0, 2.0],
         ext: [[5.0; 4], [6.0; 4], [7.0, 5.0, 8.0, 0.0]],
+        occ: [0.0; 4],
     };
     assert_eq!(w.record[2], want);
     let f = &w.full;
@@ -413,6 +414,10 @@ fn who_receives_snow_and_shadows() {
     assert_eq!(of(|w| w.flags[3] = TILE, facts::EFFECT), (1.0, 1, 0, 0));
     assert_eq!(of(|_| (), facts::EFFECT), (-1.0, 0, 0, 1));
     assert_eq!(of(|w| (w.attach[3], w.flags[1]) = (w.root[1], FLAG_CREATURE), 0), (-1.0, 0, 0, 1));
+    // a creature's head shades none of itself, and nothing else has one
+    assert_eq!(of(|w| (w.attach[3], w.flags[1]) = (w.root[1], FLAG_CREATURE), facts::HEAD), (HEAD_SKIN, 0, 0, 1));
+    assert_eq!((of(|_| (), facts::HEAD), of(|_| (), facts::HEAD | facts::EFFECT)), ((0.0, 0, 1, 0), (-1.0, 0, 0, 1)));
+    assert_eq!(of(|w| w.flags[3] = TILE | FLAG_CREATURE, facts::HEAD), (1.0, 1, 0, 0));
 }
 
 #[test]
@@ -483,6 +488,57 @@ fn who_casts() {
     let mut stage = stage_of(&w);
     go(&mut w, &mut stage, 1, |t| t.facts = facts::CASTS);
     assert_eq!(w.full.cast_ok[2], 1);
+}
+
+/// A tile's roof or a door that fades for the camera still stands there: it casts at its own alpha, and its record gives the casters back
+/// what was taken off it.
+#[test]
+fn what_fades_for_the_camera_casts_as_it_stands() {
+    let of = |fade: f32, own: f32, rules: u8| {
+        let (w, _) = once(|w| (w.full.fade[3], w.full.alpha[3], w.full.rules) = (fade, own, rules));
+        (w.record[2].alpha, w.record[2].occ, w.full.cast_ok[2], w.full.fading[2])
+    };
+    assert_eq!(of(1.0, 1.0, 0), (1.0, [0.0; 4], 1, 0));
+    assert_eq!(of(0.25, 1.0, 0), (0.25, [0.0, 0.0, 0.75, 0.0], 1, 1));
+    assert_eq!(of(0.25, 0.5, 0), (0.125, [0.0, 0.0, 0.375, 0.0], 1, 1));
+    assert_eq!(of(0.25, 1.0, rules::FADE_CASTS), (0.25, [0.0; 4], 0, 1), "under shadow.fadecast");
+}
+
+/// What a head casts from beyond itself is sent when it changes, and only then; who is there for its shadow alone has a record and no
+/// row; and whose model says that it casts nothing does not.
+#[test]
+fn what_csharp_says_of_a_caster() {
+    let mut w = world();
+    let mut stage = stage_of(&w);
+    go(&mut w, &mut stage, 1, |t| t.lane = -1.0);
+    assert_eq!(w.record[2].occ, [0.0, 0.0, 0.0, -1.0]);
+    assert_eq!(go(&mut w, &mut stage, 2, |t| t.lane = -1.0).stable, 1);
+    assert_eq!((go(&mut w, &mut stage, 3, |t| t.lane = 0.25).dirty, w.record[2].occ[3]), (1, 0.25));
+    let did = go(&mut w, &mut stage, 4, |t| (t.lane, t.facts) = (0.25, facts::MUTE));
+    assert_eq!((did.casts_off, w.full.cast_ok[2], w.verdict[2]), (1, 0, STAGED));
+    w.verdict[2] = 9;
+    let did = go(&mut w, &mut stage, 5, |t| (t.lane, t.facts) = (0.25, facts::CAST_ONLY));
+    // SAFETY: a slot of the stage.
+    let kept = unsafe { (*stage.settled().add(2)).valid };
+    assert_eq!((did.casts_on, w.full.cast_ok[2], w.verdict[2], kept), (1, 1, 9, 0));
+}
+
+/// Somebody who hides is drawn at the game's half: what is lit and blended of him has no texel solid. His hair drops that half, as its own
+/// shader does in the game, and who is thinned by an alpha of its own keeps its solid ones.
+#[test]
+fn who_fades_as_a_whole_has_nothing_solid() {
+    let of = |tint: f32, own: f32, bits: u32, change: fn(&mut World)| {
+        let mut w = world();
+        (w.cls[2], w.full.tint[3][3], w.full.alpha[3]) = (2, tint, own);
+        change(&mut w);
+        let mut stage = stage_of(&w);
+        go(&mut w, &mut stage, 1, |t| t.facts = bits);
+        (w.record[2].alpha, w.row[2].blend >> FADED_SHIFT)
+    };
+    assert_eq!((of(0.5, 1.0, 0, |_| ()), of(1.0, 0.5, 0, |_| ()), of(0.995, 1.0, 0, |_| ())), ((0.5, 1), (0.5, 0), (0.995, 0)));
+    assert_eq!((of(0.5, 1.0, facts::UNFADED, |_| ()), of(0.0, 1.0, facts::UNFADED, |_| ())), ((1.0, 0), (0.0, 1)));
+    assert_eq!((of(0.5, 1.0, 0, |w| w.lit[2] = 0), of(0.5, 1.0, 0, |w| w.cls[2] = 1)), ((0.5, 0), (0.5, 0)));
+    assert_eq!(of(0.5, 1.0, 0, |w| w.full.rules |= rules::NONE_FADED), (0.5, 0));
 }
 
 fn gate(w: &World, i: usize) -> &crate::alloy::db::seats::Gate {
@@ -575,6 +631,11 @@ fn what_the_cut_is_told() {
     assert_eq!((row.blend, row.moved, row.vao, row.bakeable), (0, 0, 0, 0));
     let row = of(|w| (w.cls[2], w.full.leaves, w.full.wash[2], w.full.decal[2]) = (2, 1, 3, 1), |_| ());
     assert_eq!((row.index_count2, row.gain2, row.blend, row.wash, row.decal, row.bakeable), (6, 3, 3 << 16 | 4 << 8 | 5, 3, 1, 0));
+    // a wash that is drawn nearer the eye than the others says so, and a body that is no sheet does not
+    let row = of(|w| (w.cls[2], w.full.wash[2], w.full.wash_lift[2]) = (2, 2, 5), |_| ());
+    assert_eq!(row.blend, 5 << LIFT_SHIFT | 2 << 16 | 4 << 8 | 5);
+    let row = of(|w| (w.cls[2], w.full.wash[2], w.full.wash_lift[2]) = (2, 3, 5), |_| ());
+    assert_eq!(row.blend, 3 << 16 | 4 << 8 | 5);
     for leafless in [|w: &mut World| w.lit[2] = 0, |w: &mut World| w.full.feat[2][0] = 2.0, |w: &mut World| w.full.leaves = 0] {
         let mut w = world();
         seen(&w, Seen { id: 5, count: [36, 18, 6], first: [12, 100, 200], gain: [0, 3], ..Seen::default() });

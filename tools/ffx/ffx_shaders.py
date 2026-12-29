@@ -165,7 +165,9 @@ def write_pass(name, wave64_name, effect, perms, out):
 
 
 def main():
-    glslang, sdk, out = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+    # absolute: on Windows, CreateProcess does not resolve a relative program path written with forward slashes
+    # (build-win-native.sh passes build/deps/win/glslang.exe), so subprocess raised FileNotFoundError
+    glslang, sdk, out = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         for effect in EFFECTS:

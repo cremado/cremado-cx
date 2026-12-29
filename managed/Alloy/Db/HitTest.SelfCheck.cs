@@ -58,6 +58,7 @@ public static unsafe partial class HitTestCheck
         ok &= Recycle(log);
         ok &= ReMark(log);
         ok &= Scene(log);
+        ok &= RiderPick(log);
         ok &= MergedHead(log);
         ok &= ThroughWater(log);
         ok &= OneWalkmeshPerCell(log);
@@ -550,6 +551,46 @@ public static unsafe partial class HitTestCheck
         if (!HitTest.Cast(q, out HitResult r)) return Fail(log, $"{what} hit nothing");
         if (MathF.Abs(r.Point.Z - want) > 1e-3f) return Fail(log, $"{what} landed at z {r.Point.Z:F3}, want {want:F3}");
         return true;
+    }
+
+    /// <summary>A pick on a rider the game gave no object answers the creature it rides, at the rider's own point and
+    /// part. Oracle: hand-worked literals. The 1 m rider sits at (50, 0, 1.6) over the creature's 1 m cube at (50, 0,
+    /// 0.5), so a pick along y at z 1.6 enters only the rider, on its -y face at (50, -0.5, 1.6); the creature's shell
+    /// says creature (5). An owner the cast refuses, a geometry cast, a panel pick or no owner answer the rider.</summary>
+    private static bool RiderPick(ExtenderLog log)
+    {
+        bool ok = true;
+        var world = Fixture.Build();
+        nint shell = Fixture.GameShell(world.Creature, EngineLayout.GobKindCreature);
+        DbId rider = Fixture.Rider(world.Scene, world.Creature, new Vector3(50f, 0f, 1.6f));
+        int riderPart = SceneDb.ObjPartFirst[rider.Index];
+        Vector3 from = new(50f, -50f, 1.6f), to = new(50f, 50f, 1.6f);
+        var q = HitQuery.Pick(world.Scene, from, to);
+        if (!HitTest.Cast(q, out HitResult r) || r.Kind != HitKind.Object || r.Obj != world.Creature)
+            ok = Fail(log, $"a pick on a rider with no game object did not answer the creature it rides (kind {r.Kind})");
+        else if (MathF.Abs(r.Point.X - 50f) > 1e-3f || MathF.Abs(r.Point.Y + 0.5f) > 1e-3f || MathF.Abs(r.Point.Z - 1.6f) > 1e-3f)
+            ok = Fail(log, $"answering for the creature moved the hit to {r.Point}, want the rider's face at (50, -0.5, 1.6)");
+        else if (r.Part != riderPart)
+            ok = Fail(log, $"answering for the creature changed the part hit to {r.Part}, want the rider's {riderPart}");
+
+        // an owner on the ignore list is one this cast refuses: the rider answers as itself
+        q.Ignore = new[] { world.Creature }; q.IgnoreCount = 1;
+        if (!HitTest.Cast(q, out r) || r.Obj != rider) ok = Fail(log, "a rider whose creature the cast ignores did not answer as itself");
+        q.Ignore = null; q.IgnoreCount = 0;
+
+        if (!HitTest.Cast(HitQuery.Ray(world.Scene, from, to), out r) || r.Obj != rider)
+            ok = Fail(log, "a geometry cast through a rider did not answer the rider it hit");
+
+        // a panel's controls ride their panel, so a pick in a scene that is not a world never climbs
+        SceneDb.SceneIsWorld[world.Scene.Index] = false;
+        if (!HitTest.Cast(q, out r) || r.Obj != rider) ok = Fail(log, "a pick in a panel scene answered for a rider's owner");
+        SceneDb.SceneIsWorld[world.Scene.Index] = true;
+
+        new Gob(shell).ExternalType = 0;
+        if (!HitTest.Cast(q, out r) || r.Obj != rider)
+            ok = Fail(log, "a rider with no game object anywhere up its chain did not answer as itself");
+        Fixture.Tear();
+        return ok;
     }
 
     /// <summary>Build a synthetic scene in the real tables and cast at it: nearest-hit ordering across

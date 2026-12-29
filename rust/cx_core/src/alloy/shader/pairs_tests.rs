@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::overrides::{Lookup, Source};
+use super::overrides::{Lookup, Shipped, Source};
 use super::pairs::{Names, NoProgram, Pair, Read, Sky, Variant, images, read, sky, sky_translate, translate};
 use super::program::DeviceOpts;
 use super::splice::Gates;
@@ -165,7 +165,7 @@ const SKY_V: &str = "#include \"inc_standard\"\nuniform float fTurn;\nvoid main(
 
 fn a_sky(n: Names, c: &mut Fake) -> (Option<Sky>, Vec<String>) {
     let mut log = Lines::new();
-    let s = sky(n, &Sizes::new(), c, &mut log);
+    let s = sky(n, false, &Sizes::new(), c, &mut log);
     (s, log.into_iter().map(|(_, l)| l).collect())
 }
 
@@ -223,4 +223,56 @@ fn an_override_that_cannot_host_a_sky_gives_way() {
         let (same, said) = with(r, t + "// MINE\n", n);
         assert!(!same && said.is_empty(), "{r}: {said}");
     }
+}
+
+/// A DLSS frame's sky (`post.dlssskypx`) is the plain one with a library ahead of its stage, by which the stage measures the
+/// screen and biases its textures, and what takes the library back after it.
+#[test]
+fn a_sky_in_its_own_pixel_is_the_plain_one_between_two_texts() {
+    const F: &str = "void main() { gl_FragColor = texture2D(texUnit1, vTexCoords) * fwidth(vTexCoords.x); }\n";
+    const TAIL: &str = "#undef dFdx\n#undef dFdy\n#undef fwidth\n#undef texture2D\n#define texture2D texture\n";
+    let mut c = chain(&[("sv", SKY_V), ("sf", F)]);
+    let lib = super::source::get("cx_skypx.glsl", &mut Lines::new());
+    for line in [
+        "uniform vec3 uSkyPx;\n",
+        "#define texture2D CxSkyTex\n",
+        "#define dFdx(v) (dFdx(v) * uSkyPx.x)\n",
+        "#define dFdy(v) (dFdy(v) * uSkyPx.y)\n",
+        "#define fwidth(v) (abs(dFdx(v)) + abs(dFdy(v)))\n",
+    ] {
+        assert!(lib.contains(line), "{line}");
+    }
+    for n in [names("sv", "sf"), names("", "sf")] {
+        let plain = a_sky(n, &mut c).0.unwrap();
+        let px = sky(n, true, &Sizes::new(), &mut c, &mut Lines::new()).expect("the stage is there");
+        let at = |of: &str| px.fs.find(of).unwrap_or_else(|| panic!("no {of}"));
+        assert_eq!(at(&lib) + lib.len(), at("// $VANILLA-SKY sf"));
+        assert_eq!(at(TAIL), at("// $VANILLA-END\n") + "// $VANILLA-END\n".len());
+        assert_eq!(px.fs.replace(&lib, "").replace(TAIL, ""), plain.fs, "the rest is as the plain sky has it");
+        assert_eq!((&px.vs, &px.params), (&plain.vs, &plain.params));
+        assert!(!plain.fs.contains("uSkyPx"));
+        let t = sky_translate(&px, "", DeviceOpts::default()).unwrap();
+        assert!(t.error.is_none() && t.loose.iter().any(|l| l.name == "uSkyPx"));
+    }
+    // a pair whose fragment stage is the stock one has nothing to measure
+    assert_eq!(sky(names("sv", ""), true, &Sizes::new(), &mut c, &mut Lines::new()), None);
+}
+
+/// A player's fog libraries and vertex stage are in every pair and in the sky; read again as CX ships them, neither has one.
+/// Oracle: the same pair and sky over a chain with no override in it.
+#[test]
+fn what_is_read_again_as_cx_ships_it_has_no_override_in_it() {
+    let mut c = chain(&[("v", OWN_V), ("f", OWN_F), ("sv", SKY_V), ("sf", SKY_F)]);
+    let (n, sky_n) = (names("v", "f"), names("sv", "sf"));
+    let (plain, plain_sky) = (pair(n, &mut c), a_sky(sky_n, &mut c).0.expect("both are there"));
+    let vs = super::source::get("cx_ownlit_vs.glsl", &mut Lines::new());
+    c.over.push(("cx_ownlit_vs", vs + "// MY STAGE\n"));
+    c.over.push(("cx_fog", "// MY FOG\n".into()));
+    c.over.push(("cx_fogmix", "// MY MIX\n".into()));
+    let (mine, my_sky) = (pair(n, &mut c), a_sky(sky_n, &mut c).0.expect("both are there"));
+    assert!(mine.vs.contains("// MY STAGE\n") && mine.fs.contains("// MY FOG\n"));
+    assert!(my_sky.vs.contains("// MY STAGE\n") && my_sky.fs.contains("// MY MIX\n"));
+    let mut log = Lines::new();
+    assert_eq!(read(n, true, &Sizes::new(), &mut Shipped(&mut c), &mut log), Read::Pair(plain));
+    assert_eq!(sky(sky_n, false, &Sizes::new(), &mut Shipped(&mut c), &mut log), Some(plain_sky));
 }

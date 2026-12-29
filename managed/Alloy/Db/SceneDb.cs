@@ -94,6 +94,11 @@ public enum SeamFlag : uint
     HighlightShift = 1 << 18,
     /// <summary>The object's illumination is the highlight's own, written by <c>CNWCAnimBase::RefreshHilite</c>.</summary>
     HighlightIllum = 1 << 19,
+    /// <summary>`SetShadows` ran on the object (`AurEnableShadowing` / `AurDisableShadowing`, which a light effect's
+    /// progfx.2da row calls): the stock override of the shadow flag on its isdynamic and affectdynamic light nodes.</summary>
+    LightShadowsSet = 1 << 20,
+    /// <summary>...and the value that last call wrote them.</summary>
+    LightShadows = 1 << 21,
 }
 
 /// <summary>ADR 0028: <b>CX's scene database</b> -- struct-of-arrays tables indexed by <see cref="DbId"/>,
@@ -191,11 +196,14 @@ public static partial class SceneDb
     /// and everything riding it (<see cref="ObjRunRoot"/>).</summary>
     public static void SetAttachTo(int child, DbId parent)
     {
+        DbId was = ObjAttachTo[child];
         ObjAttachTo[child] = parent;
         LinkRider(child, parent);
         DbId root = !Objects.Valid(parent) ? Objects.IdAt(child)
                   : Objects.Valid(ObjRunRoot[parent.Index]) ? ObjRunRoot[parent.Index] : parent;
         Reroot(child, root, 0);
+        // fork #410: a cloak put on or taken off, or a robe joining a body, re-asks the kilt's cloak signal
+        CloakWatch.Attached(child, was, parent);
     }
 
     /// <summary>How deep <see cref="Reroot"/> follows riders: an attach cycle stops here rather than recursing for ever.
@@ -268,7 +276,8 @@ public static partial class SceneDb
     /// <summary><see cref="ObjAttachMode"/>'s no-orientation variant: the position rides the part, the
     /// orientation stays the object's own. Every effect model on a creature is attached with it.</summary>
     public const byte AttachNoOrientation = 3;
-    /// <summary><see cref="ObjAttachMode"/>'s GUI-scale variant: rides the part with X and Y divided by the live GUI scale.</summary>
+    /// <summary><see cref="ObjAttachMode"/>'s GUI-scale variant: rides the part with X and Y divided by the live GUI scale.
+    /// A drag source hangs its icon on the pointer with it.</summary>
     public const byte AttachGuiScale = 4;
     /// <summary><see cref="ObjAttachMode"/> for an attach the engine installed no behaviour for (its switch's
     /// default arm).</summary>

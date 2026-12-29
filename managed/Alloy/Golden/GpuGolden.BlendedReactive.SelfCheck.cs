@@ -16,7 +16,7 @@ internal static partial class GpuGolden
         string fn = Function(ShaderSource.Get("cx_reactive.glsl"), "float CxReactiveAlpha(");
         check.Expect(fn.Length > 0, "cx_reactive declares CxReactiveAlpha");
         if (fn.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + fn + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + fn + """
             void main()
             {
                 uOut[gl_WorkGroupID.x] = CxReactiveAlpha(uIn[gl_WorkGroupID.x]);

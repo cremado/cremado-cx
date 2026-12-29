@@ -7,11 +7,11 @@ using CX.Framework;
 
 namespace CX.Alloy;
 
-/// <summary>Content-overridable GLSL: the Alloy pipeline asks for each of its shaders by
-/// <c>cx_*</c> resref and gets whatever a hak, <c>override/</c> or NWSync supplies -- or null, which
-/// means the caller builds from its embedded default. Cold by construction: a program builds once per
-/// session, so the string this allocates never lands in a frame.</summary>
-internal static unsafe class ShaderResource
+/// <summary>Content-overridable GLSL: the Alloy pipeline asks for each of its shaders by <c>cx_*</c> resref and gets the
+/// player's own copy, a content copy where those are taken (<see cref="Served(string, ExtenderLog?)"/>), or null: the caller
+/// builds from its embedded default. Cold by construction: a program builds once per session, so the string this allocates
+/// never lands in a frame.</summary>
+internal static unsafe partial class ShaderResource
 {
     /// <summary>Resource type of a .shd, read off the client's own <c>CResHelper&lt;CResSHD, 2069&gt;</c>.</summary>
     internal const ushort ResTypeShd = 2069;
@@ -54,21 +54,29 @@ internal static unsafe class ShaderResource
         uint says = 0;
         switch (kind)
         {
-            case RustHost.ShdKindShd: bytes = Blob(name, ResTypeShd, log); break;
+            // a self-check that stands in for the loose files answers for every name
+            case RustHost.ShdKindShd: bytes = FreshLooseOverride != null ? Blob(name, ResTypeShd, log) : Served(name, log); break;
             case RustHost.ShdKindLook: bytes = Unseen.LookFile(log) is { } look ? Encoding.UTF8.GetBytes(look) : null; break;
-            case RustHost.ShdKindFresh: says = VanillaShader.ReadFresh(name, log, out bytes); break;
+            case RustHost.ShdKindFresh:
+                says = name == LitHooks && FreshLooseOverride == null ? ReadHooks(log, out bytes) : VanillaShader.ReadFresh(name, log, out bytes);
+                break;
             case RustHost.ShdKindEngine: bytes = VanillaShader.ReadEngine(name); break;
             case RustHost.ShdKindWinner: says = VanillaShader.FromContent(name) ? RustHost.ShdSaysContent : 0; break;
             case RustHost.ShdKindBuild: bytes = ClientBuilds.Current is { } build ? Encoding.UTF8.GetBytes(build.Name) : null; break;
         }
         return says | VanillaShader.Says | (ChainUp ? RustHost.ShdSaysUp : 0)
              | (FreshLooseOverride == null && ChainUp ? RustHost.ShdSaysKeep : 0)
-             | (Volatile.Read(ref _fresh.TransientRetryNeeded) != 0 ? RustHost.ShdSaysRetry : 0)
+             | (Volatile.Read(ref _fresh.TransientRetryNeeded) != 0 || FreshLooseOverride == null && ChainUp && FoldersPending ? RustHost.ShdSaysRetry : 0)
              | (SpirvArmed ? RustHost.ShdSaysModules : 0);
     }
 
-    /// <summary>Discard the overrides kept for this module, on a module/content edge or shader hot-reload.</summary>
-    internal static void ClearCache() => RustHost.ShdEdge();
+    /// <summary>Discard the overrides kept for this module, on a module/content edge or shader hot-reload. A hot reload reads
+    /// the player's folders again too, so the programs it rebuilds take his edited files.</summary>
+    internal static void ClearCache()
+    {
+        if (Programs.State.ShaderReloadWanted) Reread();
+        RustHost.ShdEdge();
+    }
 
     /// <summary>Restart gate: a binary stage is opted into, because none of the text machinery can audit one --
     /// only what can be read off the module itself (<c>cx_core::alloy::shader::authored</c>).</summary>

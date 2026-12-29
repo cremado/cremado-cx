@@ -309,6 +309,36 @@ public static unsafe partial class HitTestCheck
             return Model(name, HitTest.ClassTile, m, NodeKind.TriMesh);
         }
 
+        /// <summary>A 1 m cube at <paramref name="pos"/> riding <paramref name="parent"/>, with no shell and so no game
+        /// object: the shape of a model the game attaches to a creature (a back weapon effect, a held sword).</summary>
+        internal static DbId Rider(DbId scene, DbId parent, Vector3 pos)
+        {
+            DbId o = Obj(scene, Model("rider", 0, Cube(0.5f, 0), NodeKind.TriMesh), pos, Quaternion.Identity, 1f, 0, false);
+            SceneDb.ObjAttachTo[o.Index] = parent;
+            Array.Resize(ref _objs, _objs.Length + 1);
+            _objs[^1] = o;
+            return o;
+        }
+
+        /// <summary>A facade shell for <paramref name="o"/> carrying the game's external words, as the seam's shell of
+        /// a live object does: the type <paramref name="type"/> and a non-null pointer no cast follows (the block's
+        /// own address). <see cref="Tear"/> frees it.</summary>
+        internal static nint GameShell(DbId o, int type)
+        {
+            nint shell = (nint)System.Runtime.InteropServices.NativeMemory.AllocZeroed(
+                (nuint)(CX.Framework.EngineLayout.GobExternalType + sizeof(int)));
+            var g = new CX.Engine.Gob(shell);
+            g.ExternalType = type;
+            g.ExternalData = shell;
+            SceneDb.ObjFacade[o.Index] = shell;
+            _shells.Blocks.Add(shell);
+            return shell;
+        }
+
+        /// <summary>The shells <see cref="GameShell"/> allocated, freed by <see cref="Tear"/>.</summary>
+        private sealed class ShellState { public readonly System.Collections.Generic.List<nint> Blocks = new(); }
+        private static readonly ShellState _shells = new();
+
         internal struct Bridge { internal DbId Ramp, Deck, Neighbour, SeamFloor, Seam; }
 
         /// <summary>A walkmesh bridge as content builds one: a tile's ramp at z 9.67 in cell (7, 9), a static
@@ -492,6 +522,9 @@ public static unsafe partial class HitTestCheck
             {
                 if (!SceneDb.Objects.Valid(o)) continue;
                 HitGrid.Remove(o.Index);
+                // a rider's shell (GameShell) is freed below: no slot keeps pointing at it, nor at the record it rode
+                SceneDb.ObjFacade[o.Index] = 0;
+                SceneDb.ObjAttachTo[o.Index] = default;
                 int first = SceneDb.ObjPartFirst[o.Index];
                 bool drew = false;
                 for (int p = first; p < first + SceneDb.ObjPartCount[o.Index]; p++)
@@ -506,6 +539,8 @@ public static unsafe partial class HitTestCheck
                 if (drew && SceneDb.ObjModel[o.Index] is ModelDef m) DrawRecipe.Forget(m);
                 SceneDb.Objects.Free(o);
             }
+            foreach (nint s in _shells.Blocks) System.Runtime.InteropServices.NativeMemory.Free((void*)s);
+            _shells.Blocks.Clear();
             foreach (DbId c in _cams) if (SceneDb.Cameras.Valid(c)) SceneDb.Cameras.Free(c);
             foreach (DbId sc in _scenes)
                 if (SceneDb.Scenes.Valid(sc)) { SceneDb.SceneObjects[sc.Index]?.Clear(); SceneDb.Scenes.Free(sc); }

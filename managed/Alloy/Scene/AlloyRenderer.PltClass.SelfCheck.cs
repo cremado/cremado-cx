@@ -46,6 +46,20 @@ public sealed unsafe partial class AlloyRenderer
         check.Expect(PltClass(O, plt: true, envMapped: true, graded: true) == O, "an env-mapped PLT, whose alpha is reflectivity, is not opaque");
         check.Expect(PltClass(O, plt: false, envMapped: false, graded: true) == O, "a plain texture is not opaque");
         check.Expect(PltClass(A, plt: true, envMapped: false, graded: true) == A, "an additive recipe lost its class");
+        // #493: a PLT whose .txi says blending punchthrough -- Haze's vfx_featherhat2 dyed a see-through cloth colour (rows
+        // 56-59 of pal_cloth01, alpha 0.86 down to 0.71 over its felt) -- is the engine's (ONE, ZERO) cut-out in any colour.
+        check.Expect(PltClass(O, plt: true, envMapped: false, graded: true, punch: true) == C,
+                     "#493: a punch-through hat in a graded colour is not a cutout (its brim blends see-through)");
+        check.Expect(PltClass(O, plt: true, envMapped: false, graded: false, punch: true) == C,
+                     "#493: a punch-through hat in a solid colour is not a cutout");
+        check.Expect(PltClass(O, plt: true, envMapped: true, graded: true, punch: true) == O,
+                     "#493: an env-mapped punch-through PLT, whose alpha is reflectivity, is not opaque");
+        check.Expect(PltClass(A, plt: true, envMapped: false, graded: true, punch: true) == A
+                     && PltClass(B, plt: true, envMapped: false, graded: true, punch: true) == B,
+                     "#493: a punch-through recipe additive or blended by its own terms lost its class");
+        check.Expect(PltClass(O, plt: false, envMapped: false, graded: true, punch: true) == O,
+                     "#493: a plain punch-through texture took the palette rule");
+        check.Expect(Renderer.PltPunch.Default, "#493: alloy.pltpunch does not default on");
 
         check.Expect(!WashPulls(WashBody) && WashSplits(WashBody), "a blended body is pulled toward the eye, or does not split");
         check.Expect(WashPulls(WashWhole) && WashPulls(WashSplit) && !WashPulls(0), "a wash stopped pulling, or a body started");
@@ -178,6 +192,10 @@ public sealed unsafe partial class AlloyRenderer
             check.Expect(!FoliageOitEligible(lit: true, hasTex: true, plt: false, softAlpha: true, env: false, feat: 0,
                                              SrcA, InvSrcA, slots: 1 << bit, in bare, in white, in white, in zero),
                          $"disallowed material slot bit {bit} must exclude a batch from deferred OIT foliage lighting");
+        // ours, which the recorded tables replay without; SeatOracle.LinesSelfCheck asks the route who is a creature's
+        check.Expect(!FoliageOitEligible(lit: true, hasTex: true, plt: false, softAlpha: true, env: false, feat: 0,
+                                         SrcA, InvSrcA, slots: 0, in bare, in white, in white, in zero, creature: true),
+                     "a creature's fringe must stay on LitBlended, whose shadows know the creature");
         return check.Ok;
     }
 }

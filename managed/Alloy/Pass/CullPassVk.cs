@@ -200,7 +200,7 @@ internal static unsafe class CullPassVk
             CharPx1 = Lod.CharPx1.V, CharPx2 = Lod.CharPx2.V,
             LodOn = MeshLod.On ? (byte)1 : (byte)0, Hlod = Lod.Hlod.V ? (byte)1 : (byte)0,
             Radial = radial ? (byte)1 : (byte)0, FogCull = fogCull ? (byte)1 : (byte)0,
-            CharsOn = Lod.Chars.V ? (byte)1 : (byte)0, PlayerFull = Lod.PlayerFull.V ? (byte)1 : (byte)0,
+            CharsOn = Lod.CharsDraw ? (byte)1 : (byte)0, PlayerFull = Lod.PlayerFull.V ? (byte)1 : (byte)0,
         };
         SceneFog.CullBankInputs(ref a);
         RustAlloyCullBlock block;

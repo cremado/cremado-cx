@@ -637,6 +637,8 @@ pub fn caster_within_sun_texel(
 /// Round-robin dynamic cube page bake selector (`CasterPass.SelectDynBakes`).
 /// Enforces `bake_cap` with near-rank, forced, unbaked, and `hold_max` bypasses while prioritizing
 /// longest-held pages first and guaranteeing all `held_run` / `actions` indexing is in-bounds.
+/// With no cap (`shadow.dyncap` 0) no page waits for a budget, and every rank past `dyn_full` bakes at
+/// half rate: the ladder's quarter rate belongs to the capped schedule.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(baked =>
     requires
         cands.len() <= old(actions).len(),
@@ -694,10 +696,12 @@ pub fn caster_select_dyn_bakes(
             } else {
                 0
             };
+            // no cap: a rank past `dyn_full` stands on the first half-rate rung, so its page is one frame late at most
+            let rung = if bake_cap <= 0 && c.rank > dyn_full { dyn_full } else { c.rank };
             let cadence_hold = !forced
                 && valid
                 && held == 0
-                && caster_dyn_cadence_holds(c.rank, dyn_full, frame_seq, c.slot);
+                && caster_dyn_cadence_holds(rung, dyn_full, frame_seq, c.slot);
             let near_bypass = c.rank < near_ranks && !cadence_hold;
             let must_bake = forced
                 || !valid

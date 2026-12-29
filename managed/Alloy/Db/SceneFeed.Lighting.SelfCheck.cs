@@ -20,6 +20,7 @@ internal static class SceneFeedLightingSelfCheck
     {
         var check = new Checker(log, "SceneFeed.Lighting.SelfCheck");
         int fadeWas = Lighting.Fadeout.V;
+        bool darkWas = Lighting.DarkTest.V;
         bool ambWas = FrameInputs.HasAreaAmbient, difWas = FrameInputs.HasAreaDiffuse;
         Vector3 ambColWas = FrameInputs.AreaAmbient, difColWas = FrameInputs.AreaDiffuse;
         uint sceneWas = FrameInputs.LightScene;
@@ -28,9 +29,12 @@ internal static class SceneFeedLightingSelfCheck
         DbId sunObj = default, fxObj = default, composedObj = default, torchObj = default;
         DbId ambLit = default, difLit = default;
         DbId fxPart = default, composedPart = default, torchPart = default;
+        DbId lampObj = default, plainObj = default, lampPart = default, plainPart = default, mainTile = default, mainLit = default;
 
         try
         {
+            // light.darktest's stock rules on (its default): every case below but 5b's plain sum reads the same either way
+            Lighting.DarkTest.V = true;
             Lighting.Fadeout.V = 0;
             SceneInputs.Revoke();
             DbInputs.Reset();
@@ -155,6 +159,52 @@ internal static class SceneFeedLightingSelfCheck
             check.Expect(Near(ghostIgnored, expectedDark, 1e-3f),
                          $"post-departure fade ghost does not illuminate focus ({ghostIgnored})");
 
+            // 5b. light.darktest's two stock rules over the same rig. A lamp of radius 5 and multiplier 2, drawn to 10, stands
+            // 7 m off: past its OWN radius it adds nothing. A light marked neither isdynamic nor affectdynamic, 2 m off at
+            // radius 8, is not in stock's walk. A tile's main light, unmarked too, is: 0.1 x (1 - 5/10) = 0.05. So
+            // (0.30, 0.30, 0.40), |c| 0.583, dark. The plain sum (knob off) adds 0.5 x 0.3 and 0.4 x 0.75: (0.75, 0.75, 0.85),
+            // |c| 1.359, lit -- the area that kept darkvision off.
+            Lighting.Fadeout.V = 0;
+            SceneInputs.Revoke();
+            lampObj = AllocObj(world, focus + new Vector3(7f, 0f, 0f));
+            lampPart = AllocPartLight(lampObj, focus + new Vector3(7f, 0f, 0f), new Vector3(0.5f), radius: 5f, ambientOnly: false,
+                                      multiplier: 2f);
+            plainObj = AllocObj(world, focus + new Vector3(2f, 0f, 0f));
+            plainPart = AllocPartLight(plainObj, focus + new Vector3(2f, 0f, 0f), new Vector3(0.4f), radius: 8f, ambientOnly: false,
+                                       dynamic: false);
+            mainTile = SceneDb.Tiles.Alloc();
+            mainLit = SceneDb.Lights.Alloc();
+            int ml = mainLit.Index;
+            SceneDb.LitObj[ml] = sunObj;
+            SceneDb.LitPart[ml] = -1;
+            SceneDb.LitPos[ml] = focus + new Vector3(0f, 5f, 0f);
+            SceneDb.LitColour[ml] = new Vector3(0.1f);
+            SceneDb.LitRange[ml] = 10f;
+            SceneDb.LitMultiplier[ml] = 1f;
+            SceneDb.LitAmbientOnly[ml] = false;
+            SceneDb.LitDynamic[ml] = false;
+            SceneDb.LitShadow[ml] = false;
+            SceneDb.LitTile[ml] = mainTile;
+            SceneDb.LitMainSlot[ml] = 0;
+            SceneDb.LitDef[ml] = new LightDef { Dynamic = false, AffectDynamic = false };
+            DbLights.Walk(world, in noArea);
+            Vector3 stockRules = SceneFeed.LightingAt(world, default);
+            check.Expect(Near(stockRules, new Vector3(0.30f, 0.30f, 0.40f), 1e-3f) && stockRules.Length() <= DarkThreshold,
+                         $"stock rules: the lamp past its own radius and the unmarked light count nothing, the tile's main light "
+                         + $"does, so the focus reads dark ({stockRules}, |c|={stockRules.Length():F4})");
+            Lighting.DarkTest.V = false;
+            Vector3 plainSum = SceneFeed.LightingAt(world, default);
+            Lighting.DarkTest.V = true;
+            check.Expect(Near(plainSum, new Vector3(0.75f, 0.75f, 0.85f), 1e-3f) && plainSum.Length() >= BrightThreshold,
+                         $"light.darktest off sums every light at its drawn reach, so the same focus reads lit ({plainSum}, "
+                         + $"|c|={plainSum.Length():F4})");
+            // out of the rig again before the daylight case
+            SceneDb.ObjVisible[lampObj.Index] = false;
+            SceneDb.ObjVisible[plainObj.Index] = false;
+            FreeLit(mainLit);
+            mainLit = default;
+            SceneDb.Lights.TakeDirty();
+
             // 6. Bright daylight with null exclude: must return bright (>= 0.8660) so darkvision stays OFF.
             Lighting.Fadeout.V = 0;
             SceneInputs.Revoke();
@@ -179,8 +229,14 @@ internal static class SceneFeedLightingSelfCheck
             FreePartLight(fxPart);
             FreePartLight(composedPart);
             FreePartLight(torchPart);
+            FreePartLight(lampPart);
+            FreePartLight(plainPart);
+            FreeLit(mainLit);
+            if (!mainTile.IsNull) SceneDb.Tiles.Free(mainTile);
             if (!ambLit.IsNull) SceneDb.Lights.Free(ambLit);
             if (!difLit.IsNull) SceneDb.Lights.Free(difLit);
+            if (!plainObj.IsNull) SceneDb.Objects.Free(plainObj);
+            if (!lampObj.IsNull) SceneDb.Objects.Free(lampObj);
             if (!torchObj.IsNull) SceneDb.Objects.Free(torchObj);
             if (!composedObj.IsNull) SceneDb.Objects.Free(composedObj);
             if (!fxObj.IsNull) SceneDb.Objects.Free(fxObj);
@@ -192,6 +248,7 @@ internal static class SceneFeedLightingSelfCheck
             DbInputs.Reset();
             SceneInputs.Revoke();
             Lighting.Fadeout.V = fadeWas;
+            Lighting.DarkTest.V = darkWas;
             FrameInputs.BeginAreaLights(0);
             FrameInputs.ResetLocalLights(0);
             FrameInputs.HasAreaAmbient = ambWas;
@@ -232,7 +289,10 @@ internal static class SceneFeedLightingSelfCheck
         return id;
     }
 
-    private static DbId AllocPartLight(DbId obj, Vector3 pos, Vector3 colour, float radius, bool ambientOnly)
+    /// <summary>A light part on <paramref name="obj"/>; <paramref name="dynamic"/> false marks it neither isdynamic nor
+    /// affectdynamic, the light stock's walk leaves out (5b).</summary>
+    private static DbId AllocPartLight(DbId obj, Vector3 pos, Vector3 colour, float radius, bool ambientOnly, float multiplier = 1f,
+                                       bool dynamic = true)
     {
         var m = new ModelDef { Name = "cx_focuslightcheck", ContentHash = 0xF0C05 };
         var root = new NodeDef { Name = "root", Index = 0, Kind = NodeKind.Dummy };
@@ -242,12 +302,12 @@ internal static class SceneFeedLightingSelfCheck
             Index = 1,
             Parent = 0,
             Kind = NodeKind.Light,
-            Light = new LightDef { Dynamic = true, Shadow = false, AmbientOnly = ambientOnly },
+            Light = new LightDef { Dynamic = dynamic, AffectDynamic = dynamic, Shadow = false, AmbientOnly = ambientOnly },
             Controllers = new[]
             {
                 new ControllerTrack { Type = Ctl.LightColor, Columns = 3, Times = new[] { 0f }, Values = new[] { colour.X, colour.Y, colour.Z } },
                 new ControllerTrack { Type = Ctl.LightRadius, Columns = 1, Times = new[] { 0f }, Values = new[] { radius } },
-                new ControllerTrack { Type = Ctl.LightMultiplier, Columns = 1, Times = new[] { 0f }, Values = new[] { 1f } },
+                new ControllerTrack { Type = Ctl.LightMultiplier, Columns = 1, Times = new[] { 0f }, Values = new[] { multiplier } },
             },
         };
         m.Nodes = new[] { root, light };
@@ -270,6 +330,18 @@ internal static class SceneFeedLightingSelfCheck
         if (h.IsNull) return;
         DbInputs.PartDestroyed(h.Index);
         SceneDb.Parts.Free(h);
+    }
+
+    /// <summary>A light record put back as it was found: no object, tile or file, and no main slot.</summary>
+    private static void FreeLit(DbId id)
+    {
+        if (id.IsNull || !SceneDb.Lights.Valid(id)) return;
+        int k = id.Index;
+        SceneDb.LitObj[k] = default;
+        SceneDb.LitTile[k] = default;
+        SceneDb.LitDef[k] = null;
+        SceneDb.LitMainSlot[k] = -1;
+        SceneDb.Lights.Free(id);
     }
 
     private static bool Near(Vector3 a, Vector3 b, float eps)

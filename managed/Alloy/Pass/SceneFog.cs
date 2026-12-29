@@ -52,6 +52,17 @@ internal static unsafe partial class SceneFog
     /// draws no dome -- a hosted content sky (a cloud stage) is never in it.</summary>
     internal static bool TrySky(out Vector3 sky) { sky = _sky; return _haveSky; }
 
+    /// <summary>The two ends of the sky a water film mirrors with no probe, LINEAR, as the main view's lit stage forms it
+    /// (<c>CxWxSkyTint</c> off <see cref="Upload"/>'s terms): the fog colour toward the horizon rising to the sky it converges
+    /// to overhead while the area fogs, else the sky dome at both. The Vulkan reflections' resolve rebuilds it from these.</summary>
+    internal static void FilmSky(out Vector3 horizon, out Vector3 zenith)
+    {
+        if (!FrameInputs.FogOn) { horizon = zenith = _sky; return; }
+        Vector3 c = FrameInputs.FogColor;
+        horizon = new Vector3(Lin(c.X), Lin(c.Y), Lin(c.Z));
+        zenith = Vector3.Lerp(horizon, _sky, _haveSky && !FrameInputs.Blind ? SkyMix : 0f);
+    }
+
     /// <summary>A new area, or a wiped part table: the sky colour belongs to a dome that may not be in the
     /// next one. The GL names are the engine's, so this is a Revoke and not a ContextLost.</summary>
     internal static void Revoke()

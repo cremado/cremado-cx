@@ -43,8 +43,9 @@ fn made(raw: &[u8], ask: &Ask) -> Picture {
     d.picture.unwrap_or_else(|| panic!("refused: {}", d.why.text()))
 }
 
-const PLAIN: Ask = Ask { resref: b"wall", plt: false, tga: false, preview: false, cuts: false, env_map: false, data: false,
-    punchthrough: false, mip: true, nearest: false, urgent: false, ripple: false, cut: true, grid_x: 1, grid_y: 1, encode: true, own_tga: true };
+const PLAIN: Ask = Ask { resref: b"wall", plt: false, eyes: false, tga: false, preview: false, cuts: false, env_map: false, data: false,
+    punchthrough: false, mip: true, nearest: false, urgent: false, ripple: false, cut: true, whole: false, grid_x: 1, grid_y: 1, encode: true,
+    own_tga: true };
 
 #[test]
 #[cfg_attr(miri, ignore = "whole decodes of large pictures, and no unsafe code of its own")]
@@ -73,6 +74,10 @@ fn a_companion_map_past_its_side_is_cut_and_a_colour_map_is_not() {
     assert!(cut.own && (cut.w, cut.h, cut.levels) == (1024, 1024, 11));
     assert_eq!(cut.px, &f[128 + blocks(2048, 2048, 16)..]);
     assert_eq!(made(&f, &PLAIN).w, 2048);
+    let whole = made(&f, &Ask { resref: b"wall_N", whole: true, ..PLAIN });
+    assert!(!whole.own && (whole.w, whole.h, whole.levels) == (2048, 2048, 12));
+    assert_eq!(whole.px, &f[128..]);
+    assert_eq!(made(&dds(b"ATI2", 2048, 2048, 12, 16), &Ask { whole: true, ..PLAIN }).w, 2048);
     assert_eq!(made(&dds(b"ATI2", 2048, 2048, 12, 16), &PLAIN).w, 1024);
     assert_eq!(made(&dds(b"ATI2", 1024, 1024, 11, 16), &PLAIN).w, 1024);
     assert_eq!(made(&dds(b"ATI2", 2048, 2048, 1, 16), &PLAIN).w, 2048);
@@ -106,6 +111,19 @@ fn a_rippling_picture_keeps_its_texels_and_only_a_power_of_two_ripples() {
     assert!(!p.chained && !p.compressed && p.gen_mips && p.bytes == 64 * 64 * 4);
     let p = made(&tga(2, 68, 64, 4, &[200; 68 * 64 * 4]), &ask);
     assert!(p.compressed && p.own);
+}
+
+/// Three skin texels and one of tattoo 1: the majority gives skin, a head's mips keep the eye at its own intensity.
+#[test]
+fn a_heads_eyes_outlast_the_skin_round_them() {
+    let mut f = vec![0u8; 24];
+    f[..4].copy_from_slice(b"PLT ");
+    put(&mut f, 8, 10);
+    put(&mut f, 16, 2);
+    put(&mut f, 20, 2);
+    f.extend_from_slice(&[200, 0, 40, 8, 210, 0, 220, 0]);
+    let mip = |eyes| made(&f, &Ask { plt: true, eyes, ..PLAIN }).px[8..].to_vec();
+    assert_eq!((mip(false), mip(true)), (vec![210, 0], vec![40, 8]));
 }
 
 #[test]
@@ -202,8 +220,9 @@ fn no_file_is_read_or_written_past_its_end() {
         let kind = if next(4) == 0 { next(4) } else { kind };
         let bit = next(1 << 12);
         let on = |k: usize| bit >> k & 1 != 0;
-        let ask = Ask { resref: [&b"wall"[..], b"wall_n", b"", b"_ao"][next(4)], plt: kind == 3, tga: kind == 2, preview: on(0), cuts: on(1),
+        let ask = Ask { resref: [&b"wall"[..], b"wall_n", b"", b"_ao"][next(4)], plt: kind == 3, eyes: on(4), tga: kind == 2, preview: on(0), cuts: on(1),
             env_map: on(2), data: on(3) && on(4), punchthrough: on(5), mip: !on(6), nearest: on(7) && on(8), urgent: on(9), ripple: on(10), cut: next(6) > 0,
+            whole: on(5) != on(9),
             grid_x: [1, 1, 2, 3, -1, i32::MAX][next(6)], grid_y: [1, 1, 2, 7, 0, i32::MIN][next(6)], encode: !on(11), own_tga: next(5) > 0 };
         let d = decode(&f, &ask);
         let Some(p) = d.picture else {

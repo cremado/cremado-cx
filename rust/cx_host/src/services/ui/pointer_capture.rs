@@ -569,7 +569,8 @@ mod tests {
     use super::*;
     use core::sync::atomic::AtomicI32;
 
-    static TEST_LOCK: SpinMutex<()> = SpinMutex::new(());
+    // Shared with the mouse-look drag tests, whose events sync the HUD-cursor hold through this module.
+    use crate::services::INPUT_TEST_LOCK as TEST_LOCK;
     static FAKE_CURSOR_SHOWN: AtomicI32 = AtomicI32::new(1);
 
     unsafe extern "C" fn fake_show_cursor(toggle: i32) -> i32 {

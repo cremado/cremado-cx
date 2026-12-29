@@ -88,7 +88,10 @@ fn asks_for_its_program_then_draws_the_camera_stage() {
     assert_eq!((d.fmt, d.w, d.h, alias.as_str()), (Format::Rg16F as u8, 64, 32, "lane record"));
     assert_eq!(d.usage, (ImageUse::SAMPLED | ImageUse::COLOR_TARGET).bits());
     let pipe = s.prog.id().unwrap();
-    let block = MotionBlock { reproj: IDENTITY, size: [64.0, 32.0], jitter: [0.0; 2] };
+    // The camera is the identity; its inverse is too, but some of its zeros come out negative and the block is compared by bytes.
+    let inv_vp = mat4_invert(&IDENTITY).unwrap();
+    assert_eq!(inv_vp, IDENTITY);
+    let block = MotionBlock { reproj: IDENTITY, size: [64.0, 32.0], inv_vp, prev_vp: IDENTITY, ..MotionBlock::default() };
     assert_eq!(
         seen(&take(&out)),
         vec![
@@ -125,6 +128,7 @@ fn the_reprojection_folds_last_frames_camera_into_this_ones_inverse() {
     let block: MotionBlock = bytemuck::pod_read_unaligned(b);
     // inverse of a +1 translation, then the +0.25 one: a -0.75 translation, row-major
     assert_eq!(block.reproj, mat(-0.75));
+    assert_eq!(out.cam, block, "the sweeps are handed the very block the camera stage draws by");
 }
 
 #[test]
@@ -136,6 +140,7 @@ fn a_singular_camera_clears_to_zero_motion_and_does_not_stand_down() {
     f.vp = [0.0; 16];
     let out = run(&mut s, &dev, &f);
     assert_eq!((out.status, out.cleared), (status::RECORDED, 1));
+    assert_eq!(out.cam, MotionBlock::default(), "no camera to move a still point by");
     assert_eq!(seen(&take(&out)), vec![Seen::Pass(out.vel, LoadOp::Clear as u8), Seen::End]);
     assert!(!s.failed());
     assert!(!s.hist.has_prev && !s.hist.has_pending, "a frame that did not reproject queues no camera");
@@ -262,6 +267,43 @@ fn the_record_answers_the_field_clock() {
         assert_eq!((out.status, out.field_clock), (status::RECORDED, prev), "frame {seq}");
         s.roll(0);
     }
+}
+
+/// The dome's step rides the camera history: every expected value is a literal from the sequence of centres.
+#[test]
+fn the_domes_step_is_its_centres_move_and_starts_over_with_the_camera() {
+    let mut h = History::ZERO;
+    assert_eq!(h.note_dome([1.0, 2.0, 3.0, 80.0], 10), [0.0; 3], "the first frame has none before it");
+    assert_eq!(h.note_dome([1.5, 2.0, 3.25, 80.0], 11), [0.5, 0.0, 0.25]);
+    assert_eq!(h.note_dome([9.0, 9.0, 9.0, 80.0], 11), [0.5, 0.0, 0.25], "a second armed pass in the frame takes the same");
+    assert_eq!(h.note_dome([0.0; 4], 12), [0.0; 3], "no dome this frame");
+    assert_eq!(h.note_dome([2.0, 2.0, 3.0, 80.0], 13), [0.0; 3], "none last frame");
+    h = History::ZERO;
+    assert_eq!(h.note_dome([4.0, 2.0, 3.0, 80.0], 14), [0.0; 3], "another area's dome is no history");
+}
+
+/// Only a frame that asks stands the sky on its dome: every other one hands the stage radius 0, and its sky moves as the far
+/// plane does. The step is noted on both, so it stays the camera's whichever upscaler drew last.
+#[test]
+fn the_sky_stands_on_its_dome_only_when_asked() {
+    let _serial = TEST_SERIAL.lock();
+    let dev = FakeDevice::new(1);
+    let mut s = MotionState::fresh(0);
+    let mut blocks = Vec::new();
+    for (seq, x, asked) in [(1, 1.0, 0u8), (2, 1.5, 1), (3, 3.5, 0)] {
+        let mut f = frame(seq, 8, 8);
+        f.vp_clean = mat(x);
+        f.dome = [x, 0.0, 0.0, 80.0];
+        f.sky_on_dome = asked;
+        let w = take(&run(&mut s, &dev, &f));
+        let Seen::Update(_, b) = &seen(&w)[0] else { panic!() };
+        blocks.push(bytemuck::pod_read_unaligned::<MotionBlock>(b));
+        s.roll(0);
+    }
+    assert_eq!(blocks[0].sky_dome, [0.0; 4]);
+    assert_eq!((blocks[1].sky_dome, blocks[1].sky_step), ([1.5, 0.0, 0.0, 80.0], [0.5, 0.0, 0.0, 0.0]));
+    assert_eq!((blocks[1].inv_vp, blocks[1].prev_vp), (IDENTITY, mat(1.0)), "the ray's inverse, and the camera of the frame before");
+    assert_eq!((blocks[2].sky_dome, blocks[2].sky_step), ([0.0; 4], [2.0, 0.0, 0.0, 0.0]));
 }
 
 /// CX-48: the field's previous frame, off a hand-written sequence of world clocks. Every expected value is a

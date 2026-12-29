@@ -518,9 +518,12 @@ internal static unsafe partial class ContentTable
     {
         if ((uint)r.Owner >= DrawRecipe.Max) return false;
         int feat = DrawRecipe.Feat(r.Owner), epoch = ContentPrograms.Epoch(feat);
-        return r.Filled != epoch
-            && FillRow(new Due { Row = r.Row, Owner = r.Owner, Obj = r.Obj, Epoch = epoch }, DrawRecipe.Mtr(r.Owner), ContentPrograms.Params(feat),
-                       Seam.MaterialParams.ContentOverrides(r.Obj));
+        if (r.Filled == epoch) return false;
+        MtrDef? mtr = DrawRecipe.Mtr(r.Owner);
+        IReadOnlyList<Seam.MaterialParams.ContentOverride>? overs = Seam.MaterialParams.ContentOverrides(r.Obj);
+        // fork #410, #513: a kilt's cloak and chest are CX's to say, over the material's own lines and the server's values
+        if (mtr is { DeclaresCloak: true }) overs = CloakWatch.Over(overs, r.Obj, mtr.DeclaresChest);
+        return FillRow(new Due { Row = r.Row, Owner = r.Owner, Obj = r.Obj, Epoch = epoch }, mtr, ContentPrograms.Params(feat), overs);
     }
 
     /// <summary>The GPU block: 16-byte <c>uConHdr</c> (<c>rowCount, rowCount * 3, 0, 0</c>), the live prefix of row

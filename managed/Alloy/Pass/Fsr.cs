@@ -27,9 +27,12 @@ internal static partial class Fsr
     /// <summary>Rounds of the no-room protocol the images may take, as the other Rust passes allow.</summary>
     private const int MaxRounds = 72;
 
-    /// <summary>FSR draws the world this frame: <c>post.aa</c> picks it, the render scale is at most 1, and nothing
-    /// refused it.</summary>
-    internal static bool On => Post.Aa.V == Post.AaFsr && _s.Refused == null && Post.Scale.V <= 1f;
+    /// <summary>FSR draws the world this frame: it is picked, the render scale is at most 1, and nothing refused it.</summary>
+    internal static bool On => Picked && _s.Refused == null && Post.Scale.V <= 1f;
+
+    /// <summary>FSR is the upscaler asked for: <c>post.aa</c> picks it, or picks DLSS and DLSS is refused, which hands the
+    /// frame to FSR at <c>post.scale</c>.</summary>
+    internal static bool Picked => Post.Aa.V == Post.AaFsr || (Post.Aa.V == Post.AaDlss && !Dlss.On);
 
     /// <summary>FSR's jitter sequence length for a <paramref name="renderW"/> frame on a <paramref name="displayW"/>
     /// display, as its library counts it, asked once per size.</summary>
@@ -55,7 +58,7 @@ internal static partial class Fsr
     /// <summary><c>post.aa</c> picks FSR and a render scale above 1 keeps it off: said once a session.</summary>
     internal static void NoteScale(ExtenderLog log)
     {
-        if (Post.Aa.V != Post.AaFsr || Post.Scale.V <= 1f || _s.ScaleSaid) return;
+        if (!Picked || Post.Scale.V <= 1f || _s.ScaleSaid) return;
         _s.ScaleSaid = true;
         log.Always($"PostStack: FSR 3.1 is picked but the render scale is {Post.Scale.V:F2}; FSR only upscales, so TAA draws while it is above 1");
     }
@@ -79,6 +82,10 @@ internal static partial class Fsr
 
     /// <summary>World edge, or a camera cut: the next dispatch starts FSR's history over.</summary>
     internal static void Revoke() => RustHost.cxrs_alloy_fsr_revoke();
+
+    /// <summary>The device freed FSR's context, long unasked while DLSS draws: its output and exposure images go with it, and the
+    /// next <see cref="Begin"/> makes them again.</summary>
+    internal static void Release(VkBackend vk) => RustHost.cxrs_alloy_fsr_release(vk.Handle);
 
     /// <summary>Context loss: the session's refusal and history start over.</summary>
     internal static void Forget() { _s = new FsrState(); RustHost.cxrs_alloy_fsr_revoke(); }

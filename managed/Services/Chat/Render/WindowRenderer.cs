@@ -193,6 +193,7 @@ public static partial class WindowRenderer
         b.Reset(atlas.SolidU, atlas.SolidV);
         var portraits = new List<PortraitQuad>();
         var hits = new List<PortraitHit>();
+        List<NoteHit>? notes = null;   // fork: most builds hold none
         var spans = new List<LineSpanVerts>();
         float lh = atlas.LineHeight;
         float glyphBaseline = atlas.Ascent;
@@ -323,7 +324,7 @@ public static partial class WindowRenderer
 
         // Version before View: an Append mid-build then misses next frame and heals, never a stale hit.
         int storeVer = store.Version;
-        ChatLine[] all = RingScratch(store.Count);
+        ChatLine[] all = RingScratch(store.Room);
         string? pin = active.PinnedName.Length > 0 ? active.PinnedName : null;
         TabFilters? filters = active.Filters;   // read once: the view and the cache key must agree
         int nAll = store.View(active.ChannelMask, active.PlayerId, all, pin, filters);
@@ -406,7 +407,8 @@ public static partial class WindowRenderer
                            fc.r, fc.g, fc.b, fc.a);
                     portraits.Add(new PortraitQuad(px, py, portraitW, portraitH, all[li].PortraitResref, all[li].Timestamp));
                     hits.Add(new PortraitHit(px - PortraitFrameW, py - PortraitFrameW,
-                        portraitW + 2 * PortraitFrameW, portraitH + 2 * PortraitFrameW, all[li].PlayerId, all[li].SenderName));
+                        portraitW + 2 * PortraitFrameW, portraitH + 2 * PortraitFrameW, all[li].PlayerId, all[li].SenderName,
+                        Ts: all[li].Timestamp, Account: all[li].AccountName, Character: all[li].SpeakerName, Channel: all[li].Channel));
                 }
                 else if (all[li].SenderName.Length > 0 && wraps.Count > 0 && NameSpan(win, all[li], runes, wraps[0]) is var (n0, n1) && n1 > n0)
                 {
@@ -417,8 +419,10 @@ public static partial class WindowRenderer
                         float adv = atlas.AdvanceOf(runes[k]) + (runes[k].Value == ' ' ? row0Extra : 0f);
                         if (k < n0) nx += adv; else nw += adv;
                     }
-                    hits.Add(new PortraitHit(nx, top, nw, lh, all[li].PlayerId, all[li].SenderName, TipOnly: true));
+                    hits.Add(new PortraitHit(nx, top, nw, lh, all[li].PlayerId, all[li].SenderName, TipOnly: true, Ts: all[li].Timestamp));
                 }
+                if (store.NoteOf(all[li]) is { } note)
+                    (notes ??= new List<NoteHit>()).Add(new NoteHit(bx + win.WinPad, top, maxTextW, blockH[li], all[li].Timestamp, note));
                 if (b.VertexCount > spanStart) spans.Add(new LineSpanVerts(spanStart, b.VertexCount, all[li].Timestamp));
             }
             rowBottom = top - MsgGap;              // gap before the next (older) message
@@ -560,6 +564,7 @@ public static partial class WindowRenderer
         }
 
         win.PortraitHits = hits.Count > 0 ? hits.ToArray() : System.Array.Empty<PortraitHit>();
+        win.NoteHits = notes?.ToArray() ?? System.Array.Empty<NoteHit>();
 
         return new RenderFrame
         {

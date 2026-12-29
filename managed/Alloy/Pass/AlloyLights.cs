@@ -186,6 +186,12 @@ internal static unsafe partial class AlloyLights
         return fade / (0.41f + 136.33f * f2) * luma;
     }
 
+    /// <summary><see cref="BoundImportance"/> as the walk's reference and the build's floor take it: a carried light
+    /// (<paramref name="cap"/> above 0) at light.carrycap's ceiling on the curve <paramref name="gain"/> scales.</summary>
+    private static float CarriedImportance(float radius, float luma, float dd, float reach, float gain, float cap)
+        => cap <= 0f ? BoundImportance(radius, luma, dd, reach)
+                     : CarryCeil(gain * BoundImportance(radius, 1f, dd, reach), cap) / MathF.Max(gain, 1e-8f) * luma;
+
     /// <summary><c>cx_lightfrag</c>'s sphere-light normalisation (Karis 2013), transcribed for
     /// <see cref="SelfCheck"/> -- the alpha a specular lobe widens to at <paramref name="dist"/> from a
     /// source sphere of <paramref name="radius"/>, the same sphere that wraps the diffuse terminator.</summary>
@@ -319,9 +325,14 @@ internal static unsafe partial class AlloyLights
         // distance. The text pins hold the two transcriptions together; the sweep holds the claim.
         string build = ShaderStages.Source(ShdClusterCs);
         check.Expect(build.Contains("fade *= min((r2 - f2) / (r2 * 0.3), 1.0);") && FragmentLib.Contains("fade *= min((r2 - f2) / (r2 * 0.3), 1.0);")
-          && build.Contains("return fade / (at.x + at.y * f2) * dot(abs(col), vec3(0.299, 0.587, 0.114));")
+          && build.Contains("float v = fade / (at.x + at.y * f2);") && FragmentLib.Contains("float v = fade / (at.x + at.y * f2);")
+          && build.Contains("return v * dot(abs(col), vec3(0.299, 0.587, 0.114));")
           && build.Contains("dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114))")
-          && FragmentLib.Contains("return fade / (at.x + at.y * f2) * dot(abs(uLights[li * 2u + 1u].rgb), vec3(0.299, 0.587, 0.114));")
+          && FragmentLib.Contains("return v * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114));")
+          // P32: a carried light's ceiling on both sides, on the gained curve; the per-light bound stays uncapped
+          && build.Contains("if (carried) v = CxCarryCeil(uLightFloor.y * v, uLightCarry) / max(uLightFloor.y, 1e-8);") && build.Contains("uniform float uLightCarry;")
+          && FragmentLib.Contains("if (CxLightCarried(int(cs.w))) v = CxCarryCeil(uFalloff.x * v, uCarry.x) / max(uFalloff.x, 1e-8);")
+          && build.Contains("float u = Importance(pr, cs.rgb, dn, at, false) * (1.0 + SLACK);")
           && build.Contains("if (u <= uRel.x * floorI && (uv < floorV || uv <= 0.0)) entry |= FLAG_CULL;")
           && FragmentLib.Contains("for (uint k = CxListLive(cl), e = CxListColdCand(cl); k < e; k++) relMax")
           // CX-188: ...and the walk's list source still resolves to the froxel table for every forward program,
@@ -330,21 +341,24 @@ internal static unsafe partial class AlloyLights
           && FragmentLib.Contains("uint CxListColdCand(uint cl) { return CxClusterColdCand(cl); }")
           && FragmentLib.Contains("if (uBounds > 0.5) return min(uClCount[cl * 3u + 2u] >> 16u, CX_CLUSTER_CAP);"),
           "the build bounds the lit stage's own importance curve, and a fragment of the built view searches the candidates it names");
-        int missed = 0, overCut = 0, culled = 0;
+        // P32: every third light carried, at a ceiling low enough to engage often: the floor and the walk's reference
+        // take it, the per-light bound does not, and the two claims must hold all the same
+        int missed = 0, overCut = 0, culled = 0, engaged = 0;
         const int n = 24;
-        Span<Vector4> pr = stackalloc Vector4[n]; Span<float> luma = stackalloc float[n];
+        Span<Vector4> pr = stackalloc Vector4[n]; Span<float> luma = stackalloc float[n], ceil = stackalloc float[n];
         for (int t = 0; t < 400; t++)
         {
             var lo = new Vector3(R(), R(), R()); var hi = lo + new Vector3(1f + rng.NextSingle() * 6f, 1f + rng.NextSingle() * 6f, 1f + rng.NextSingle() * 6f);
-            float cut = t % 2 == 0 ? 0.01f : 0.1f;
+            float cut = t % 2 == 0 ? 0.01f : 0.1f, gain = t % 4 < 2 ? 1f : 0.6f;
             float floorI = 0f;
             for (int i = 0; i < n; i++)
             {
                 pr[i] = new Vector4(R() * 2f, R() * 2f, R() * 2f, 2f + rng.NextSingle() * 30f);
                 luma[i] = 0.05f + rng.NextSingle();
+                ceil[i] = i % 3 == 0 ? 0.3f : 0f;
                 Vector3 e = new(pr[i].X, pr[i].Y, pr[i].Z);
                 Vector3 far = Vector3.Max(Vector3.Abs(e - lo), Vector3.Abs(e - hi));
-                floorI = MathF.Max(floorI, BoundImportance(pr[i].W, luma[i], far.LengthSquared(), 0.8f));
+                floorI = MathF.Max(floorI, CarriedImportance(pr[i].W, luma[i], far.LengthSquared(), 0.8f, gain, ceil[i]));
             }
             for (int s = 0; s < 32; s++)
             {
@@ -353,7 +367,9 @@ internal static unsafe partial class AlloyLights
                 for (int i = 0; i < n; i++)
                 {
                     Vector3 e = new(pr[i].X, pr[i].Y, pr[i].Z);
-                    float imp = BoundImportance(pr[i].W, luma[i], Vector3.DistanceSquared(e, p), 0.8f);
+                    float dd = Vector3.DistanceSquared(e, p);
+                    float imp = CarriedImportance(pr[i].W, luma[i], dd, 0.8f, gain, ceil[i]);
+                    if (imp < BoundImportance(pr[i].W, luma[i], dd, 0.8f)) engaged++;
                     float u = BoundImportance(pr[i].W, luma[i], Vector3.DistanceSquared(e, Vector3.Clamp(e, lo, hi)), 0.8f);
                     full = MathF.Max(full, imp);
                     if (u >= floorI) cand = MathF.Max(cand, imp);
@@ -365,12 +381,12 @@ internal static unsafe partial class AlloyLights
                     float u = BoundImportance(pr[i].W, luma[i], Vector3.DistanceSquared(e, Vector3.Clamp(e, lo, hi)), 0.8f);
                     if (u > cut * floorI) continue;
                     culled++;
-                    if (BoundImportance(pr[i].W, luma[i], Vector3.DistanceSquared(e, p), 0.8f) > cut * full) overCut++;
+                    if (CarriedImportance(pr[i].W, luma[i], Vector3.DistanceSquared(e, p), 0.8f, gain, ceil[i]) > cut * full) overCut++;
                 }
             }
         }
-        check.Expect(culled > 100 && missed == 0 && overCut == 0,
-          $"a culled light ({culled} sampled) is under the cut at every point of its froxel ({overCut} not) and the candidates hold the brightest ({missed} missed)");
+        check.Expect(culled > 100 && engaged > 100 && missed == 0 && overCut == 0,
+          $"a culled light ({culled} sampled) is under the cut at every point of its froxel ({overCut} not) and the candidates hold the brightest ({missed} missed), {engaged} carried samples under their ceiling");
 
         // CX-188 budget (light.floor): the per-light perceptual reach cut, the skip rule behind a shorter binned
         // and walked radius. One solved expression, transcribed into the walk and into the build; the pins hold
@@ -472,6 +488,20 @@ internal static unsafe partial class AlloyLights
           && build.Contains("float surfDist = max(length(ev) - min(r, pr.w), 0.0);")
           && FragmentLib.Contains("float CxLightFarFade(float viewDepth, float radius, float rw)"),
           "light.fardist culls distant spheres in the cluster build and fades smoothly in the light walk");
+        check.Expect(FloorAt(0.6f, 0.05f, 0f) == 0.6f && MathF.Abs(FloorAt(0.6f, 0.05f, 1f) - 0.06f) < 1e-6f
+                     && MathF.Abs(FloorAt(0.6f, 0.05f, 0.5f) - 0.33f) < 1e-6f && FloorAt(0.6f, 0.8f, 1f) == 0.6f,
+                     "floorscale 0 keeps the floor as set, 1 scales it by twice the ambient luminance, 0.5 goes halfway");
+        check.Expect(SunKeepAt(0.6f, 0f) == 0f && SunKeepAt(1f, 1f) == 0f && SunKeepAt(0f, 1f) == 1f
+                     && MathF.Abs(SunKeepAt(0.6f, 1f) - 0.4f) < 1e-6f && MathF.Abs(SunKeepAt(0.6f, 0.5f) - 0.2f) < 1e-6f
+                     && SunKeepAt(2f, 1f) == 0f && SunKeepAt(-1f, 1f) == 1f,
+                     "a sun shadow keeps (1 - shadowalpha) of the sun at opacity 1, none at opacity 0, clamped both ways");
+        // ...and v0.17.3's single-tap fog sun shadow (CxVfSunShadow, which skips CxSunShadow) keeps it too: a shaded shaft
+        // keeps the area's share, as P57's fog did through CxSunShadow
+        check.Expect(ShaderSource.Get("cx_vfog_cs.glsl").Contains("return mix(uSunKeep, 1.0, texture(uSunShadow, vec4(uv, float(i), ref)));"),
+                     "the volumetric fog's sun tap keeps uSunKeep of the sun in shadow (shadow.opacity), as the receivers do");
+        string litFs = ShaderStages.Source(AlloyRenderer.ShdLitFs);
+        ShadowRulesSelfCheck(check, litFs);
+        HeadSkinSelfCheck(check, litFs);
 
         // Adaptive per-froxel cap and priority ordering: small rooms stay uncapped, explicit caps are honoured,
         // dense crowds step down monotonically with the quality ladder (>= Med 24) with hysteresis, clamped by
@@ -490,6 +520,22 @@ internal static unsafe partial class AlloyLights
           && EffectiveBinCapFor(12, 500) == Math.Min(12, maxCap) && EffectiveBinCapFor(24, 10) == Math.Min(24, maxCap)
           && EffectiveBinCapFor(SortCap + 8, 500) == maxCap,
           "adaptive bincap is monotonic with quality ladder, has hysteresis, clamps to ClusterCap, and honours explicit caps");
+        // ours: light.bincapauto. Off, light.bincap 0 is every light again, whatever the count and whatever step was on
+        check.Expect(!Lighting.BinCapAuto.Default
+          && AutoBinCap(false, AdaptiveBinCapEnterLo, 0) == 0 && AutoBinCap(false, AdaptiveBinCapEnterHi, AdaptiveBinCapHi) == 0
+          && AutoBinCap(true, AdaptiveBinCapStart, 0) == 0 && AutoBinCap(true, AdaptiveBinCapEnterLo, 0) == Math.Min(AdaptiveBinCapLo, maxCap)
+          && AutoBinCap(true, AdaptiveBinCapEnterHi, 0) == Math.Min(AdaptiveBinCapHi, maxCap)
+          && AutoBinCap(true, AdaptiveBinCapStart, AdaptiveBinCapLo) == Math.Min(AdaptiveBinCapLo, maxCap),
+          "light.bincapauto is off by default, and light.bincap 0 then keeps every light; on, an uncapped build steps down with the count");
+        // ...what a froxel leaves out then: under a cap its N are lamps, the light volume's entries in a run of their own; with
+        // no cap only a froxel past its list drops any, the weakest there (the order is by strength at the player)
+        check.Expect(build.Contains("if ((entry & FLAG_VOL) != 0u && !volRun) { volRun = true; run = n; K = min(K, CAP - n); }")
+          && build.Contains("uint top = base + run, kSlot = n - run;")
+          && build.Contains("bool ranked = uBinCap <= 0 && uint(uLightCount) > CAP && uLightCount <= 65536;")
+          && build.Contains("if (ranked) entry |= Rank(s);")
+          && build.Contains("if ((entry & RANK_MASK) > (uClIdx[base + weakest] & RANK_MASK))")
+          && build.Contains("uint li = entry & idxMask;") && build.Contains("uClIdx[base + k] &= idxMask;"),
+          "a capped froxel keeps N lamps beside the light volume's lights, and a full uncapped one its strongest");
         Vector4[] sPos =
         [
             new(50f, 0f, 0f, 10f),   // 0: distant dim unshadowed
@@ -517,7 +563,10 @@ internal static unsafe partial class AlloyLights
           && sOrd[0] == 5 && sOrd[1] == 3
           && sOrd[2] == 4 && sOrd[3] == 1 && sOrd[4] == 0,
           "light upload packs cube-shadowed lights first, then ambient, then brightest/nearest unshadowed lights, dropping zero-radius entries");
-        log.Info(check.Ok ? "AlloyLights.SelfCheck: passed" : "AlloyLights.SelfCheck: FAILED");
+        // P60: the head skin clause names what the suite now holds as well (P60b: the lamps' compare depth alone moves)
+        log.Info(check.Ok ? "AlloyLights.SelfCheck: passed (with the head skin rule: a part-based head's sun lookup and its lamp compare depths move "
+                          + "shadow.headskin toward the light, the lamps' gates at today's distance, its emi.w mark, the three filters, the receivers and the one declaration pinned)"
+                          : "AlloyLights.SelfCheck: FAILED");
         return check.Ok;
     }
     /// <summary>What the shader is actually running, for the period log -- read where it is USED, not at
@@ -547,6 +596,8 @@ internal static unsafe partial class AlloyLights
         public int LiveBinCap;
         public int[] Order = new int[InitialLights];
         public float[] Key = new float[InitialLights];
+        /// <summary>Per snapshot light, 1 = the light volume may take it: the ambient class, but no carried light.</summary>
+        public byte[] Steady = new byte[InitialLights];
     }
 
     private static LightsGlState _gl = new();
@@ -661,7 +712,7 @@ internal static unsafe partial class AlloyLights
         _tallyFrame = frame % TallyEvery == 0;
         int n = FrameInputs.LightCount;
         if (n * 8 > _stage.Length) _stage = new float[n * 8];
-        if (n > _gl.Order.Length) { _gl.Order = new int[n]; _gl.Key = new float[n]; }
+        if (n > _gl.Order.Length) { _gl.Order = new int[n]; _gl.Key = new float[n]; _gl.Steady = new byte[n]; }
         Vector3 focus = FrameInputs.HasFocus ? FrameInputs.Focus
                       : FrameInputs.HasSceneCam ? FrameInputs.SceneCamPos
                       : FrameInputs.HasCamera ? FrameInputs.CameraPos : Vector3.Zero;
@@ -670,9 +721,11 @@ internal static unsafe partial class AlloyLights
                                FrameInputs.AreaLightSlot.AsSpan(0, n),
                                FrameInputs.AreaLightAmbient.AsSpan(0, n),
                                focus, _gl.Order, _gl.Key, out int cubes);
+        // the volume's texels know no light.carrycap, so a carried light is walked, however still its carrier stands
+        for (int i = 0; i < n; i++) _gl.Steady[i] = FrameInputs.AreaLightAmbient[i] && !FrameInputs.AreaLightCarried[i] ? (byte)1 : (byte)0;
         _gl.Volume = RustHost.LightVolumeStep(FrameInputs.AreaLightId.AsSpan(0, n), FrameInputs.AreaLightPosRange.AsSpan(0, n),
             FrameInputs.AreaLightColor.AsSpan(0, n),
-            System.Runtime.InteropServices.MemoryMarshal.Cast<bool, byte>(FrameInputs.AreaLightAmbient.AsSpan(0, n)),
+            _gl.Steady.AsSpan(0, n),
             ReachUniform, Lighting.TileVolume.V && Lighting.Deferred.V, _gl.Order.AsSpan(0, kept));
         float rmin = float.MaxValue, rmax = 0f, rsum = 0f;
         Span<AreaLightRec> recs = System.Runtime.InteropServices.MemoryMarshal.Cast<float, AreaLightRec>(_stage.AsSpan());
@@ -688,14 +741,17 @@ internal static unsafe partial class AlloyLights
             // the record's spare w is this light's shadow-cube slot (#95), -1 for a light with no cube.
             // Riding the existing pad is what keeps the cube receiver from needing a second buffer keyed
             // the same way -- and the walk already resolved the slot by light identity.
-            d.Slot = RustHost.P18PassLightLightsPackSlotWord(
-                FrameInputs.AreaLightSlot[i], FrameInputs.AreaLightStatic[i],
-                FrameInputs.AreaLightAmbient[i], FrameInputs.AreaLightSetIndex[i]);
+            // The static bit, the set index and the carried bit ride the same lane (PackCode). The carried bit is the
+            // light's own fact, whatever light.carrywrap says: the pass block's uCarry tells the shader what to do with it.
+            bool amb = FrameInputs.AreaLightAmbient[i];
+            d.Slot = PackCode(new LightCode(amb ? FrameInputs.AmbientSlot : FrameInputs.AreaLightSlot[i], FrameInputs.AreaLightStatic[i] && !amb,
+                                            FrameInputs.AreaLightSetIndex[i], FrameInputs.AreaLightCarried[i]));
         }
         _gl.Uploaded = kept;
         _gl.UploadedCubes = cubes;
-        _gl.AdaptiveBinCap = EffectiveBinCapFor(0, kept, _gl.AdaptiveBinCap);
-        _gl.LiveBinCap = EffectiveBinCapFor(0, _gl.Volume.Live, _gl.LiveBinCap);
+        bool stepDown = Lighting.BinCapAuto.V;
+        _gl.AdaptiveBinCap = AutoBinCap(stepDown, kept, _gl.AdaptiveBinCap);
+        _gl.LiveBinCap = AutoBinCap(stepDown, _gl.Volume.Live, _gl.LiveBinCap);
         LastLightCount = kept;
         _radMin = kept > 0 ? rmin : 0f; _radMax = rmax; _radMean = kept > 0 ? rsum / kept : 0f;
     }
@@ -739,6 +795,9 @@ internal static unsafe partial class AlloyLights
             VolLive = _gl.Volume.Baked > 0 ? _gl.Volume.Live + 1 : 0,
             Tally = tally && _tallyFrame ? 1 : 0, ProjX = p00, ProjY = p11, Near = near, Far = far,
             Reach = _binReach, Floor = LightFloor, Gain = _gain * DayDim, LightFar = tally ? Lighting.FarDist.V : 0f,
+            // P32: the build caps a carried light on Gain's curve, now dimmed by DayDim; the cap dims with it, and the
+            // ceiling scales exactly (CxCarryCeil(s a, s c) = s CxCarryCeil(a, c)), so it lands where the walk's does
+            Carry = Lighting.CarryCap.V * DayDim,
             AttenX = _atten.X, AttenY = _atten.Y,
             HotX = Lightmap.Movers.V ? 1f : 0f, HotY = Shadows.CubeDist.V, RelX = boundsOk ? _rel : 0f, RelY = ReachUniform,
             PadX = 2f / Math.Max(vpW, 1), PadY = 2f / Math.Max(vpH, 1),
@@ -769,6 +828,8 @@ internal static unsafe partial class AlloyLights
         pb->WrapN = _wrapN;
         pb->DayDim = DayDim;
         pb->Relevance = new Vector2(_rel, _rel * 2f);
+        // a carried light's two terms: light.carrycap's ceiling, and light.carrywrap's 1 to keep its sphere wrap
+        pb->Carry = new Vector2(Lighting.CarryCap.V, Lighting.CarryWrap.V ? 1f : 0f);
         bool own = !BorrowedTable && viewport[2] == _builtW && viewport[3] == _builtH && near == _builtNear
                    && (far > near ? far : near * 2f) == _builtFar;
         pb->Bounds = own ? 1f : 0f;
@@ -783,18 +844,58 @@ internal static unsafe partial class AlloyLights
     /// radius in pixels below which that disc stands down, and the world distance inside which a fragment is
     /// reported lit outright. Read here so <c>/shadow</c> retunes all three live, like every other knob.</summary>
     internal static float ShadowSoft => _shadowSoft;
-    /// <summary><c>uLocalFloor</c> -- the shadow floor scaled by the area ambient's luminance (a mid-grey
-    /// ambient gives the full floor, a night area a fraction of it, so darkness stays dark). ponytail: a
-    /// luminance scalar, not a per-channel ambient tint; go to a vec3 if a coloured ambient reads wrong.</summary>
+    /// <summary><c>uLocalFloor</c>, which the forward walk, the deferred walk and the bake all read -- the shadow floor
+    /// as set, or scaled toward the area ambient's luminance by <c>shadow.floorscale</c> (a mid-grey ambient keeps
+    /// the full floor, a night area a fraction of it). ponytail: a luminance scalar, not a per-channel ambient tint;
+    /// go to a vec3 if a coloured ambient reads wrong.</summary>
     internal static float ShadowFloor
     {
         get
         {
             var a = FrameInputs.HasAreaAmbient ? FrameInputs.AreaAmbient * AmbientScale : new Vector3(AlloyRenderer.DefaultAmbient);
             float lum = 0.2126f * a.X + 0.7152f * a.Y + 0.0722f * a.Z;
-            return Shadows.Floor.V * Math.Clamp(2f * lum, 0f, 1f);
+            return FloorAt(Shadows.Floor.V, lum, Shadows.FloorScale.V);
         }
     }
+
+    /// <summary>The floor <paramref name="floor"/> under an ambient of luminance <paramref name="lum"/>: unchanged at
+    /// <paramref name="scale"/> 0, times <c>clamp(2 lum, 0, 1)</c> at 1, and the straight blend of the two between.</summary>
+    internal static float FloorAt(float floor, float lum, float scale)
+        => floor * (1f + scale * (Math.Clamp(2f * lum, 0f, 1f) - 1f));
+
+    /// <summary><c>uMoverLift</c> (<c>shadow.dynfloor</c>): the share of a moving caster's debt a lamp keeps back on a
+    /// baked receiver, so that shadow keeps max(shadow.floor, dynfloor) of the lamp, both on the floor's own ambient scale
+    /// (<see cref="ShadowFloor"/>'s). Exactly 0, the debt as before, with dynfloor at or below the floor.</summary>
+    internal static float MoverLift
+    {
+        get
+        {
+            var a = FrameInputs.HasAreaAmbient ? FrameInputs.AreaAmbient * AmbientScale : new Vector3(AlloyRenderer.DefaultAmbient);
+            float lum = 0.2126f * a.X + 0.7152f * a.Y + 0.0722f * a.Z;
+            return MoverLiftAt(Shadows.Floor.V, Shadows.DynFloor.V, lum, Shadows.FloorScale.V);
+        }
+    }
+
+    /// <summary>The lift for <paramref name="floor"/> and <paramref name="dyn"/> under an ambient of luminance
+    /// <paramref name="lum"/>: the bake's channel share is (1 - F) of the lamp with F = <see cref="FloorAt"/> of the floor, so
+    /// scaling the debt by (1 - D) / (1 - F), D the same of dynfloor, leaves D: the lift is 1 minus that scale. 0 with dyn at
+    /// or below the floor, and 0 under a floor of 1, where no debt is owed.</summary>
+    internal static float MoverLiftAt(float floor, float dyn, float lum, float scale)
+    {
+        if (!(dyn > floor)) return 0f;
+        float f = FloorAt(floor, lum, scale), d = FloorAt(MathF.Min(dyn, 1f), lum, scale);
+        return f >= 1f ? 0f : Math.Clamp(1f - (1f - d) / (1f - f), 0f, 1f);
+    }
+
+    /// <summary><c>uSunKeep</c> -- the share of the sun or moon a sun shadow leaves: the engine's live <c>shadowalpha</c>
+    /// (the area's Shadow Opacity, faded at a transition and in a lightning flash) as the stock shadow takes it, times
+    /// <c>shadow.opacity</c>. Every highlight reads it as it is; the night fill rides beside it (<see cref="SunShadowFill"/>).</summary>
+    internal static float SunShadowKeep => SunKeepAt(FrameInputs.ShadowAlpha, Shadows.Opacity.V);
+
+    /// <summary>The share a sun shadow leaves under engine shadow alpha <paramref name="alpha"/> at <c>shadow.opacity</c>
+    /// <paramref name="opacity"/>: <c>opacity (1 - alpha)</c>, both terms clamped to 0..1.</summary>
+    internal static float SunKeepAt(float alpha, float opacity)
+        => Math.Clamp(opacity, 0f, 1f) * (1f - Math.Clamp(alpha, 0f, 1f));
     internal static float ShadowDiscPx => _discPx;
     /// <summary>The penumbra scale -- the light's source radius (<c>/light radius</c>), in world units.</summary>
     internal static float ShadowSource => _srcRadius;
@@ -821,14 +922,14 @@ internal static unsafe partial class AlloyLights
     /// <c>uReach</c>), 0 = the bin cut alone.</summary>
     internal static float ReachUniform => Lighting.ReachFade.V ? _binReach : 0f;
     /// <summary>EXPERIMENT: the most lights a froxel keeps -- the K strongest by the engine's curve at the
-    /// froxel's nearest point times the colour's luma, vanilla's per-object list made per froxel. 0 = all.
-    /// The seam risk is a light dropped in one froxel and kept in its neighbour, which draws a grid edge: the
-    /// weakest kept light must be invisible for the cap to be.</summary>
+    /// froxel's nearest point times the colour's luma, vanilla's per-object list made per froxel. 0 = all, up to
+    /// <see cref="ClusterCap"/>, past which the strongest stay. The seam risk is a light dropped in one froxel and kept
+    /// in its neighbour, a grid edge: the weakest kept light must be invisible for the cap to be.</summary>
     private static int _binCap => Lighting.BinCap.V;
     /// <summary>Light-count thresholds (with enter/exit hysteresis) at which an uncapped (<c>light.bincap 0</c>)
-    /// froxel build steps down its effective per-froxel cap. Stays monotonic with the <c>Quality.Lighting</c> ladder
-    /// (<c>Low=16, Med=24, High/Ultra=0</c>): High/Ultra caps at 32 above 72 lights and 24 above 208 lights, never
-    /// dropping below Medium's 24.</summary>
+    /// froxel build steps down its effective per-froxel cap, with <c>light.bincapauto</c> on alone. Stays monotonic with the
+    /// <c>Quality.Lighting</c> ladder (<c>Low=16, Med=24, High/Ultra=0</c>): High/Ultra caps at 32 above 72 lights and
+    /// 24 above 208 lights, never dropping below Medium's 24.</summary>
     internal const int AdaptiveBinCapStart = 64, AdaptiveBinCapEnterLo = 73, AdaptiveBinCapExitLo = 56;
     internal const int AdaptiveBinCapMid = 192, AdaptiveBinCapEnterHi = 209, AdaptiveBinCapExitHi = 176;
     /// <summary>Adaptive per-froxel caps above each threshold, all within <see cref="SortCap"/> and <see cref="ClusterCap"/>.</summary>
@@ -839,6 +940,12 @@ internal static unsafe partial class AlloyLights
     /// with hysteresis (<paramref name="prevAdaptiveCap"/>) in dense crowds, clamped to <see cref="ClusterCap"/>.</summary>
     internal static int EffectiveBinCapFor(int configuredBinCap, int lightCount, int prevAdaptiveCap = 0)
         => RustHost.P18PassLightLightsEffectiveBinCap(configuredBinCap, lightCount, prevAdaptiveCap, ClusterCap);
+
+    /// <summary>The cap an uncapped (<c>light.bincap 0</c>) build takes for <paramref name="lightCount"/> lights: none
+    /// unless <c>light.bincapauto</c> is <paramref name="on"/>. Off forgets the step it was at, so a switch back on
+    /// starts from the count alone.</summary>
+    internal static int AutoBinCap(bool on, int lightCount, int prevAdaptiveCap)
+        => on ? EffectiveBinCapFor(0, lightCount, prevAdaptiveCap) : 0;
 
     /// <summary>Effective per-froxel light cap for this frame's uploaded rig, shared by the cluster build and
     /// the deferred tile gather.</summary>
@@ -871,8 +978,43 @@ internal static unsafe partial class AlloyLights
     /// <summary>Added to a static light's cube slot in the record's w (GLSL <c>CX_LIGHT_STATIC</c>).</summary>
     internal const float LightStatic = 256f;
     /// <summary>A static light's set index PLUS ONE rides above the static bit in multiples of this (GLSL
-    /// <c>CX_LIGHT_SET</c>); 0 = no set entry. Exact in a float up to 2^24 / 512 = 32768 lights.</summary>
+    /// <c>CX_LIGHT_SET</c>); 0 = no set entry. Every field stays under half of <see cref="LightCarried"/>, so a set
+    /// index runs to <see cref="LightSetMax"/>.</summary>
     internal const float LightSetStride = 512f;
+    /// <summary>The carried bit, 2^23, added over every other field of a carried light's w (GLSL <c>CX_LIGHT_CARRIED</c>):
+    /// the shaders put it under <c>light.carrycap</c> and, with <c>light.carrywrap</c> off, give it no sphere wrap. Read
+    /// as set at half the bit, since a slot of -1 or -2 leaves a carried w just under 2^23; the w stays under 2^24.</summary>
+    internal const float LightCarried = 8388608f;
+    /// <summary>The highest set index a record carries: a slot of 127, the static bit and 512 x (8190 + 1) stay under
+    /// 2^22, half the carried bit. A static light past it rides with no set entry.</summary>
+    internal const int LightSetMax = 8190;
+    /// <summary>A w at or past this, the carried bit taken off, is a static light's (GLSL <c>CxLightIsStatic</c>).</summary>
+    private const int LightStaticMin = 128;
+
+    /// <summary>What a light record's w carries: the cube slot (-2 the ambient class, -1 no cube), whether the light is
+    /// static (in the lightmap pages), its bake-set index (-1 none) and the carried bit.</summary>
+    internal readonly record struct LightCode(int Slot, bool Static, int Set, bool Carried);
+
+    /// <summary>A record's w: the slot, plus <see cref="LightStatic"/> and the set index above it for a static light, plus
+    /// <see cref="LightCarried"/> for the carried bit. Exact in a float: every term is a whole number under 2^24.</summary>
+    internal static float PackCode(LightCode c)
+    {
+        float w = c.Slot;
+        if (c.Static) w += LightStatic + LightSetStride * ((uint)c.Set <= LightSetMax ? c.Set + 1 : 0);
+        return c.Carried ? w + LightCarried : w;
+    }
+
+    /// <summary><see cref="PackCode"/>'s inverse, read the way cx_lightfrag's <c>CxLightCarried</c>, <c>CxLightIsStatic</c>,
+    /// <c>CxLightSet</c> and <c>CxLightSlot</c> read a record; a light that is not static reads set -1.</summary>
+    internal static LightCode UnpackCode(float w)
+    {
+        int code = (int)w;
+        bool carried = code >= (int)LightCarried / 2;
+        if (carried) code -= (int)LightCarried;
+        if (code < LightStaticMin) return new LightCode(code, false, -1, carried);
+        int set = (code - LightStaticMin) / (int)LightSetStride - 1;
+        return new LightCode(code - (int)LightStatic - (int)LightSetStride * (set + 1), true, set, carried);
+    }
 
     /// <summary>The local-light cube receiver. Composed BEFORE <see cref="FragmentLib"/> because the
     /// per-light loop in there calls it; the cubes come from <see cref="CasterPass"/>, six faces per light in

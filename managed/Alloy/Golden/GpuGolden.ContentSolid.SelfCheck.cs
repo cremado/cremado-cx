@@ -16,7 +16,7 @@ internal static partial class GpuGolden
         string cut = Function(ShaderSource.Get("cx_ownlit_synth.glsl"), "bool CxSolidCut(");
         check.Expect(cut.Length > 0, "cx_ownlit_synth declares CxSolidCut");
         if (cut.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 1)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 1)
                                            + "int uSolid;\n" + Declaration(head, "CX_SOLID_ALPHA") + cut + """
                                            void main()
                                            {

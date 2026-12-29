@@ -488,6 +488,7 @@ pub fn caster_stage_copy_dyn_src(
 }
 
 /// Batched audit of dynamic source copy against staged source (`CasterPass.AuditDynamicSource`).
+/// Bit 0 of the set word is the dynamic half; the bits above it name views the caster sits out (`CasterGather.SetWord`).
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
     requires
         staged_n <= src.len(),
@@ -520,7 +521,7 @@ pub fn caster_stage_audit_dyn_src(
             verus_builtin::decreases(staged_n - d);
         });
         let rec = src[d];
-        if rec.set_flag != 0u32 && rec.index_count != 0u32 {
+        if (rec.set_flag & 1u32) != 0u32 && rec.index_count != 0u32 {
             want += 1;
         }
         d += 1;
@@ -542,7 +543,7 @@ pub fn caster_stage_audit_dyn_src(
             verus_builtin::decreases(dyn_m - k);
         });
         let rec = dst[k];
-        if rec.set_flag == 0u32 {
+        if (rec.set_flag & 1u32) == 0u32 {
             extra += 1;
         } else if rec.index_count != 0u32 {
             dyn_count += 1;

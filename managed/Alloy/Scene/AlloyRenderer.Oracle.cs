@@ -14,6 +14,30 @@ namespace CX.Alloy;
 
 public sealed unsafe partial class AlloyRenderer
 {
+    /// <summary>Holds our fork's rules to upstream's, under which the recorded tables of the seats, the stage, the order and the batches were
+    /// made: what casts, who waits for its picture, who draws at full detail, how near a wash is drawn. Each has checks of its own. Answers
+    /// what puts them back.</summary>
+    internal static Action UpstreamRulesForCheck()
+    {
+        var was = (Shadows.FadeCast.V, Shadows.MeshFlags.V, Weather.CoverAll.V, Lod.Creatures.Boot, Renderer.WashTie.V, _recorded.On);
+        (Shadows.FadeCast.V, Shadows.MeshFlags.V, Weather.CoverAll.V, Lod.Creatures.Boot, Renderer.WashTie.V, _recorded.On)
+            = (true, Shadows.MeshFlagsOff, false, false, false, true);
+        return () => (Shadows.FadeCast.V, Shadows.MeshFlags.V, Weather.CoverAll.V, Lod.Creatures.Boot, Renderer.WashTie.V, _recorded.On) = was;
+    }
+
+    /// <summary>Lets the rules of ours that have no setting (<see cref="RecordedState"/>) back in, for a scene that is held to upstream's
+    /// and asks after one of them. Answers what holds them again.</summary>
+    internal static Action OurRulesForCheck()
+    {
+        bool was = _recorded.On;
+        _recorded.On = false;
+        return () => _recorded.On = was;
+    }
+
+    /// <summary>The bytes of a draw record that upstream has. Our fork closes it with a vec4 of its own (<see cref="DrawRecordBlock.Occ"/>),
+    /// which no recorded table knows.</summary>
+    private const int UpstreamRecordBytes = (DrawFloats - 4) * sizeof(float);
+
     /// <summary>The draw seats as <see cref="SeatOracle"/> reads them: every column a seat has, the books of the table, its
     /// lists in their order, the draw order and the two grids' answers. The first <see cref="Window"/> rows are put aside
     /// and blank while it is held, and go back at <see cref="Dispose"/>.</summary>
@@ -38,6 +62,7 @@ public sealed unsafe partial class AlloyRenderer
         private readonly long[] _from;
         private readonly int _enrolled = _enrollGen;
         private readonly int[] _into = new int[MaxOwned];
+        private readonly Action _ourRules;
 
         /// <summary>Columns named like a seat's that <see cref="Declare"/> neither lists nor leaves out by name.</summary>
         internal readonly List<string> Unclaimed = [];
@@ -61,10 +86,12 @@ public sealed unsafe partial class AlloyRenderer
             _contentSpill.LastFreeSerial = -1;
             _ = _churn.Note();
             _from = Clocks();
+            _ourRules = UpstreamRulesForCheck();
         }
 
         public void Dispose()
         {
+            _ourRules();
             DbTableRestore(_table);
             for (int k = 0; k < _columns.Count; k++) _aside[k].CopyTo(_columns[k].At(0, Window));
             AreaGrid.Begin();
@@ -95,7 +122,7 @@ public sealed unsafe partial class AlloyRenderer
             Add(nameof(_recTexStamp), _recTexStamp, As.Int); Add(nameof(_recSlotMask), _recSlotMask, As.Int);
             Add(nameof(_dBox), _dBox, As.Float); Add(nameof(_dSph), _dSph, As.Float); Add(nameof(_dCastSph), _dCastSph, As.Float);
             Add(nameof(_dCastSlack), _dCastSlack, As.Float); Add(nameof(_dData), _dData, As.Float);
-            string[] others = [nameof(_oDpBase), nameof(_oDpN), nameof(_oDanglyMovedAt), nameof(_oDanglyAcc)];
+            string[] others = [nameof(_oDpBase), nameof(_oDpN), nameof(_oDanglyMovedAt), nameof(_oDanglyAcc), nameof(_oWashLift), nameof(_oCastOnly)];
             foreach (FieldInfo f in typeof(AlloyRenderer).GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
                 if (f.Name.Length > 2 && f.Name.StartsWith("_o", StringComparison.Ordinal) && char.IsUpper(f.Name[2])
                     && !others.Contains(f.Name) && !_columns.Exists(c => c.Name == f.Name)) Unclaimed.Add(f.Name);
@@ -188,6 +215,7 @@ public sealed unsafe partial class AlloyRenderer
             for (int i = 0; i < rows; i++)
             {
                 Span<byte> row = c.At(i, 1);
+                if (c.Name == nameof(_dData)) row = row[..UpstreamRecordBytes];
                 said?.Append("  ").Append(i).Append(':');
                 if (c.As == As.Gate) { Gate(in _gate[i]); said?.Append('\n'); continue; }
                 int size = c.As == As.Int ? c.Size : 4;

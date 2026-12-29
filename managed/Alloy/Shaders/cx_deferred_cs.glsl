@@ -41,6 +41,9 @@ vec2 cxPixel;
 // because the pixel does lie inside its own froxel -- which is what the build's bounds assume.
 #define CX_CLUSTER_XY ((cxPixel - uTile.xy) / uTile.zw)
 #define CX_CLUSTER_FRAG
+// shadow.headskin (#454): a head pixel's lamp lookups move toward the light, as the forward stage moved them
+#define CX_HEADSKIN 1
+uniform float uHeadSkin;
 
 #include "cx_pass.glsl"
 #include "cx_ssr.glsl"
@@ -127,7 +130,8 @@ shared vec4 sTilePosR[CX_TILE_CAP];
 shared uvec2 sTileLinRW[CX_TILE_CAP];
 /// Precomputed reciprocal reach-fade span 1 / (rw * 0.3), or 0 when rw is unbounded.
 shared float sTileInvFade[CX_TILE_CAP];
-/// Packed metadata per tile light: bits 0..14 = slot + 16, bit 15 = static flag, bits 16..31 = fp16 importance luma.
+/// Packed metadata per tile light: bits 0..13 = slot + 16, bit 14 = carried (P31; never a film static), bit 15 = static
+/// flag, bits 16..31 = fp16 importance luma.
 shared uint sTileMeta[CX_TILE_CAP];
 /// The list's compacted runs: [0, sLive) live lights, [sLive, sN) cold statics; Walk also partitions candidates at sLiveCand / sColdCand.
 shared uint sLive, sN;
@@ -652,6 +656,12 @@ vec3 CxFilmStaticsCached(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float c
     return acc * uDayDim;
 }
 #else
+/// P31: cx_lightfrag's CxCarryImp off the cache's carried bit, so a carried light's share sits under light.carrycap.
+float CxTileCarryImp(float v, uint meta)
+{
+    return (meta & 0x4000u) != 0u ? CxCarryCeil(uFalloff.x * v, uCarry.x) / max(uFalloff.x, 1e-8) : v;
+}
+
 /// Importance helper reading cached tile light (`sTilePosR.xyz`, `sTilePosR.w = 1/R^2`, `sTileMeta`).
 float CxTileImpCached(uint k, vec3 worldPos, vec2 at, float r2, float impSpan)
 {
@@ -668,7 +678,7 @@ float CxTileImpCached(uint k, vec3 worldPos, vec2 at, float r2, float impSpan)
     if (f2 >= 1.0 || f2 > r2) return 0.0;
     float fade = 1.0 - f2;
     if (impSpan > 0.0) fade *= min((r2 - f2) * impSpan, 1.0);
-    return fade / (at.x + at.y * f2) * imp;
+    return CxTileCarryImp(fade / (at.x + at.y * f2), meta) * imp;
 }
 
 /// Deferred tile walk over the group's pre-linearized shared cache (CX_NO_HOT, CX_SHADOW_SOURCE).
@@ -724,7 +734,8 @@ vec3 CxClusteredLightLmCached(vec3 worldPos, vec3 N, vec3 V, float viewDepth, fl
         uint meta = sTileMeta[k];
 #endif
         bool isStatic = (meta & 0x8000u) != 0u;
-        int slot = int(meta & 0x7fffu) - 16;
+        bool carried = (meta & 0x4000u) != 0u;
+        int slot = int(meta & 0x3fffu) - 16;
         bool inPages = isStatic && baked > 0.5;
         bool mirror = inPages && glossy;
         if (inPages && !mirror) continue;
@@ -740,7 +751,8 @@ vec3 CxClusteredLightLmCached(vec3 worldPos, vec3 N, vec3 V, float viewDepth, fl
         vec3 L = d * invD;
         if (mirror && dot(R, L) < 1.0 - 2.0 * rough) continue;
         float ndlRaw = dot(N, L);
-        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        // P31, as CxPointLight: no sphere wrap for a carried light with light.carrywrap off
+        float wWrap = max(uWrap <= 0.0 || (carried && uCarry.y <= 0.0) ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
         float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
         float ndlCut = cxFragNormal ? 0.0 : -CX_SOFTEN;
         if (!(tWrap > ndlCut) && cxTransl <= 0.0 && slot != -2) continue;
@@ -752,7 +764,7 @@ vec3 CxClusteredLightLmCached(vec3 worldPos, vec3 N, vec3 V, float viewDepth, fl
         {
             float imp = unpackHalf2x16(meta >> 16u).x;
             float impFade = impSpan > 0.0 ? rFade * clamp((r2 - f2) * impSpan, 0.0, 1.0) : rFade;
-            float share = (impFade * invDen * imp) * invRelMax;
+            float share = (CxTileCarryImp(impFade * invDen, meta) * imp) * invRelMax;
             if (uRelevance.x > 0.0)
             {
                 relW = smoothstep(uRelevance.x, uRelevance.y, share);
@@ -769,6 +781,7 @@ vec3 CxClusteredLightLmCached(vec3 worldPos, vec3 N, vec3 V, float viewDepth, fl
             att += cxLod * uHot.x * fade * t * t / at.x;
         }
         att = max(att, 0.0);
+        if (carried) att = CxCarryCeil(att, uCarry.x);   // P31: light.carrycap, as CxPointLight
         vec2 lrw0 = unpackHalf2x16(pLinRW.x);
         vec3 c = vec3(lrw0, lrw1.x) * relW;
         if (slot == -2) { if (!inPages) { acc += c * att; cxAmbWalk += c * att; } continue; }
@@ -989,7 +1002,7 @@ void main()
         bool isStatic = CxLightIsStatic(w);
         int slot = CxLightSlot(w);
         float imp = dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114)) * farW;
-        pMeta = uint(clamp(slot + 16, 0, 0x7fff)) | (isStatic ? 0x8000u : 0u)
+        pMeta = uint(clamp(slot + 16, 0, 0x3fff)) | (CxLightCarried(w) ? 0x4000u : 0u) | (isStatic ? 0x8000u : 0u)
               | (packHalf2x16(vec2(min(imp, 65504.0), 0.0)) << 16u);
         vec3 dv = e - clamp(e, lo, hi);
         float fMin2 = dot(dv, dv) * invRR;
@@ -1006,8 +1019,10 @@ void main()
             pNearImp = f1 * 1.001;
             vec3 fv = max(abs(e - lo), abs(e - hi));
             float fMax2 = dot(fv, fv) * invRR;
+            // the floor is a LOWER bound, so a carried light gives it the capped curve the walk ranks it by (P31);
+            // the near bound above stays uncapped, which only ever keeps more
             float f0 = fMax2 < 1.0 && fMax2 <= r2
-                ? (1.0 - fMax2) * (uReach > 0.0 ? min((r2 - fMax2) / (r2 * 0.3), 1.0) : 1.0) / (at.x + at.y * fMax2) * imp
+                ? CxCarryImp((1.0 - fMax2) * (uReach > 0.0 ? min((r2 - fMax2) / (r2 * 0.3), 1.0) : 1.0) / (at.x + at.y * fMax2), w) * imp
                 : 0.0;
             uint f0Bits = f0 > 0.0 ? floatBitsToUint(f0) : 0u;
             if (lane < sLive) atomicMax(sLiveFloorBits, f0Bits);
@@ -1152,6 +1167,9 @@ void main()
             cxModern = (g.flags & CX_GB_STOCKLOBE) != 0u ? 0.0 : 1.0;
             cxRecvShadow = (g.flags & CX_GB_NOSHADOW) != 0u ? 0.0 : 1.0;
             cxFragNormal = (g.flags & CX_GB_NORMALMAP) != 0u;
+            // shadow.headskin (#454): a head pixel's lamp lookups, by its draw record's head mark (AlloyRenderer.HeadSkinEmi), which
+            // the lit stage reads too: G0's flag byte has no bit left for it (never baked: no film pass)
+            cxHeadSkin = uDraw[g.slot].emi.w < -1.5 ? uHeadSkin : 0.0;
             cxTransl = 1.0 - clamp(uDraw[g.slot].rot.w, 0.0, 1.0);
             CxGbufFade(texelFetch(uGb2, p, 0).r, g);
             cxSurfFade = g.surfFade;

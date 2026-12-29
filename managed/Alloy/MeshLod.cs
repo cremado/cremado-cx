@@ -9,13 +9,17 @@ internal static class Lod
 {
     internal static readonly KnobGroup G;
     internal static readonly Knob<float> Px1, Px2, Bias, SmallPx, HlodDist, CharPx1, CharPx2;
-    internal static readonly Knob<bool> Hlod, Leaves, Chars, PlayerFull;
+    internal static readonly Knob<bool> Hlod, Leaves, Chars, PlayerFull, Creatures;
 
     private static void OnCharLodChanged()
     {
         CasterPass.ListChanged();
         CasterPass.ShadowInvalidate();
     }
+
+    /// <summary>Does a distant character draw a simplified mesh on screen? <c>lod.chars</c>, unless <c>lod.creatures</c> keeps every
+    /// creature, and what it wears or holds, whole. The shadow views go by <c>lod.chars</c> alone.</summary>
+    internal static bool CharsDraw => Chars.V && !Creatures.Boot;
 
     static Lod()
     {
@@ -63,6 +67,15 @@ internal static class Lod
         CharPx2 = G.Slider("charpx2", "Character lowest detail below", 5f, 250f, 5f, 10f, "px", Tier.Advanced,
                            help: "Character parts smaller than this on screen use the simplest version. Sizes in between use medium detail.")
                    .Ladder(Quality.Detail, 30f, 20f, 10f, 5f).AllowServer();
+        // Fork (#474 "eye still wrong", #476 "still weird shadow in the hat", 12-13): a creature and everything it wears or
+        // holds keeps its full mesh on screen (CharsDraw), upstream's own way of leaving characters whole. Read when the game starts.
+        Creatures = G.Toggle("creatures", "creatures", true, Tier.ChatOnly, Effect.Restart,
+                             help: "Creatures, and everything they wear or hold, draw their full mesh on screen at every distance. "
+                                 + "The simplified copies keep a model's shape but move the corners its painting hangs on: "
+                                 + "at a normal zoom a character's eyes slid up over a squashed iris and a hat's band broke "
+                                 + "where the crown cut into it. Walls, floors and props still simplify with distance, and "
+                                 + "shadows still use the simplified copies. Off = lod.chars decides, as v0.19.0 draws them. "
+                                 + "Read when the game starts.");
         PlayerFull.ShowIf = static () => Chars.V;
         CharPx1.ShowIf = static () => Chars.V;
         CharPx2.ShowIf = static () => Chars.V;
@@ -113,15 +126,15 @@ internal static class MeshLod
     internal static int Level(float r, float dist, float scale)
         => RustHost.P19AsyncLodLevel(r, dist, scale, Lod.Px1.V, Lod.Px2.V, Lod.Bias.V);
 
-    /// <summary>The detail level for a character (or worn/attached gear) part. Honors <c>lod.chars</c> and
-    /// <c>lod.playerfull</c>, falling back to LOD 0 when disabled or non-finite.</summary>
+    /// <summary>The detail level a character (or worn/attached gear) part draws at. Honors <c>lod.chars</c> under
+    /// <c>lod.creatures</c>, and <c>lod.playerfull</c>, falling back to LOD 0 when disabled or non-finite.</summary>
     internal static int CharacterLevel(float r, float dist, float scale, bool isPlayer)
-        => RustHost.P19AsyncLodCharacterLevel(r, dist, scale, Lod.Chars.V, Lod.PlayerFull.V, isPlayer,
+        => RustHost.P19AsyncLodCharacterLevel(r, dist, scale, Lod.CharsDraw, Lod.PlayerFull.V, isPlayer,
                                               Lod.CharPx1.V, Lod.CharPx2.V, Lod.Bias.V);
 
     /// <summary>Effective GPU cull LOD thresholds for world and character draws, divided by <c>lod.bias</c>.</summary>
     internal static RustMeshLodCullThreshOut CullThresholds()
-        => RustHost.P19AsyncLodCullThresholds(On, Lod.Px1.V, Lod.Px2.V, Lod.Chars.V, Lod.PlayerFull.V,
+        => RustHost.P19AsyncLodCullThresholds(On, Lod.Px1.V, Lod.Px2.V, Lod.CharsDraw, Lod.PlayerFull.V,
                                               Lod.CharPx1.V, Lod.CharPx2.V, Lod.Bias.V);
 
     /// <summary>The two bound thresholds a SHADOW view's detail pick compares a caster against:
@@ -256,13 +269,14 @@ internal static class MeshLod
                      && Lod.CharPx2.RungValue(0) == 30f && Lod.CharPx2.RungValue(1) == 20f
                      && Lod.CharPx2.RungValue(2) == 10f && Lod.CharPx2.RungValue(3) == 5f,
           "lod.chars / lod.playerfull / lod.charpx1 / lod.charpx2 defaults or ladder rungs drifted");
-        bool sChars = Lod.Chars.V, sPlayerFull = Lod.PlayerFull.V;
+        bool sChars = Lod.Chars.V, sPlayerFull = Lod.PlayerFull.V, sCreatures = Lod.Creatures.Boot;
         float sCharPx1 = Lod.CharPx1.V, sCharPx2 = Lod.CharPx2.V;
         sPx1 = Lod.Px1.V; sPx2 = Lod.Px2.V; sBias = Lod.Bias.V;
         sMaster = Lod.G.Master is { V: true };
         if (Lod.G.Master != null) Lod.G.Master.V = true;
         Lod.Px1.V = 550f; Lod.Px2.V = 240f; Lod.Bias.V = 1f;
         Lod.Chars.V = true; Lod.PlayerFull.V = true; Lod.CharPx1.V = 60f; Lod.CharPx2.V = 25f;
+        Lod.Creatures.Boot = false;
         check.Expect(Lod.PlayerFull.ShowIf != null && Lod.PlayerFull.ShowIf()
                      && Lod.CharPx1.ShowIf != null && Lod.CharPx1.ShowIf()
                      && Lod.CharPx2.ShowIf != null && Lod.CharPx2.ShowIf(),
@@ -276,6 +290,13 @@ internal static class MeshLod
         RustMeshLodCullThreshOut ct = CullThresholds();
         check.Expect(ct.LodPx1 == 550f && ct.LodPx2 == 240f && ct.CharLodPx1 == 60f && ct.CharLodPx2 == 25f && ct.PlayerFull == 1,
           "CullThresholds exports active world, character, and player-full values");
+        // Fork (#474, #476): lod.creatures holds every character at its base run on screen; the shadow views ask lod.chars
+        Lod.Creatures.Boot = true;
+        ct = CullThresholds();
+        check.Expect(!Lod.CharsDraw && CharacterLevel(1f, 60f, 540f, isPlayer: false) == 0 && ct.CharLodPx1 == 0f && ct.CharLodPx2 == 0f
+                     && ct.LodPx1 == 550f && Level(1f, 20f, 540f) == 2 && Lod.Creatures.Default,
+          "lod.creatures=1 (the default) keeps every character at full detail on screen and leaves the world's models alone");
+        Lod.Creatures.Boot = false;
         Lod.PlayerFull.V = false;
         check.Expect(CharacterLevel(1f, 20f, 540f, isPlayer: true) == 1 && CullThresholds().PlayerFull == 0,
           "lod.playerfull=0 applies character thresholds to the player");
@@ -293,6 +314,7 @@ internal static class MeshLod
         if (Lod.G.Master != null) Lod.G.Master.V = sMaster;
         Lod.Px1.V = sPx1; Lod.Px2.V = sPx2; Lod.Bias.V = sBias;
         Lod.Chars.V = sChars; Lod.PlayerFull.V = sPlayerFull; Lod.CharPx1.V = sCharPx1; Lod.CharPx2.V = sCharPx2;
+        Lod.Creatures.Boot = sCreatures;
 
         log.Info(check.Ok ? "MeshLod.SelfCheck: passed" : "MeshLod.SelfCheck: FAILED");
         return check.Ok;

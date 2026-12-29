@@ -45,7 +45,7 @@ internal static partial class GpuGolden
         string wrap = Function(lf, "float CxWrap(");
         check.Expect(wrap.Length > 0, "cx_lightfrag declares CxWrap");
         if (wrap.Length == 0) return null;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 1) + Declaration(lf, "CX_SOFTEN")
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 1) + Declaration(lf, "CX_SOFTEN")
             + "bool cxFragNormal = false;\n" + wrap + """
             void main()
             {
@@ -61,18 +61,23 @@ internal static partial class GpuGolden
         return got;
     }
 
-    /// <summary>The prefix a <c>CxSunLight</c> stage compiles against: a white sun along +Z, no wrap,
-    /// and the shipped softening, translucence and sun functions. Empty when the library lost one.</summary>
+    /// <summary>The prefix a <c>CxSunLight</c> stage compiles against: a white sun along +Z, no wrap, the shipped softening,
+    /// translucence and sun functions, and the shipped <c>CxSunFill</c> over the fill word the sun's pass block carries,
+    /// 0 (<see cref="PassBlock.SunFill"/>). Empty when the library lost one.</summary>
     private static string SunStage(string lf)
     {
         string wrap = Function(lf, "float CxWrap("), sun = Function(lf, "vec3 CxSunLight("), through = Function(lf, "vec3 CxTranslucent(");
-        if (wrap.Length == 0 || sun.Length == 0 || through.Length == 0) return "";
+        // P57b (the P57 review's a1): CxSunLight calls CxSunFill (cx_pass.glsl) since P57; the stage has no pass block (its
+        // own constants stand in for the block's members), so the fill word is a constant at the sun's value
+        string fill = Function(ShaderSource.Get("cx_pass.glsl"), "float CxSunFill(");
+        if (wrap.Length == 0 || sun.Length == 0 || through.Length == 0 || fill.Length == 0) return "";
         return Declaration(lf, "CX_SOFTEN") + """
             const vec3 uAreaDiffuse = vec3(1.0), uAreaDir = vec3(0.0, 0.0, 1.0);
             const float uWrapN = 0.0;
+            const int uSceneEnv = 0;
             bool cxFragNormal = false;
             float cxTransl = 0.0;
-            """ + wrap + through + sun;
+            """ + fill + wrap + through + sun;
     }
 
     /// <summary>The fixed march every displacement case takes: the parallax golden's first coordinate, frame and eye.</summary>
@@ -87,7 +92,7 @@ internal static partial class GpuGolden
         string steps = Function(ShaderSource.Get("cx_ownlit_head.glsl"), "float CxDisplaceCap(");
         check.Expect(march.Length > 0 && steps.Length > 0, "cx_ownlit_synth declares CxDisplace and cx_ownlit_head CxDisplaceCap");
         if (march.Length == 0 || steps.Length == 0) return null;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + steps
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + steps
             + $"float cxH(vec2 p) {{ return {HeightGlsl}; }}\n"
             + $"#define CX_GOLD_QUALITY {quality}\n#define textureGrad(t, p, a, b) vec4(cxH(p))\n" + march + CaseBlocks(2, 2) + """
             void main()
@@ -110,7 +115,7 @@ internal static partial class GpuGolden
         string fade = Function(ShaderSource.Get("cx_lightfrag.glsl"), "float CxSurfFadeFor(");
         check.Expect(fade.Length > 0, "cx_lightfrag declares CxSurfFadeFor");
         if (fade.Length == 0) return null;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n#define CxSurfFadeOf(a) 7.0\n" + fade + CaseBlocks(1, 1) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n#define CxSurfFadeOf(a) 7.0\n" + fade + CaseBlocks(1, 1) + """
             void main()
             {
                 uint i = gl_WorkGroupID.x;

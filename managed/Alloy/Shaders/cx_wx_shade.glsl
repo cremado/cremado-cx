@@ -24,12 +24,13 @@ vec4 CxWxShade(int kind, float cov, vec3 scatter, vec3 behind)
 
 #ifdef CX_WX_LAMPS
 /// One lamp's light on a drop at P: the lamp's own curve and reach, from wherever it stands, since a drop has no
-/// surface to turn away from it. Zero past the reach the builder gave the lamp.
-vec3 CxWxLamp(vec4 pr, vec3 col, vec3 P)
+/// surface to turn away from it. Zero past the reach the builder gave the lamp. `carried` is the record's carried bit:
+/// a drop by a torch's carrier takes light.carrycap's ceiling, as the carrier does.
+vec3 CxWxLamp(vec4 pr, vec3 col, vec3 P, bool carried)
 {
     vec3 c, L; float att, f2, ndlRaw, ndl;
     vec3 N = normalize(pr.xyz - P + vec3(0.0, 0.0, 1e-4));
-    if (!CxPointLight(pr, col, P, N, c, L, att, f2, ndlRaw, ndl)) return vec3(0.0);
+    if (!CxPointLight(pr, col, P, N, carried, c, L, att, f2, ndlRaw, ndl)) return vec3(0.0);
     return c * att;
 }
 
@@ -48,7 +49,7 @@ vec3 CxWxLampsDir(vec3 P, float viewDepth, out vec3 dir)
         uint li = CxListIdx(cl, k);
         vec4 pr = uLights[li * 2u];
         vec4 cs = uLights[li * 2u + 1u];
-        vec3 l = CxWxLamp(pr, cs.rgb, P);
+        vec3 l = CxWxLamp(pr, cs.rgb, P, CxLightCarried(int(cs.w)));
         if (dot(l, l) <= 0.0) continue;
         int slot = CxLightSlot(int(cs.w));
         if (slot >= 0)

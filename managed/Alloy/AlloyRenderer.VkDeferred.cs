@@ -332,6 +332,7 @@ public sealed unsafe partial class AlloyRenderer
         t.Rect = new Int4(viewport[0], viewport[1], viewport[2], viewport[3]);
         t.ShSize = new Int2(g.Rw, g.Rh);
         (t.ShRes, t.LightCount, t.Tiles) = (g.Div, g.ShadowLights, g.ShadowTiles);
+        t.HeadSkin = Shadows.HeadSkin.V;
     }
 
     /// <summary>Stage <paramref name="st"/> of slot <paramref name="slot"/> filled, staged and bound for this frame, the walk

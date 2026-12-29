@@ -271,6 +271,9 @@ public sealed unsafe partial class CasterPass : IExtenderService
         // The sun is the only view with an exterior precondition. The cubes light interiors -- which is where
         // the AC lives (torchlight occluded by walls) -- so they must NOT sit behind this gate.
         bool sun = FrameInputs.HasSun && FrameInputs.HasCamera && !FrameInputs.Interior;
+        // Our fork (2026-12-28): the overhead sky view looks straight down and asks only for the outdoors. Behind the sun's gate a
+        // session begun outdoors at night, which has seen no downward light yet, had no shade under cover until the morning.
+        bool outdoors = FrameInputs.HasCamera && !FrameInputs.Interior;
         if (!sun && !_noSunLogged)
         {   // interiors have no sun: a normal state, not a fault. HasSun latches for the SESSION, so the
             // interior test is what stops an interior sampling the last exterior's cascades -- the stamp then
@@ -305,7 +308,8 @@ public sealed unsafe partial class CasterPass : IExtenderService
         bool sunLit = sun && FrameInputs.HasAreaDiffuse && MathF.Max(FrameInputs.AreaDiffuse.X, MathF.Max(FrameInputs.AreaDiffuse.Y, FrameInputs.AreaDiffuse.Z)) > SunDarkBelow;
         if (sunLit && _was.SunDark) _invalidate = true;
         _was.SunDark = !sunLit;
-        if (sunLit || (_cubeLights > 0 && FrameInputs.LocalLightCount > 0) || (FrameInputs.HasCamera && Weather.CoverWanted) || LightmapBake.WantsGather)
+        if (sunLit || (_cubeLights > 0 && FrameInputs.LocalLightCount > 0) || (FrameInputs.HasCamera && Weather.CoverWanted) || LightmapBake.WantsGather
+            || (outdoors && SkyOwed))
         {
             AlloyRenderer.Step("shadow bracket: caster programs and the gather staging");
             if (onVk) _gStaged = GatherStage();
@@ -335,7 +339,7 @@ public sealed unsafe partial class CasterPass : IExtenderService
                     coverRan = CoverPass(focus, FrameInputs.HasCamera);
                     break;
                 case PassId.SkyMap:
-                    skyRan = SkyPass(sun);
+                    skyRan = SkyPass(outdoors);
                     break;
             }
         }
@@ -522,6 +526,7 @@ public sealed unsafe partial class CasterPass : IExtenderService
                    // SL1: the per-frame staged-word rewrite walks the refresh's visited set, and one frame in
                    // StageAuditEvery re-reads every staged draw to prove it missed nothing.
                    $", staged-word audit {_gAudits} of {_frames} frames, {_gStaleWords} stale (must be 0)" +
+                   DynLogReadout() +
                    $", {CountSkinned()} posed casters live" +
                    // The cutout casters: env-mapped materials the engine calls opaque without ever reading
                    // their diffuse alpha, so their depth draw runs the same 0.2 discard the colour pass does.

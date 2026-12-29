@@ -321,6 +321,10 @@ public static unsafe partial class EngineLayout
     public static readonly int CreatureIsAssociate = Field<int>("CNWCCreature", "isAssociate");
     /// <inheritdoc cref="CreatureIsAssociate"/>
     public static readonly int CreatureMasterId = Field<uint>("CNWCCreature", "masterId");
+    /// <summary>CNWCCreature: non-zero while polymorphed, when the game refuses to change what it wears
+    /// (<c>PerformToggleEquip</c>, Linux @0x7286c0). <c>SetIsPolymorphed</c> writes it: Linux @0x727490 <c>+0x428</c>, Windows
+    /// rva 0x80a700 <c>+0x408</c>.</summary>
+    public static readonly int CreaturePolymorphed = Field<int>("CNWCCreature", "polymorphed");
     /// <summary>CPanelQuickBar: its 36 <c>CGuiQuickButton</c>s (three sets of 12) laid inline from <see cref="QuickbarButtons"/>,
     /// <see cref="QuickbarButtonStride"/> apart. <c>SetButton_Item</c> (Linux @0x6b1ab0 <c>slot*0x328 + 0xf8</c>, Windows rva
     /// 0x86b3d0 <c>slot*0x2c8 + 0xf0</c>); <c>UpdateItemButtons</c> stops at <c>+0x7298</c> (36 × 0x328 + 0xf8), and both
@@ -355,6 +359,17 @@ public static unsafe partial class EngineLayout
     public static readonly int QuickButtonCommandLabel = Field<CX.Engine.ExoStringRec>("CGuiQuickButton", "commandLabel");
     /// <summary>CPanelQuickBar's send gate: <c>SendButtonUpdateToServer</c> returns at 0 (the server's own set zeroes it around its writes).</summary>
     public static readonly int QuickbarSendGate = Field<int>("CPanelQuickBar", "sendGate");
+    /// <summary>CGuiInGame -&gt; the stock <c>CGuiCompassPanel*</c>, null while the server has the compass switched off:
+    /// <c>ShowCompass</c> (Linux @0x6724f0, Windows rva 0x6fb490) news it here when null, <c>HideCompass</c> (@0x6709b0, rva 0x6f9060)
+    /// deletes it and stores null, on both builds.</summary>
+    public static readonly int GuiInGameCompass = Field<IntPtr>("CGuiInGame", "compass");
+    /// <summary>CGuiCompassPanel: the view its card turns in, a <c>CGuiViewport</c> made in place as <c>Viewport_Compass</c> by
+    /// <c>ShowCompass</c>. <c>CGuiCompassPanel::Reposition</c> (Linux @0x673780 <c>+0xf8</c>, Windows rva 0x6fa4b0 <c>+0xf0</c>) gives it
+    /// (GUI width - 80, 56, 80, 75) each time the panel comes up.</summary>
+    public static readonly int CompassPanelView = Field<CX.Engine.CGuiViewport>("CGuiCompassPanel", "viewport", embedded: true);
+    /// <summary>CPanelQuickBar's allocation, <c>CGuiInGame::Initialize</c>'s <c>operator new</c> (Linux 0x72a8, Windows 0x6520, the
+    /// same number each deleting destructor frees).</summary>
+    public static readonly int SizeOfQuickbarPanel = Field("CPanelQuickBar", "sizeof");
     /// <summary>CGuiObject flags; bit 0 = disabled, which <c>CGuiButton::HandleLMouseDown</c> refuses on (<c>+8</c>, both builds).</summary>
     public static readonly int GuiObjectFlags = Field<uint>("CGuiObject", "flags");
     /// <summary>Virtual slot of <c>CGuiObject::GetGuiObjType()</c>, a four-letter tag (<c>'Stor'</c> the store's item box,
@@ -444,6 +459,11 @@ public static unsafe partial class EngineLayout
     public static readonly int ItemActivePropertyCount = Field<int>("CNWCItem", "activePropertyCount");
     /// <inheritdoc cref="ItemActivePropertyCount"/>
     public static readonly int ItemActiveProperties = Field<CX.Engine.CNWItemProperty>("CNWCItem", "activeProperties");
+    /// <summary>CNWCItem: the uses left of its first eight active properties, <c>ushort[8]</c>; for a single-use property, the size
+    /// of the stack. The server sends the owner each change of them (<c>CNWSItem::UpdateUsedActiveProperties</c> @0xb429d0),
+    /// <c>CNWCItem::SetItemPropertyUsesLeft</c> stores them (Linux nm @0x7ced90 <c>+0x28c</c>) and
+    /// <c>CGuiQuickButton::UpdateButtonCountText</c> draws them (@0x6a8dc0, Windows rva 0x86bef0 <c>+0x26c</c>).</summary>
+    public static readonly int ItemPropertyUses = Field<ushort>("CNWCItem", "propertyUses", count: 8);
     /// <summary>CNWItemProperty: one record of <see cref="ItemActiveProperties"/>, 0x30 bytes on both builds (the getter's
     /// stride), its property type the first <c>ushort</c> and its subtype the <c>ushort</c> at <c>+0x2</c>;
     /// <c>HandleDoubleClick</c> tests that type for 0xf, cast spell, and <c>CNWCItem::GetActivePropertySpellID</c>
@@ -453,6 +473,11 @@ public static unsafe partial class EngineLayout
     public static readonly int ItemPropertyType = Field<ushort>("CNWItemProperty", "propertyName");
     /// <inheritdoc cref="ItemPropertyStride"/>
     public static readonly int ItemPropertySubType = Field<ushort>("CNWItemProperty", "subType");
+    /// <summary>CNWItemProperty: its cost table value, a <c>ushort</c>; of a cast-spell property the row of
+    /// <c>iprp_chargecost.2da</c>: 1 single use, 2 to 6 charges, 7 and 13 without end, 8 to 12 uses a day.
+    /// <c>CGuiQuickButton::UpdateButtonCountText</c> branches on it (Linux nm @0x6a8dc0 / Windows rva 0x86bef0, <c>+0x6</c>
+    /// on both).</summary>
+    public static readonly int ItemPropertyCost = Field<ushort>("CNWItemProperty", "costValue");
     /// <summary>CNWBaseItem (a 200-byte record of <c>baseitems.2da</c>, reached through
     /// <see cref="SymbolMap.GetBaseItem"/>): the <b>equippable-slot bitmask</b>. The whole client-side equip
     /// rule is <c>(base-&gt;equipSlots &amp; invbox-&gt;slotMask) != 0</c>. Identical on both builds, paired

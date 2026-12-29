@@ -189,7 +189,9 @@ public sealed unsafe partial class AlloyRenderer
 
         private void Declare()
         {
-            Add(nameof(_dData), _dData, As.Bits); Add(nameof(_dTexH), _dTexH, As.Names); Add(nameof(_recTid), _recTid, As.Names);
+            _columns.Add(new(nameof(_dData), As.Bits, UpstreamRecordBytes, 4, static (at, rows) =>
+                [.. Enumerable.Range(at, rows).SelectMany(static i => MemoryMarshal.AsBytes(_dData.AsSpan(i, 1))[..UpstreamRecordBytes].ToArray())]));
+            Add(nameof(_dTexH), _dTexH, As.Names); Add(nameof(_recTid), _recTid, As.Names);
             Add(nameof(_recTidS), _recTidS, As.Names, MapSlots); Add(nameof(_recTexStamp), _recTexStamp, As.Serial);
             Add(nameof(_recSlotMask), _recSlotMask, As.Bits); Add(nameof(_oSlots), _oSlots, As.Bits); Add(nameof(_oCls), _oCls, As.Bits);
             Add(nameof(_oWash), _oWash, As.Bits); Add(nameof(_oBone), _oBone, As.Bits);
@@ -303,7 +305,8 @@ public sealed unsafe partial class AlloyRenderer
                 ref BatchRow r = ref _bRow[k];
                 _expect(r.Slot == _pass[k], $"rank {k} is seat {_pass[k]}'s and its row speaks of {r.Slot}");
                 _expect(_pkDis[k] == (r.Dis ? 1 : 0), $"seat {r.Slot} dissolves by its row and not by its flag");
-                string now = string.Join(' ', (object[])[r.Entry, (AlloyClass)r.Cls, r.Lit ? "lit" : "unlit", r.Dis ? "dis" : "-", Name((uint)r.Tid), r.Slots, r.Feat, r.Blend, "lvl", r.Lvl,
+                // past the wash and the blend pair, the blend word is our fork's
+                string now = string.Join(' ', (object[])[r.Entry, (AlloyClass)r.Cls, r.Lit ? "lit" : "unlit", r.Dis ? "dis" : "-", Name((uint)r.Tid), r.Slots, r.Feat, r.Blend & 0xFFFFF, "lvl", r.Lvl,
                     "runs", r.Range, r.IdxCount, r.IdxOff, r.BaseVertex, r.IdxCount1, r.IdxOff1, r.Gain1, r.IdxCount2, r.IdxOff2, r.Gain2, "of", r.Vao, r.Item, r.Mode, r.GobKey, "by", r.Src, r.Dst, r.Wash,
                     r.NoCull ? "two" : "-", r.HasGob ? "gob" : "-", r.Moved ? "moved" : "-", r.Posed ? "posed" : "-", r.Dangly ? "dangly" : "-", r.Decal ? "decal" : "-", r.Precomputed ? "known" : "-",
                     r.BaseRunOnly ? "base" : "-", r.Bakeable ? "baked" : "-", r.MoverJoin ? "joins" : "-", r.MoverCuts ? "cuts" : "-"]);

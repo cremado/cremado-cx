@@ -32,8 +32,16 @@ internal static class OverrideReset
         public readonly HashSet<string> Late = new(StringComparer.OrdinalIgnoreCase);
         /// <summary>Normal streaming textures whose arrival changed a caster's mask routing this tick.</summary>
         public readonly List<TexId> StreamMasks = new(32);
+        /// <summary>Names a texture of failed to load, each once, for <see cref="Tick"/> to ask whether a material of that
+        /// name turns them into another texture. Guarded by itself: a load can fail off the game thread.</summary>
+        public readonly Queue<string> Missing = new();
+        /// <summary><see cref="Missing"/>'s names, for <see cref="Asking"/>; guarded by <see cref="Missing"/>.</summary>
+        public readonly HashSet<string> Asked = new(StringComparer.OrdinalIgnoreCase);
         public int Frame;
     }
+
+    /// <summary>Names a texture of which failed to load asked as materials in one frame: one <c>.mtr</c> read each, at most.</summary>
+    private const int AskPerTick = 16;
 
     private static ResetState _s = new();
 
@@ -59,6 +67,22 @@ internal static class OverrideReset
     /// the name was told it had not been read, so the next tick works it out again with that frame's other changes.</summary>
     internal static void Landed(string name) => _s.Late.Add(name);
 
+    /// <summary>Any thread, from the registry: a texture named <paramref name="name"/> did not load. The next tick asks
+    /// whether a material of that name turns the parts drawing it into another texture (<see cref="MtrFeed.Reask"/>).</summary>
+    internal static void Missing(string name)
+    {
+        ResetState s = _s;
+        if (name.Length == 0) return;
+        lock (s.Missing) if (s.Asked.Add(name)) s.Missing.Enqueue(name);
+    }
+
+    /// <summary>Is <paramref name="name"/> still to be asked as a material (<see cref="Missing"/>)? Any thread.</summary>
+    internal static bool Asking(string name)
+    {
+        ResetState s = _s;
+        lock (s.Missing) return s.Asked.Contains(name);
+    }
+
     /// <summary>Once a frame, from the registry's tick: read again the materials whose turn it is, work out again the ones
     /// that landed late, and follow a watched mask that landed or failed. Allocation-free.</summary>
     internal static void Tick()
@@ -78,6 +102,15 @@ internal static class OverrideReset
         {
             foreach (string name in s.Late) s.Changed.Add(name);
             s.Late.Clear();
+        }
+        // P60c: a texture that did not load may be a material's name, read wrongly as absent or never read; asked here, a few
+        // a frame, and one that is a material now works out again with this frame's other changes
+        for (int k = 0; k < AskPerTick; k++)
+        {
+            string name;
+            lock (s.Missing) { if (s.Missing.Count == 0) break; name = s.Missing.Dequeue(); }
+            if (MtrFeed.Reask(name)) s.Changed.Add(name);
+            lock (s.Missing) s.Asked.Remove(name);
         }
         bool full = landed || s.Changed.Count > 0;
         Rederive(s, landed);

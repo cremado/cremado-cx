@@ -62,15 +62,20 @@ bool CxTraceReadCapped(ivec2 p, ivec2 lim, out vec3 n, out float rough, out vec3
 {
     vec4 r = texelFetch(uRecN, p, 0);
     n = vec3(0.0); rough = 1.0; w = vec3(0.0); d = 0.0; k = 0.0;
-    if (!(r.w > 0.0) || !(r.z < uSsr.x)) return false;
+    // a record that mirrored the sky (CX_SSR_SKY, cx_ssrrec) is read as CxRecRead reads it: its roughness past the flag,
+    // its weight grey in r
+    bool sky = r.z >= CX_SSR_SKY;
+    float rz = sky ? r.z - CX_SSR_SKY : r.z;
+    if (!(r.w > 0.0) || !(rz < uSsr.x)) return false;
     vec3 cw = texelFetch(uRecW, p, 0).rgb;
+    if (sky) cw = vec3(cw.r);
     if (!(max(cw.r, max(cw.g, cw.b)) > CX_SSR_WEIGHT.x)) return false;
     d = texelFetch(uDepth, p, 0).r;
     k = CxTraceInvZ(d);
     float e = abs(r.w * k - 1.0);
     if (!(e < CX_SSR_RECORD) && !(e < CX_SSR_RECORD + CxTraceSlack(p, lim, k))) return false;
     n = CxOctDecode(r.xy);
-    rough = r.z;
+    rough = rz;
     w = cw;
     return true;
 }

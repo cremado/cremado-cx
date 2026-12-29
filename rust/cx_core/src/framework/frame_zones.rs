@@ -1,8 +1,13 @@
 //! Verus-verified per-frame timing zone & event accumulators (`managed/Framework/FrameZones.cs`).
 //!
-//! Tracks two thread rows (Game = 0, Render = 1), 80 timing zones (0..12 top-level, 12 = Nested,
-//! 13..80 sub-zones), 25 per-frame event counters, bounded enroll frame samples, blame selection,
+//! Tracks two thread rows (Game = 0, Render = 1), 82 timing zones (0..12 top-level, 12 = Nested,
+//! 13..82 sub-zones), 28 per-frame event counters, bounded enroll frame samples, blame selection,
 //! and hitch/stall classification. Zero heap allocation on per-frame paths.
+//!
+//! The last 2 zones (`ArenaDrain`, `ArenaUpload`) and the last 3 events
+//! (`ArenaKiB`, `GlowDraws`, `GlowGroups`) are the fork's, appended after upstream's so every upstream
+//! ordinal is unchanged. The counts must match `FzZoneArray` / `FzEvArray` in
+//! `managed/Framework/RustHost.Phase12.cs` (`cx_host::runtime::frame_zones` tests pin both sides).
 
 extern crate alloc;
 
@@ -31,14 +36,14 @@ pub const NESTED_IDX: usize = 12;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const BLAME_LEN: usize = 13;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const ZONE_COUNT: usize = 80;
+pub const ZONE_COUNT: usize = 82;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const TOTAL_ZONES: usize = ROWS * ZONE_COUNT;
 
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const EV_ENROLL: usize = 6;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const EV_COUNT: usize = 25;
+pub const EV_COUNT: usize = 28;
 
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const ENROLL_CAP: usize = 1024;
@@ -963,5 +968,37 @@ mod tests {
         fz.reset_all();
         assert_eq!(fz.mean[ZONE_ENROLL], 0);
         assert_eq!(fz.hitch_ms, INIT_HITCH_MS);
+    }
+
+    #[test]
+    fn the_forks_tail_zones_and_events_are_held() {
+        // Upstream's 80 zones and 25 events, then the fork's 2 zones (80, 81) and 3 events (25..27).
+        assert_eq!((ZONE_COUNT, EV_COUNT, TOTAL_ZONES), (82, 28, 164));
+        assert!(ZONE_PACE < NESTED_IDX && NESTED_IDX < ZONE_COUNT - 2, "the fork's zones are nested ones");
+
+        let mut fz = FrameZonesCore::new();
+        for z in ZONE_COUNT - 2..ZONE_COUNT {
+            fz.add_ticks(ROW_GAME, z, 10 + z as i64);
+            fz.add_ticks(ROW_RENDER, z, 1);
+        }
+        for e in EV_COUNT - 3..EV_COUNT {
+            fz.count(e, 2);
+        }
+        // Past the tables is still refused, never written.
+        fz.add_ticks(ROW_GAME, ZONE_COUNT, 99);
+        fz.count(EV_COUNT, 99);
+        assert_eq!(fz.zone_ticks(ROW_GAME, ZONE_COUNT - 1), 10 + (ZONE_COUNT - 1) as i64);
+        assert!(!fz.drew(), "nested zones alone do not count as a rendered frame");
+        assert_eq!(fz.top_level_ticks(ROW_GAME), 0, "nested zones stay out of the residual");
+
+        fz.end_frame(1_000, 1_000_000);
+        for z in ZONE_COUNT - 2..ZONE_COUNT {
+            assert_eq!(fz.sum[z], 10 + z as i64, "game row zone {z}");
+            assert_eq!(fz.sum[ZONE_COUNT + z], 1, "render row zone {z}");
+        }
+        for e in EV_COUNT - 3..EV_COUNT {
+            assert_eq!(fz.ev_sum[e], 2, "event {e}");
+            assert_eq!(fz.ev_frame[e], 0);
+        }
     }
 }

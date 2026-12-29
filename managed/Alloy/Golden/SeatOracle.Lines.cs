@@ -24,6 +24,7 @@ internal static partial class RecipeOracle
                 s.Seats("the last line throws", s.LastLineThrows, verts: 60);
                 s.Seats("what goes with a tenant", s.TenantsGo);
                 s.Seats("what is asked again", s.AskedAgain);
+                s.Seats("a creature's fringe", s.CreatureFringes);
                 s.Seats("what the audit says", s.AuditSpeaks);
             });
         }
@@ -166,6 +167,29 @@ internal static partial class RecipeOracle
             _ = DbFeed.Visible(_world, AlloyRenderer.SeatsForCheck.Six(), 0f);
             SceneDb.ObjPartFirst[o] = first;
             _check.Expect(DbFeed.BadRange == bad + 1, $"a view that meets a bad run counts it ({DbFeed.BadRange - bad})");
+        }
+
+        /// <summary>A soft fringe is lit once a pixel with the leaves, but not a creature's, nor one that hangs on a creature. That is our
+        /// fork's rule, so the recorded rows are held without it.</summary>
+        private void CreatureFringes()
+        {
+            Picture("orc_b", TexCoverage.Blended);
+            ModelDef fur = Model("orc_fur", Quad("orc_b"));
+            DbId body = Thing(fur, new Vector3(10, 10, 0), ObjFlag.Creature), cloak = Thing(fur, new Vector3(20, 10, 0)), bush = Thing(fur, new Vector3(30, 10, 0));
+            SceneDb.ObjAttachTo[cloak.Index] = body;
+            Folds("three of one fur", 3);
+            (byte, byte, byte) Washes() => (Wash(body), Wash(cloak), Wash(bush));
+            (byte, byte, byte) theirs = Washes();
+            Action hold = AlloyRenderer.OurRulesForCheck();
+            AlloyRenderer.DbReclassified();
+            (byte, byte, byte) ours = Washes();
+            hold();
+            const byte Leaves = AlloyRenderer.WashFoliage, Lit = AlloyRenderer.WashBody;
+            _check.Expect(theirs == (Leaves, Leaves, Leaves), $"held to upstream's rules, a creature's fringe, a cloak's and a bush's are all lit with the leaves ({theirs})");
+            _check.Expect(ours == (Lit, Lit, Leaves), $"by ours the creature's and its cloak's stay on the lit stage, and the bush's does not ({ours})");
+            SceneDb.ObjAttachTo[cloak.Index] = default;
+
+            static byte Wash(DbId id) => AlloyRenderer._oWash[SlotOf(PartOf(id))];
         }
 
         /// <summary>The publisher's frames walk the seats, and the <c>/alloy</c> line names what they found.</summary>

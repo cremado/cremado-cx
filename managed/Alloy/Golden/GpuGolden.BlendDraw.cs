@@ -24,8 +24,8 @@ internal static partial class GpuGolden
     /// <summary>The fixture's two stages on <paramref name="vk"/>; the caller destroys both. False (logged) when refused.</summary>
     private static bool BlendStages(VkBackend vk, ExtenderLog log, out ShaderId vs, out ShaderId fs)
     {
-        byte[]? v = VulkanToolchain.Compile(BlendVs, "golden blend vs", ShaderStage.Vertex, out string ve);
-        byte[]? f = VulkanToolchain.Compile(BlendFs, "golden blend fs", ShaderStage.Fragment, out string fe);
+        byte[]? v = GoldSpirv(BlendVs, "golden blend vs", ShaderStage.Vertex, out string ve);
+        byte[]? f = GoldSpirv(BlendFs, "golden blend fs", ShaderStage.Fragment, out string fe);
         if (v == null || f == null) log.Always($"GpuGolden: the blend fixture did not compile -- {(v == null ? ve : fe)}");
         vs = v == null ? default : vk.CreateShader(ShaderStage.Vertex, v, "golden blend vs");
         fs = f == null ? default : vk.CreateShader(ShaderStage.Fragment, f, "golden blend fs");

@@ -26,6 +26,9 @@ internal static unsafe partial class LightmapBake
         int cube0 = CasterPass.CubeFaceSize, dyn0 = CasterPass.CubeDynFaceSize;
         Guarded(vk, log, cube0, dyn0, () => HalfWhenPast(vk, check));
         Guarded(vk, log, cube0, dyn0, () => FreedIdle(vk, check));
+        // lightmap.scratchkeep: the rung that lands while the bake holds the scratch, and what idle frames do to a kept one
+        Guarded(vk, log, cube0, dyn0, () => RungWaitsForBake(check, log));
+        Guarded(vk, log, cube0, dyn0, () => KeptUntilTheRung(check, log));
         Guarded(vk, log, cube0, dyn0, () => FullUnder(vk, check));
         Guarded(vk, log, cube0, dyn0, () => WaitsThenGoesOn(check, log));
         Guarded(vk, log, cube0, dyn0, () => LoweredKeysHit(vk, check, log, cube0));
@@ -147,6 +150,82 @@ internal static unsafe partial class LightmapBake
         check.Expect(first == VramRung.Textures && _vkb.Scratched, $"E9: the first period past 90% gave {first} with the scratch held {_vkb.Scratched}");
         VramLadder.Period(Ladder.Past, Ladder.Budget);
         check.Expect(!_vkb.Scratched, "E9: the period after the textures did not free the idle scratch");
+    }
+
+    /// <summary>The end of a bake frame, as <see cref="VkRun"/> has it.</summary>
+    private static void IdleFrame() { if (ScratchDone()) VkFreeScratch(); }
+
+    // Given the bake's scratch kept (lightmap.scratchkeep on) and a page open
+    // When use is past 90% for a second period, after the textures
+    // Then the scratch stays while the page bakes and while its readback is in flight, and goes a frame after both
+    /// <summary>E9b. Oracle: the scratch made, then held, held and gone, frame by frame through the frame's own idle step.</summary>
+    private static void RungWaitsForBake(Checker check, ExtenderLog log)
+    {
+        bool keep = Lightmap.ScratchKeep.V;
+        Lightmap.ScratchKeep.V = true;
+        Hold = false;
+        try
+        {
+            long mib = ScratchMib();
+            _bakePage = 0;
+            VramLadder.Period(Ladder.Past, Ladder.Budget);
+            VramRung rung = VramLadder.Period(Ladder.Past, Ladder.Budget);
+            bool due = rung == VramRung.Scratch && _vkb.Scratched && _vkb.FreeDue;
+            IdleFrame();
+            bool heldOpen = _vkb.Scratched;
+            _bakePage = -1;
+            _vkb.ReadQueued = true;
+            IdleFrame();
+            bool heldRead = _vkb.Scratched;
+            _vkb.ReadQueued = false;
+            IdleFrame();
+            bool heldLanded = _vkb.Scratched;
+            IdleFrame();
+            bool ok = mib > 0 && due && heldOpen && heldRead && heldLanded && !_vkb.Scratched && !_vkb.FreeDue;
+            check.Expect(ok, $"E9b: the rung under an open page left a free due {due} ({rung}); the {mib} MiB scratch held with the page "
+                             + $"open {heldOpen}, under its readback {heldRead}, in the frame that landed it {heldLanded}, and went after it {!_vkb.Scratched}");
+            if (ok) log.Info("LightmapBake: E9b the scratch rung under an open page FREED once the bake was idle");
+        }
+        finally { Lightmap.ScratchKeep.V = keep; _vkb.ReadQueued = false; }
+    }
+
+    // Given the bake's scratch made, and lightmap.scratchkeep on
+    // When the bake sits idle past ScratchIdleFrames
+    // Then the scratch stays, and with the knob off it goes at that many frames
+    // Given a free left due by the scratch rung while a page bakes
+    // When use falls under 80% before the page ends
+    // Then the free lapses, and the kept scratch stays
+    /// <summary>E9d. Oracle: the latch and the scratch, frame by frame through the frame's own idle step.</summary>
+    private static void KeptUntilTheRung(Checker check, ExtenderLog log)
+    {
+        bool keep = Lightmap.ScratchKeep.V;
+        Lightmap.ScratchKeep.V = true;
+        Hold = false;
+        try
+        {
+            long mib = ScratchMib();
+            for (int f = 0; f < 2 * ScratchIdleFrames; f++) IdleFrame();
+            bool kept = _vkb.Scratched;
+            _bakePage = 0;
+            VramLadder.Period(Ladder.Past, Ladder.Budget);
+            VramLadder.Period(Ladder.Past, Ladder.Budget);
+            bool due = _vkb.FreeDue && VramLadder.HalfScratch;
+            VramLadder.Period(Ladder.Under, Ladder.Budget);
+            _bakePage = -1;
+            IdleFrame();
+            IdleFrame();
+            bool lapsed = !VramLadder.HalfScratch && !_vkb.FreeDue && _vkb.Scratched;
+            Lightmap.ScratchKeep.V = false;
+            _vkb.ScratchIdle = 0;
+            for (int f = 1; f < ScratchIdleFrames; f++) IdleFrame();
+            bool almost = _vkb.Scratched;
+            IdleFrame();
+            bool ok = mib > 0 && kept && due && lapsed && almost && !_vkb.Scratched;
+            check.Expect(ok, $"E9d: the {mib} MiB scratch stayed over {2 * ScratchIdleFrames} idle frames {kept}; the rung under an open page left a free "
+                             + $"due {due}, which lapsed under 80% {lapsed}; with the knob off it stayed for {ScratchIdleFrames - 1} frames {almost} and went at the next {!_vkb.Scratched}");
+            if (ok) log.Info("LightmapBake: E9d the kept scratch STAYED through idle frames and a lapsed rung, and went with the knob off");
+        }
+        finally { Lightmap.ScratchKeep.V = keep; }
     }
 
     // Given use under 80%

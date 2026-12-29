@@ -26,7 +26,8 @@ shared uint sHits;
 vec3 CxVolumeLight(uint li, vec3 p)
 {
     vec3 c, L; float att, f2, ndlRaw, ndl;
-    return CxPointLight(uLights[li * 2u], uLights[li * 2u + 1u].rgb, p, vec3(0.0, 0.0, 1.0), c, L, att, f2, ndlRaw, ndl)
+    // never a carried light: the volume holds the area's own steady tile lights (cx_core light_volume)
+    return CxPointLight(uLights[li * 2u], uLights[li * 2u + 1u].rgb, p, vec3(0.0, 0.0, 1.0), false, c, L, att, f2, ndlRaw, ndl)
          ? c * att : vec3(0.0);
 }
 

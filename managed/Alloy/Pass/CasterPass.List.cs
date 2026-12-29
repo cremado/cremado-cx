@@ -230,6 +230,12 @@ public sealed unsafe partial class CasterPass
     /// <summary>A depth-writing caster its object's fade has taken under 1 (<see cref="AlloyRenderer.CasterFacts.Faded"/>);
     /// masked like a blended one, but it casts solid rather than nothing when the masked stage cannot take it.</summary>
     private static readonly bool[] _liveFade = new bool[MaxCasters];
+    /// <summary>The views the caster's admission leaves out (<see cref="AlloyRenderer.CastView"/>), staged into its set
+    /// word beside the dynamic flag: 0, or the shadow views or the cover view alone.</summary>
+    private static readonly byte[] _liveView = new byte[MaxCasters];
+    /// <summary>Ownership slot -&gt; the views it was last listed with, kept across collects, so the collect and the refresh
+    /// both see a change of them as an appearance: the views it now stands in, or left, re-bake.</summary>
+    private static readonly byte[] _slotView = new byte[MaxCasters];
     /// <summary>Coverage casters in the standing list, counted on the period line rather than tallied per
     /// frame: the kind the collect staged is already the flag, so no second column exists to go stale.</summary>
     private static int CoverCasters()
@@ -274,6 +280,28 @@ public sealed unsafe partial class CasterPass
 
     /// <summary>A mask dial moved: the caster list's per-record mask routing is stale.</summary>
     internal static void ListChanged() => _listVer++;
+
+    /// <summary>A mask dial moved: the routing re-stages, and every map baked under the old routing goes with it -- the
+    /// held static cascades and cubes re-bake and the lightmap re-keys, whose cache key carries the mask dials.</summary>
+    internal static void MaskChanged()
+    {
+        ListChanged();
+        ShadowInvalidate();
+        LightmapBake.RekeyAll();
+    }
+
+    /// <summary>A dial that decides which parts cast at all: the records re-stage, since each record's write decides
+    /// its cast admission, and everything <see cref="MaskChanged"/> drops is dropped with them, the sky view too.</summary>
+    internal static void RulesChanged()
+    {
+        AlloyRenderer.InvalidateRecords();
+        MaskChanged();
+        SkyRulesChanged();
+    }
+
+    /// <summary><c>shadow.headself</c> moved: every record re-stages its push lane. Only a creature's head carries one, and a
+    /// creature is a mover, so its views re-bake off the re-stage; no still map or bake holds one.</summary>
+    internal static void HeadSelfChanged() => AlloyRenderer.InvalidateRecords();
 
     /// <summary>Normal streaming textures whose arrival changed a caster's shadow mask routing, processed
     /// incrementally on the next collect/refresh to re-bake only views overlapping the affected casters.</summary>
@@ -411,6 +439,8 @@ public sealed unsafe partial class CasterPass
         _liveCut[live] = CutFor(f.Coverage, f.EnvAlpha); _liveOpaque[live] = f.Opaque; _liveBlend[live] = f.Blended; _liveFade[live] = f.Faded; _liveContent[live] = f.Content;
         _liveIdx[slot] = live; _liveIdxSeq[slot] = seq;
         _liveOff[live] = false; _liveGenOf[live] = AlloyRenderer.SlotEnrollGen(slot);
+        // weather.coverall: the views its admission leaves out, staged into its set word beside the dynamic flag
+        _liveView[live] = AlloyRenderer.CastView(slot);
     }
 
     /// <summary>This frame's caster list, selected out of ALLOY's ownership table in a single pass rather than a
@@ -433,7 +463,10 @@ public sealed unsafe partial class CasterPass
             // transient range or VAO failure longer than the one-frame ghost+hadMover cover would
             // otherwise re-appear into views that never re-bake its shadow back.
             // #336: present last frame = in a list that stood through last frame (see _listFrame).
-            bool appeared = _collectedAt != _frameSeq - 1 || _liveStamp[slot] < _lastCollectFrame;
+            // weather.coverall: so is one whose views moved since it was last listed, as in the refresh
+            byte view = _liveView[live];
+            bool appeared = _collectedAt != _frameSeq - 1 || _liveStamp[slot] < _lastCollectFrame || view != _slotView[slot];
+            _slotView[slot] = view;
             Admit(live, slot, f.Skinned, appeared, f.RecMoved, f.Dangly, _liveCreature[live]);
             live++;
         }
@@ -501,6 +534,11 @@ public sealed unsafe partial class CasterPass
             bool back = _liveOff[i];
             _liveOff[i] = false;
             _liveCx[i] = f.Cx; _liveCy[i] = f.Cy; _liveCz[i] = f.Cz; _liveR[i] = f.R;
+            // weather.coverall: as in the refresh, a caster whose admission moved between the shadow views and the
+            // cover view re-bakes the views it stands in as an appearance does
+            byte view = AlloyRenderer.CastView(slot);
+            bool viewMoved = view != _slotView[slot];
+            _liveView[i] = view; _slotView[slot] = view;
             bool maskable = !f.Skinned || f.Coverage || f.Faded || f.Content != 0 || AlloyRenderer.SlotIsDangly(slot);
             int newTex = maskable && AlloyRenderer.VdoHasUv(f.Vao) ? MaskTid(in f) : 0;
             CasterCut newCut = CutFor(f.Coverage, f.EnvAlpha);
@@ -528,7 +566,7 @@ public sealed unsafe partial class CasterPass
                     if (newKey != oldKey || newSkip != oldSkip) restage = true;
                 }
             }
-            Admit(i, slot, _liveSkinned[i], appeared: back, f.RecMoved, f.Dangly, _liveCreature[i]);
+            Admit(i, slot, _liveSkinned[i], appeared: back || viewMoved, f.RecMoved, f.Dangly, _liveCreature[i]);
         }
 
         int firstFresh = _sMoverCount;
@@ -544,6 +582,7 @@ public sealed unsafe partial class CasterPass
             _gDirtyMark[live] = false;
             _liveVisit[live] = _frameSeq;
             _prevSlots[live] = slot;
+            _slotView[slot] = _liveView[live];
             Admit(live, slot, f.Skinned, appeared: true, f.RecMoved, f.Dangly, _liveCreature[live]);
             live++;
         }
@@ -585,7 +624,7 @@ public sealed unsafe partial class CasterPass
     {
         int d = _gAt[i];
         bool dynamicOnly = _liveDyn[i] && (uint)d < (uint)_gN && _gLive[d] == i
-                           && _gSrc[d].SetFlag != 0 && _gSrc[d].IndexCount != 0;
+                           && (_gSrc[d].SetFlag & CasterGather.SetWordDyn) != 0u && _gSrc[d].IndexCount != 0;
         Ghost(_liveCx[i], _liveCy[i], _liveCz[i], _liveR[i], dynamicOnly);
     }
 
@@ -696,7 +735,12 @@ public sealed unsafe partial class CasterPass
             // The sphere is written on any record change -- and, for a matrix-less part, from bbox terms a
             // kept enrollment may rewrite without a generation bump.
             AlloyRenderer.MoverSphere(slot, out _liveCx[i], out _liveCy[i], out _liveCz[i], out _liveR[i]);
-            Admit(i, slot, _liveSkinned[i], appeared: back, AlloyRenderer.SlotRecMoved(slot),
+            // weather.coverall: a caster whose admission moved between the shadow views and the cover view left
+            // the one and joined the other, so the views it stands in re-bake as they do for an appearance
+            byte view = AlloyRenderer.CastView(slot);
+            bool moved = view != _slotView[slot];
+            _liveView[i] = view; _slotView[slot] = view;
+            Admit(i, slot, _liveSkinned[i], appeared: back || moved, AlloyRenderer.SlotRecMoved(slot),
                   AlloyRenderer.SlotDangly(slot), _liveCreature[i]);
         }
         if (FinishIncrementalEvents(_sMoverCount))

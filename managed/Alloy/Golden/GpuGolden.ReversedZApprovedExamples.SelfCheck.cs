@@ -80,7 +80,7 @@ internal static partial class GpuGolden
         check.Expect(px[skyPx * 2] == 4f, $"E3 boundary: the pixel above the surfaces is quad {px[skyPx * 2]}, not the sky");
         float[] d = [px[(row * ZSide + ZSide / 6) * 2 + 1], px[(row * ZSide + ZSide / 2) * 2 + 1],
                      px[(row * ZSide + ZSide * 5 / 6) * 2 + 1], px[skyPx * 2 + 1]];
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(4, 4) + $"const mat4 cxM = {Mat(proj)};\n"
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(4, 4) + $"const mat4 cxM = {Mat(proj)};\n"
                                            + fn + "void main() { uint i = gl_WorkGroupID.x; uOut[i] = CxDepthViewZ(uIn[i], cxM); }\n",
                                            "golden E3 decode");
         float[]? got = pipe.IsNull ? null : RunCases(vk, log, pipe, 4, d, 4, "golden E3 decode");
@@ -177,8 +177,8 @@ internal static partial class GpuGolden
     private static (ShaderId Vs, ShaderId Fs) ZModules(VkBackend vk, VkProgramText t, string label, ExtenderLog log)
     {
         if (t.Error != null) { log.Always($"GpuGolden: {label} did not translate -- {t.Error}"); return default; }
-        byte[]? vb = VulkanToolchain.Compile(VkBackend.Translate(t.Vs), $"{label} vs", ShaderStage.Vertex, out string ve);
-        byte[]? fb = VulkanToolchain.Compile(VkBackend.Translate(t.Fs), $"{label} fs", ShaderStage.Fragment, out string fe);
+        byte[]? vb = GoldSpirv(VkBackend.Translate(t.Vs), $"{label} vs", ShaderStage.Vertex, out string ve);
+        byte[]? fb = GoldSpirv(VkBackend.Translate(t.Fs), $"{label} fs", ShaderStage.Fragment, out string fe);
         if (vb == null || fb == null) { log.Always($"GpuGolden: {label} did not compile -- {(vb == null ? ve : fe)}"); return default; }
         ShaderId v = vk.CreateShader(ShaderStage.Vertex, vb, $"{label} vs"), f = vk.CreateShader(ShaderStage.Fragment, fb, $"{label} fs");
         if (!v.IsNull && !f.IsNull) return (v, f);

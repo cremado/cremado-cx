@@ -457,6 +457,12 @@ pub extern "C" fn cxrs_quickbar_set_catching_tip(v: u8) {
     host_quickbar::set_catching_tip(v != 0);
 }
 
+/// The extra sets' `CPanelQuickBar*` (0 takes it back, before it is destroyed).
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_quickbar_set_extra(panel: isize) {
+    host_quickbar::set_extra_panel(panel);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_quickbar_mark_dirty() {
     host_quickbar::mark_dirty();
@@ -624,6 +630,28 @@ pub unsafe extern "C" fn cxrs_quickbar_slot_rect(
     }
     if !out_y1.is_null() {
         unsafe { *out_y1 = y1 };
+    }
+}
+
+/// Extra set `set`'s frame, or nothing written when `st` is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_quickbar_extra_rect(
+    st: *const QuickbarLayoutState,
+    set: i32,
+    out_x0: *mut f32,
+    out_y0: *mut f32,
+    out_x1: *mut f32,
+    out_y1: *mut f32,
+) {
+    if st.is_null() || out_x0.is_null() || out_y0.is_null() || out_x1.is_null() || out_y1.is_null() {
+        return;
+    }
+    let (x0, y0, x1, y1) = unsafe { core::ptr::read_unaligned(st) }.extra_rect(set);
+    unsafe {
+        *out_x0 = x0;
+        *out_y0 = y0;
+        *out_x1 = x1;
+        *out_y1 = y1;
     }
 }
 
@@ -1265,6 +1293,7 @@ mod tests {
         assert_eq!(offset_of!(QuickbarLayoutState, strips), 36);
         assert_eq!(offset_of!(QuickbarLayoutState, side_by_side), 40);
         assert_eq!(offset_of!(QuickbarLayoutState, vertical), 41);
+        assert_eq!(offset_of!(QuickbarLayoutState, extra), 42);
 
         assert_eq!(size_of::<QuickbarSwapResult>(), 5);
         assert_eq!(offset_of!(QuickbarSwapResult, status), 0);

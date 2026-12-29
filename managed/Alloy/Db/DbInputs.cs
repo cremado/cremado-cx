@@ -112,6 +112,7 @@ internal static partial class DbInputs
             Colour = DbAnim.LitColour3(p, tile ? SceneDb.LitColour[l] : Rest3(nd, CtlColor, Vector3.One)),
             Radius = DbAnim.LitRadius1(p, tile ? SceneDb.LitRange[l] : Rest1(nd, CtlRadius, 1f)),
             Multiplier = DbAnim.LitMul1(p, tile ? SceneDb.LitMultiplier[l] : Rest1(nd, CtlMultiplier, 1f)),
+            ShadowLift = DbAnim.LitVdisp1(p, Rest1(nd, CtlVdisp, 0f)),
             Def = defs[k],
             // NOT PartEnabled: a light part is no geometry, so the engine's own enable gate
             // (TreeSetGeometryFlags @0x43e620) turns it OFF -- and the engine's light walk never reads that
@@ -142,6 +143,7 @@ internal static partial class DbInputs
         // object light: the window lights are radius 0 until "Night" plays.
         int lp = SceneDb.LitPart[lit];
         if (lp >= 0 && !SceneDb.Parts.LiveAt(lp)) lp = -1;
+        NodeDef? nd = lp >= 0 ? NodeOf(lp) : null;
         light = new DbLight
         {
             Part = lp,
@@ -150,6 +152,7 @@ internal static partial class DbInputs
             Colour = DbAnim.LitColour3(lp, SceneDb.LitColour[lit]),
             Radius = DbAnim.LitRadius1(lp, SceneDb.LitRange[lit]),
             Multiplier = DbAnim.LitMul1(lp, SceneDb.LitMultiplier[lit]),
+            ShadowLift = DbAnim.LitVdisp1(lp, nd != null ? Rest1(nd, CtlVdisp, 0f) : 0f),
             Def = null,
             // A tile light has no object to hide it; one that belongs to a placement follows that object.
             Enabled = !SceneDb.Objects.Valid(obj) || SceneDb.ObjVisible[obj.Index],
@@ -159,6 +162,44 @@ internal static partial class DbInputs
         };
         Flicker(ref light, lp);
         return true;
+    }
+
+    // ---- the area darkness test's reads (FocusLighting.StockReach): a rig light's own record, no flicker ----
+
+    /// <summary>Object light part <paramref name="p"/>'s own terms as <see cref="Light"/> folds them, without the flicker:
+    /// radius, colour and multiplier, and the file fields the registry holds for it. False when the part is gone.</summary>
+    internal static bool PartLightTerms(int p, out float radius, out Vector3 colour, out float multiplier, out LightDef? def)
+    {
+        radius = 0f; colour = Vector3.Zero; multiplier = 0f; def = null;
+        if ((uint)p >= (uint)SceneDb.MaxParts || !SceneDb.Parts.LiveAt(p)) return false;
+        NodeDef? nd = NodeOf(p);
+        if (nd == null) return false;
+        radius = DbAnim.LitRadius1(p, Rest1(nd, CtlRadius, 1f));
+        colour = DbAnim.LitColour3(p, Rest3(nd, CtlColor, Vector3.One));
+        multiplier = DbAnim.LitMul1(p, Rest1(nd, CtlMultiplier, 1f));
+        def = nd.Light ?? DefaultLight;
+        return true;
+    }
+
+    /// <summary>Light record <paramref name="lit"/>'s own terms as <see cref="LitLight"/> folds them, without the flicker,
+    /// and the file fields <see cref="LightDefOf"/> would give. False when the record is gone.</summary>
+    internal static bool LitTerms(int lit, out float radius, out Vector3 colour, out float multiplier, out LightDef? def)
+    {
+        radius = 0f; colour = Vector3.Zero; multiplier = 0f; def = null;
+        if (lit <= 0 || lit >= SceneDb.Lights.High || !SceneDb.Lights.LiveAt(lit)) return false;
+        int lp = LivePart(lit);
+        radius = DbAnim.LitRadius1(lp, SceneDb.LitRange[lit]);
+        colour = DbAnim.LitColour3(lp, SceneDb.LitColour[lit]);
+        multiplier = DbAnim.LitMul1(lp, SceneDb.LitMultiplier[lit]);
+        def = (lp >= 0 ? NodeOf(lp)?.Light : null) ?? SceneDb.LitDef[lit];
+        return true;
+    }
+
+    /// <summary>Record <paramref name="lit"/>'s part when it is live, else -1, as <see cref="LitLight"/> takes it.</summary>
+    private static int LivePart(int lit)
+    {
+        int lp = SceneDb.LitPart[lit];
+        return lp >= 0 && SceneDb.Parts.LiveAt(lp) ? lp : -1;
     }
 
     /// <summary>The bake's static verdict for a <see cref="SceneDb.Lights"/> record: an actual tile light
@@ -353,24 +394,31 @@ internal static partial class DbInputs
         return true;
     }
 
+    /// <summary>The model <c>CNWCArea::AddPlaceableObjectLight</c> stands a placeable's lamp up from: one light, no
+    /// animation, and <c>classification EFFECT</c> in the stock file.</summary>
+    private const string PlaceableLamp = "fx_placeable01";
+
     /// <summary>True when <paramref name="o"/> or any attachment ancestor up to <see cref="MaxAttachHops"/> hops is a
     /// creature (<see cref="ObjFlag.Creature"/> / <see cref="SeamFlag.Character"/>), spell/duration VFX
     /// (<see cref="HitTest.ClassEffect"/> or NWN's <c>progfx.2da</c> Type-4 light model <c>fx_light_clr</c>, whose
     /// stock MDL carries <c>Classification == 0</c>), or door (<see cref="HitTest.ClassDoor"/>). Note:
     /// <see cref="HitTest.ClassCharacter"/> is intentionally NOT checked because ~93% of stock/custom NWN
-    /// <c>plc_*</c> placeables carry MDL <c>classification character</c>.</summary>
+    /// <c>plc_*</c> placeables carry MDL <c>classification character</c>. From a <see cref="PlaceableLamp"/> up only a
+    /// creature counts: that file is classed EFFECT too, and it is every torch, candle and lantern an area has.</summary>
     private static bool CarriedByDynamicOwner(DbId o)
     {
         const byte DynamicClasses = HitTest.ClassEffect | HitTest.ClassDoor;
         DbId cur = o;
+        bool lamp = false;
         for (int hop = 0; hop <= MaxAttachHops && SceneDb.Objects.Valid(cur); hop++)
         {
             int i = cur.Index;
             ModelDef? m = SceneDb.ObjModel[i];
+            lamp |= m != null && string.Equals(m.Name, PlaceableLamp, StringComparison.OrdinalIgnoreCase);
             if ((SceneDb.ObjFlags[i] & ObjFlag.Creature) != 0
                 || (SceneDb.ObjSeamFlags[i] & (uint)SeamFlag.Character) != 0
-                || ((m?.Classification ?? SceneDb.HitObjClass[i]) & DynamicClasses) != 0
-                || (m != null && string.Equals(m.Name, "fx_light_clr", StringComparison.OrdinalIgnoreCase)))
+                || !lamp && (((m?.Classification ?? SceneDb.HitObjClass[i]) & DynamicClasses) != 0
+                             || (m != null && string.Equals(m.Name, "fx_light_clr", StringComparison.OrdinalIgnoreCase))))
                 return true;
             DbId next = SceneDb.ObjAttachTo[i];
             if (next.IsNull || next.Value == cur.Value) break;
@@ -423,7 +471,7 @@ internal static partial class DbInputs
     /// ASCII parser registers the same controllers under (colour 100, radius 0x70, multiplier 0xa4 there) and
     /// cannot be derived from it. One table, so the two cannot drift.</summary>
     private const int CtlColor = Ctl.LightColor, CtlRadius = Ctl.LightRadius,
-                      CtlMultiplier = Ctl.LightMultiplier;
+                      CtlMultiplier = Ctl.LightMultiplier, CtlVdisp = Ctl.LightVerticalDisplacement;
 
     /// <summary>The light node's file fields: an object light's own <see cref="DbLight.Def"/>, else the node
     /// behind a tile light's part, else the tile light's record. Null when the light has none.</summary>
@@ -720,6 +768,9 @@ internal struct DbLight
     internal DbId Obj;
     internal Vector3 Position, Colour;
     internal float Radius, Multiplier;
+    /// <summary>The light's <c>verticaldisplacement</c>, which lights nothing: the metres above <see cref="Position"/>
+    /// its shadows are cast from.</summary>
+    internal float ShadowLift;
     internal LightDef? Def;
     internal bool Enabled;
     /// <summary>The <see cref="SceneDb.Lights"/> record behind this light, -1 for one that has only a part.

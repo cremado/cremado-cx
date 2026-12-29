@@ -13,6 +13,9 @@ public static class InboundChannel
     /// <summary>The server's chat minor for a tell a DM sends.</summary>
     public const int TellFromDm = 0x14;   // not-an-offset: chat minor
 
+    /// <summary>The server's chat minors for a DM speaking on Talk and on Whisper: the engine flags both DM (see the oracle).</summary>
+    public const int TalkFromDm = 0x11, WhisperFromDm = 0x13;   // not-an-offset: chat minor
+
     /// <summary>The engine's Tell, Shout and DM message flags (GUIINGAME_MESSAGE_TELL, _SHOUT, _DM_MESSAGE).</summary>
     public const uint Tell = 0x002, Shout = 0x004, Dm = 0x400;   // not-an-offset: chat channel flags
 

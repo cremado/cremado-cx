@@ -1,5 +1,6 @@
 //! Execution: decoding the shim's command stream, recording it into Vulkan command buffers with a state cache
-//! and coalesced barriers, submitting it, and the FidelityFX upscale, depth-of-field and frame-generation passes.
+//! and coalesced barriers, submitting it, the FidelityFX upscale, depth-of-field and frame-generation passes, and NVIDIA's
+//! DLSS.
 //!
 //! This file only aggregates the per-file state of the modules below.
 
@@ -7,6 +8,7 @@ pub mod barriers;
 pub mod dof;
 pub mod encode;
 pub mod frame_gen;
+pub mod ngx;
 pub mod record;
 pub mod state;
 pub mod stream;
@@ -26,6 +28,7 @@ pub struct ExecState {
     pub(crate) upscale: upscale::Upscale,
     pub(crate) dof: dof::Dof,
     pub(crate) frame_gen: frame_gen::FrameGen,
+    pub(crate) ngx: ngx::Ngx,
 }
 
 impl ExecState {
@@ -39,6 +42,7 @@ impl ExecState {
             upscale: upscale::Upscale::new(),
             dof: dof::Dof::new(),
             frame_gen: frame_gen::FrameGen::new(),
+            ngx: ngx::Ngx::new(),
         }
     }
 }
@@ -55,11 +59,12 @@ pub(crate) fn open_slice(_sh: &Shared, _b: &mut Backend, _params: &OpenParams, _
     Ok(())
 }
 
-/// Destroys the command pools, the FSR, DoF and frame-generation contexts. Precondition: the GPU is idle. Runs first of the
-/// four at close. Idempotent.
+/// Destroys the command pools, the FSR, DoF and frame-generation contexts, and forgets NGX's feature, which the managed side
+/// released before it closed the device. Precondition: the GPU is idle. Runs first of the four at close. Idempotent.
 pub(crate) fn close_slice(sh: &Shared, b: &mut Backend) {
     record::close(sh, b);
     upscale::close(sh, b);
     dof::close(sh, b);
     frame_gen::close(sh, b);
+    b.exec.ngx = ngx::Ngx::new();
 }

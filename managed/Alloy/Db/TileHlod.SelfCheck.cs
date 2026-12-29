@@ -163,6 +163,17 @@ internal static partial class TileHlod
             rejectedSlots.Add(SeatFixture(scene, modelA, recA, ObjFlag.Tile | ObjFlag.Static,
                                           Matrix4x4.CreateTranslation(35f, 15f, 0f), 0, 1f, (int)texB.Value,
                                           objs, parts, out _));
+            // (j) RecipeFlag.CastOnly, A's mesh as a hidden render 0 / shadow 1 copy on a model not classed tile, eligible but
+            // for that: its own grid cell is taken, so it sits on the chunk's middle
+            ModelDef modelCast = MakeTileModel("cx_hlod_sc_cast", "cx_hlod_tex_a", 0x484C_0008UL, tileFade: 0);
+            modelCast.Nodes[1].Mesh!.Render = false;
+            models.Add(modelCast);
+            int recCast = DrawRecipe.Intern(modelCast, 1, plan: false);
+            check.Expect(recCast >= 0 && (DrawRecipe.Flags(recCast) & RecipeFlag.CastOnly) != 0,
+                         "the hidden shadow copy interned as a CastOnly recipe");
+            if (recCast >= 0)
+                rejectedSlots.Add(SeatFixture(scene, modelCast, recCast, ObjFlag.Tile | ObjFlag.Static,
+                                              Matrix4x4.CreateTranslation(20f, 20f, 0f), 0, 1f, 0, objs, parts, out _));
 
             AlloyRenderer.DbOrder();
 

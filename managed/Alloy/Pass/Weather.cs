@@ -18,6 +18,13 @@ internal static unsafe partial class Weather
 
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled;
+    /// <summary>Standing water is a layer over soaked ground that reflects the sky where no probe was captured, and the
+    /// cover takes every roof v0.14.0 did whatever its shadow flags. Each 0 is upstream's code path: for the cover that is the
+    /// shadows' still set, so it loses whatever <c>shadow.meshflags</c> takes out of the shadows.</summary>
+    internal static readonly Knob<bool> PuddleLayer, CoverAll;
+    /// <summary>By day, sunlit snow takes no more light than its direct term: its scatter replaces the skin-light leak and
+    /// comes out of the sunlight rather than adding to it (<see cref="SnowEnergyAt"/>). 0 is upstream's look.</summary>
+    internal static readonly Knob<float> SnowEnergy;
     internal static readonly Knob<float> Puddles;
     internal static readonly Knob<string> RainRows, SnowRows, SnowSkip;
     /// <summary>Chained, not installed: the model prefetch is the other consumer of this symbol. The
@@ -88,12 +95,18 @@ internal static unsafe partial class Weather
         DeclareSurfaceAdvKnobs();
 
         G.Section("Footsteps");
-        DeclareTrackKnobs();
+        DeclareTrackKnobs(out TrackZoom);
         DeclareWetStepKnob();
 
         G.Section("");
         DeclareShelterKnobs();
         DeclareMapKnobs();
+        PuddleLayer = G.Toggle("puddlelayer", "Puddles show their bed", true, Tier.ChatOnly,
+                               help: "Standing water is a thin layer over soaked ground: the ground shows through it, darkened once as wet ground is, and with no reflection capture the water mirrors the sky or the fog. Off, the ground under it takes the damp's and the film's soak together, darker than the wet ground round it, and mirrors nothing without a capture.");
+        CoverAll = G.Toggle("coverall", "Every roof shelters", true, Tier.ChatOnly, changed: CasterPass.CoverRulesChanged,
+                            help: "The rain cover, and the sky light under roofs, take every roof, awning and canopy, whatever its model says about casting shadows. Off, they take only what casts shadows, so with shadow.meshflags on all a roof marked shadow 0 lets the rain through.");
+        SnowEnergy = G.Slider("snowenergy", "Snow takes no extra light", 0f, 1f, 0.05f, 1f, tier: Tier.ChatOnly,
+                              help: "By day, sunlit snow takes the light a white surface would and no more: its soft scatter stands in for the skin-light leak (light.sss) and comes out of the direct sunlight instead of adding to it, so lit snow stays under the tone curve's knee and its mounds, prints and shadows show. 0 is v0.14.0: about 2.5 times the light, washed out to white. Nights are never changed.");
         RainRows = G.Text("rainrows", "Rain rows", "1,3,6,9", Tier.ChatOnly,
                           help: "weathertypes.2da rows drawn as rain (stock: 1).", changed: ParseRows).AllowServer();
         SnowRows = G.Text("snowrows", "Snow rows", "2,4,5,10", Tier.ChatOnly,

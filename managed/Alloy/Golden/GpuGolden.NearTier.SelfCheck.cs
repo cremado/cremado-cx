@@ -17,7 +17,7 @@ internal static partial class GpuGolden
         string keep = Function(ShaderSource.Get("cx_vfrain.glsl"), "float CxWxNearKeep(");
         check.Expect(keep.Length > 0, "near tier: cx_vfrain declares CxWxNearKeep");
         if (keep.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + keep + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + keep + """
             void main() { uOut[gl_WorkGroupID.x * uint(CX_GOLD_OUT)] = CxWxNearKeep(uIn[gl_WorkGroupID.x * uint(CX_GOLD_IN)]); }
             """, "golden near tier");
         float[] cases = [Weather.Box * 0.5f];

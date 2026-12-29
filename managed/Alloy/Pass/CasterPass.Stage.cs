@@ -64,11 +64,12 @@ public sealed unsafe partial class CasterPass
     private static bool WriteStagedWords(CasterSrcRec* src, int d, int i)
     {
         ref CasterSrcRec r = ref src[d];
-        uint cnt = _liveOff[i] ? 0u : (uint)_liveIdxCount[i], set = _liveDyn[i] ? 1u : 0u;
+        uint cnt = _liveOff[i] ? 0u : (uint)_liveIdxCount[i], set = CasterGather.SetWord(_liveDyn[i], _liveView[i]);
         if (r.IndexCount == cnt && r.SetFlag == set) return false;
         // The batch's dynamic population follows the set flag, and the batch is the word the staging wrote
         // beside it -- no second lookup.
-        if (r.SetFlag != set) _gDynN[(int)r.Batch] += set != 0 ? 1 : -1;
+        // Only the word's dynamic bit counts: its view bits are not a half.
+        if (((r.SetFlag ^ set) & CasterGather.SetWordDyn) != 0u) _gDynN[(int)r.Batch] += (set & CasterGather.SetWordDyn) != 0u ? 1 : -1;
         r.IndexCount = cnt; r.SetFlag = set;
         return true;
     }
@@ -247,7 +248,8 @@ public sealed unsafe partial class CasterPass
         r.Batch = (uint)g;
         r.OutBase = (uint)start;
         // #305: the set flag the dispatch filter reads -- which of the two arrays this caster belongs in.
-        r.SetFlag = _liveDyn[i] ? 1u : 0u;
+        // Its view bits name the views the caster's admission leaves out (weather.coverall).
+        r.SetFlag = CasterGather.SetWord(_liveDyn[i], _liveView[i]);
         // CX-50: ...and the same mesh's two coarse runs, out of which each view's dispatch picks one. Read
         // HERE rather than carried in the live list: the staging is rebuilt whenever the list moves, and a
         // level is a property of the range for its whole life (the simplifier runs inside Acquire), so this
@@ -475,7 +477,7 @@ public sealed unsafe partial class CasterPass
             if (oldD < 0) continue;
             int i = _gInc.MoveLive[k];
             ref CasterSrcRec r = ref src[oldD];
-            if (r.SetFlag != 0u) _gDynN[(int)r.Batch]--;
+            if ((r.SetFlag & CasterGather.SetWordDyn) != 0u) _gDynN[(int)r.Batch]--;   // its view bits are no half
             if (StageOfKey(_gKey[oldD]) != StageSolid) _gMasked--;
             if (_liveSkinned[i]) _gCreatures--;
             r.IndexCount = 0u;

@@ -192,6 +192,22 @@ pub(super) fn arrive() {
 
 // ---- streams ----
 
+/// Our fork (2026-12-28, "the songs [...] are crossing areas"): a song ends with its area unless `sound.songcarry` is on; the bed
+/// and the loops still carry on. True for the music inside the area change with it off: the engine is left to stop the stream,
+/// which goes with the area, and an earlier track the spare still fades out stops here.
+pub(super) fn song_stays(ch: usize) -> bool {
+    if ch as i32 != STREAM_CH_MUSIC || K_SONG_CARRY.bool_or(false) || !CARRY.lock().leaving() {
+        return false;
+    }
+    CARRY.lock().drop_stream(ch as u8);
+    let spare = CExoStreamingSoundSource::new(STREAM_SPARE[ch].load(Ordering::Acquire));
+    if is_playing(spare) {
+        // SAFETY: CX's own handle, with a live Internal.
+        unsafe { spare.stream_stop() };
+    }
+    true
+}
+
 /// `FadeAndStop` on channel `ch`, whose handle `src` plays. True when nothing is left for the crossfade to do.
 pub(super) fn on_fade(ch: usize, src: CExoStreamingSoundSource, spare: CExoStreamingSoundSource) -> bool {
     let Some(al) = CarryAl::live() else { return false };
@@ -616,6 +632,21 @@ mod tests {
         assert!(source(2).playing);
         shut_down();
         assert!(!source(2).made && FAKE.lock().deleted[5]);
+        super::super::reset_for_test();
+    }
+
+    #[test]
+    fn a_song_ends_with_its_area_and_the_bed_plays_on() {
+        let _lock = super::super::tests::TEST_LOCK.lock();
+        super::super::reset_for_test();
+        let (music, bed) = (STREAM_CH_MUSIC as usize, STREAM_CH_BED as usize);
+        let _ = bind_bool(b"sound.songcarry", false, false);
+        assert!(!song_stays(music), "a track change in play still crossfades");
+        CARRY.lock().leave(0);
+        assert!(song_stays(music) && !song_stays(bed));
+        let _ = bind_bool(b"sound.songcarry", true, true);
+        assert!(!song_stays(music));
+        let _ = bind_bool(b"sound.songcarry", false, false);
         super::super::reset_for_test();
     }
 

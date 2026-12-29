@@ -58,7 +58,8 @@ public sealed unsafe partial class AlloyRenderer
     private const byte WorldTagPrepass = 1, WorldTagWasPrepassed = 2, WorldTagUntallied = 4, WorldTagCounted = 8;
 
     /// <summary><c>cx_alloy::world::flags</c>.</summary>
-    private const byte WorldFlagDeferred = 1, WorldFlagRefl = 2, WorldFlagProbeAlpha = 4, WorldFlagOitFoliage = 8, WorldFlagReact = 16;
+    private const byte WorldFlagDeferred = 1, WorldFlagRefl = 2, WorldFlagProbeAlpha = 4, WorldFlagOitFoliage = 8, WorldFlagReact = 16,
+                       WorldFlagCoarse = 32;
 
     /// <summary><c>cx_alloy::world::kind</c>.</summary>
     private const byte WorldKindGbuf = 0, WorldKindPrepass = 1, WorldKindDecal = 2, WorldKindCover = 3, WorldKindOitFront = 4,
@@ -170,7 +171,8 @@ public sealed unsafe partial class AlloyRenderer
             LightRec = s.LightRec ? (byte)1 : (byte)0, Tex = tex,
             Flags = (byte)((p.Deferred ? WorldFlagDeferred : 0) | (p.Refl ? WorldFlagRefl : 0)
                            | (p.Id == ProgId.Lit ? WorldFlagProbeAlpha : 0)
-                           | (p.Id == ProgId.LitOitFoliage ? WorldFlagOitFoliage : 0) | (p.Id == ProgId.Glass && p.React ? WorldFlagReact : 0)),
+                           | (p.Id == ProgId.LitOitFoliage ? WorldFlagOitFoliage : 0) | (p.Id == ProgId.Glass && p.React ? WorldFlagReact : 0)
+                           | (VkGlowTakes(p.Id, p.Feat) ? WorldFlagCoarse : 0)),
         };
         VkRustOwn(p, s, w.Sampled, ref w.NSampled, w.Images, ref w.NImages);
         d.OwnN = w.NSampled - d.OwnAt;
@@ -474,7 +476,7 @@ public sealed unsafe partial class AlloyRenderer
             Index = MeshArena.VkEbo, CmdStride = CullPass.CmdUints * sizeof(uint), PassBytes = PassBytes, EngineBytes = EngineBytes,
             LightRec = new ImageBinding(RustAnySlot, _vkdef.LightRec), Samples = (byte)_vkCover.Samples,
             SsrRecW = (byte)s.SsrRecW, DepthClamp = s.Dev!.HasDepthClamp ? (byte)1 : (byte)0, Compare = (byte)WorldDepth.NearerOrEqual,
-            Prepass = k.Prepass ? (byte)1 : (byte)0, Kind = k.Kind,
+            Prepass = k.Prepass ? (byte)1 : (byte)0, Kind = k.Kind, GlowRate = (byte)VkGlowRateNow,
         };
     }
 

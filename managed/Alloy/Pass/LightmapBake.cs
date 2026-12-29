@@ -331,14 +331,22 @@ internal static unsafe partial class LightmapBake
     /// <summary>Bumped whenever the baked texel payload or bake-time shadow filtering changes.</summary>
     private const long BakeLookVersion = 4;
 
-    /// <summary>Every dial the bake stage reads: a change to any of them is a different look, so a different key.</summary>
+    /// <summary>Every dial the bake stage reads, and the caster rules that decide what its cubes hold: a change to any
+    /// of them is a different look, so a different key, and an older bake is never adopted under the new one.</summary>
     private static ulong ShadowLook()
     {
         ulong h = Mix(FnvOffset, BakeLookVersion);
         h = Mix(h, VramLadder.CubeNamed);
         // the floor KNOB, not AlloyLights.ShadowFloor: that is the knob scaled by the area ambient, which
         // drifts -- keyed at 1e-3 it moved every session's keys off the last one's files (0 of 7426 hit, run 7)
-        h = Mix(h, Q(AlloyLights.ShadowSoft, 0.01f)); h = Mix(h, Q(Shadows.Floor.V, 1e-3f));
+        h = Mix(h, Q(AlloyLights.ShadowSoft, 0.01f)); h = Mix(h, Q(Shadows.Floor.V, 1e-3f)); h = Mix(h, Q(Shadows.FloorScale.V, 1e-3f));
+        // meshflags off and all keep the keys they had as a toggle (0, 1). Hidden and heads bake the same still casters
+        // (a creature's head is never still), so they share a key of their own
+        int meshFlags = Shadows.MeshFlags.V;
+        h = Mix(h, meshFlags == Shadows.MeshFlagsAll ? 1 : meshFlags == Shadows.MeshFlagsOff ? 0 : 3);
+        h = Mix(h, Shadows.FadeCast.V ? 1 : 0);
+        h = Mix(h, Shadows.Mask.V); h = Mix(h, Q(Shadows.MaskHoles.V, 1e-3f)); h = Mix(h, Q(Shadows.MaskGraded.V, 1e-3f));
+        h = Mix(h, Shadows.MaskDither.V);
         h = Mix(h, Q(AlloyLights.ShadowNearWorld, 0.01f)); h = Mix(h, Q(AlloyLights.ShadowSource, 1e-3f));
         h = Mix(h, Q(Lightmap.Gi.V, 1e-2f));
         Vector2 at = AlloyLights.Atten;
@@ -502,14 +510,23 @@ internal static unsafe partial class LightmapBake
         _uDone = end;
         if (_uDone < total) return;
         _vkb.Draining = false;
-        var table = new BakeCache.Entry[_pendingRead.Count];   // cold: one per page bake
-        for (int k = 0; k < _pendingRead.Count; k++)
+        // a rect baked past the texture wait's ceiling is drawn but never filed: out of the table, counted uncached
+        int keep = 0;
+        for (int k = 0; k < _pendingRead.Count; k++) if (!_rects[_pendingRead[k]].NoCache) keep++;
+        _uncached += _pendingRead.Count - keep;
+        if (keep > 0)
         {
-            ref Rect r = ref _rects[_pendingRead[k]];
-            table[k] = new BakeCache.Entry { Key = r.Key, X = r.X - _ux0, Y = r.Y - _uy0, W = r.W, H = r.H };
-            r.Unioned = true;
+            var table = new BakeCache.Entry[keep];   // cold: one per page bake
+            int n = 0;
+            for (int k = 0; k < _pendingRead.Count; k++)
+            {
+                ref Rect r = ref _rects[_pendingRead[k]];
+                if (r.NoCache) continue;
+                table[n++] = new BakeCache.Entry { Key = r.Key, X = r.X - _ux0, Y = r.Y - _uy0, W = r.W, H = r.H };
+                r.Unioned = true;
+            }
+            AreaUnionBaked(_cache.Save(_readBufs[_uBuf]!, _uBuf, _uPage, _ux0, _uy0, _uw, _uh, table), _uPage, _ux0, _uy0, _uw, _uh);
         }
-        AreaUnionBaked(_cache.Save(_readBufs[_uBuf]!, _uBuf, _uPage, _ux0, _uy0, _uw, _uh, table), _uPage, _ux0, _uy0, _uw, _uh);
         _pendingRead.Clear(); _uSnap = false;
     }
 
@@ -609,6 +626,7 @@ internal static unsafe partial class LightmapBake
         if (_vkb.Layers > 0) VkFreePages();
         _vkb.PoolWaits = false;   // the next area asks for its own pages at once, whatever the last one was refused
         _landed = _landedHits = _refused = _pastCap = _bakeSkips = _uncached = 0; _pageMs = 0; _pageMsN = 0;
+        _held.CeilPages = 0; _held.TexSince = 0; _held.TexTripped = false;
         _logLeft = LogCap; _knownLogged = false; _keyReported = false; _keyHave = false; _keyKey = 0;
         // CX-56: _loadArmed is deliberately untouched -- it says the CURRENT area's lights are all spawned,
         // which a revoke does not change, so the set this reopens re-closes on the very next walk.

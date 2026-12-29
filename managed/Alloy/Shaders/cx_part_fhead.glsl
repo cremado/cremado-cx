@@ -16,6 +16,7 @@ uniform int uAdditive;
 uniform int uReactOn;        // 0 = this draw's colour never reaches the upscaler (FSR's glow layer), so it claims no share
 uniform float uEmissive;    // .mtr fEmissive: >1 pushes the effect into #139's HDR headroom
 uniform int uSoftOn;        // 0 = no depth copy this pass, so no fade
+uniform float uFogSlab;     // P17 particles.fogslab: the metres of fog a weather fog card stands for; 0 = the engine's fade
 // uViz: /particles viz: 1 = tint by render type, 2 = flat, no texture. #336: the light rig's terms
 // are the VERTEX stage's now; this stage only applies vLight. The libraries still compose in below
 // for CxLinear.

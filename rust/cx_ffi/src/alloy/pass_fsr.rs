@@ -62,6 +62,18 @@ pub extern "C" fn cxrs_alloy_fsr_revoke() {
     FSR.lock().revoke();
 }
 
+/// The device freed FSR's context, long unasked while DLSS draws: its output and exposure images go with it, and the next
+/// begin makes them again.
+///
+/// # Safety
+/// `dev` as [`dev_in`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_alloy_fsr_release(dev: *const Device) {
+    if let Some(d) = unsafe { dev_in(dev) } {
+        FSR.lock().release(d);
+    }
+}
+
 /// The game's frame delta as FSR takes it, in milliseconds (`cx_core::alloy::pass::fsr::frame_ms`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_alloy_fsr_frame_ms(ready: u8, delta_s: f32) -> f32 {
@@ -118,6 +130,7 @@ mod tests {
         let (f, mut o) = (FsrFrame::default(), FsrOut::default());
         assert_eq!(unsafe { cxrs_alloy_fsr_begin(core::ptr::null(), &f, &mut o) }, failed);
         assert_eq!(unsafe { cxrs_alloy_fsr_record(core::ptr::null(), &f, &mut o) }, failed);
+        unsafe { cxrs_alloy_fsr_release(core::ptr::null()) };
         let no = core::ptr::null_mut();
         let none = core::ptr::null();
         assert_eq!(unsafe { cxrs_alloy_fsr_command(none, 8, 8, 0.0, 0.0, 16.0, 0.1, 100.0, 1.0, 1, no) }, 0);

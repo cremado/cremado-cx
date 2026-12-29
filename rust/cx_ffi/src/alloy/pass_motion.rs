@@ -83,9 +83,9 @@ mod tests {
         let mut o = MotionOut::default();
         assert_eq!(unsafe { cxrs_alloy_motion_record(core::ptr::null(), &f, &mut o) }, cx_alloy::status::FAILED);
         assert_eq!(unsafe { cxrs_alloy_motion_stats(1, core::ptr::null_mut(), 4) }, 0);
-        assert_eq!(cxrs_alloy_motion_abi_size(0), 168);
-        assert_eq!(cxrs_alloy_motion_abi_size(1), 84);
-        assert_eq!(cxrs_alloy_motion_abi_size(2), 80);
+        assert_eq!(cxrs_alloy_motion_abi_size(0), 184);
+        assert_eq!(cxrs_alloy_motion_abi_size(1), 324);
+        assert_eq!(cxrs_alloy_motion_abi_size(2), 240);
         assert_eq!(cxrs_alloy_motion_abi_size(3), 0);
     }
 }

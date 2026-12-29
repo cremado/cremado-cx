@@ -72,7 +72,7 @@ internal static partial class GpuGolden
     /// <summary>A hosted <paramref name="program"/>'s <c>CxStage</c> run on black on the device; null when refused.</summary>
     private static float[]? HostedRun(VkBackend vk, ExtenderLog log, string program, string what)
     {
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 4) + program + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 4) + program + """
             void main()
             {
                 vec4 o = CxStage(vec4(0.0, 0.0, 0.0, 1.0));

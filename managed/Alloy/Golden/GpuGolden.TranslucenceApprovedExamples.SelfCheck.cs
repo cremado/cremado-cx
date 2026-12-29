@@ -44,7 +44,7 @@ internal static partial class GpuGolden
         string stage = SunStage(ShaderSource.Get("cx_lightfrag.glsl"));
         check.Expect(stage.Length > 0, "CX-449 E14: cx_lightfrag declares CxWrap, CxSunLight and CxTranslucent");
         if (stage.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + stage + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + stage + """
             void main()
             {
                 cxTransl = 1.0 - uIn[0];
@@ -56,6 +56,8 @@ internal static partial class GpuGolden
         vk.Destroy(pipe);
         check.Expect(got != null, "CX-449 E14: the sun stage was refused (logged above)");
         if (got == null) return;
+        // P57b (the P57 review's a1): the line the harness asks for, that this stage compiled and ran
+        log.Info(FormattableString.Invariant($"GpuGolden: sun through {got[0]:F4} behind a part at 50% opacity (stock 0.5)"));
 
         // Given a part drawn at 50% opacity, with the sun straight behind it
         // When it draws

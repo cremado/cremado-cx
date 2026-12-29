@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using CX.Engine;
 using CX.Framework;
 using CX.Services.Camera;
 using CX.Services.Radial;
@@ -14,6 +15,12 @@ internal enum WorldKind { None, Ground, Object }
 
 /// <summary>A world pick: the kind, the object's id and <c>GetGameobjectHit</c> type (0 for ground), and the hit point.</summary>
 internal readonly record struct WorldHit(WorldKind Kind, uint Oid, int Type, Vector3 Point);
+
+/// <summary>An item and the open container: not on the page it shows, on it in a bag of the player's, on it anywhere else.</summary>
+internal enum InContainer { No, OwnBag, Elsewhere }
+
+/// <summary>An item and the backpack page it lies on, or lay: off the screen, on it with the item, on it without.</summary>
+internal enum OnPage { Off, There, Gone }
 
 /// <summary>
 /// Thin C# facade over <c>cx_host::services::inventory</c>. All 9 inventory hooks, per-frame backpack/container reads,
@@ -114,6 +121,66 @@ internal static unsafe class InventoryNative
     public static bool IsMyPanel(IntPtr panel) => RustHost.InvIsMyPanel(panel);
 
     public static bool ContainerMode(IntPtr panel) => RustHost.InvContainerMode(panel);
+
+    /// <summary>The player's stock inventory is open, alone or beside a container; while the whole interface is hidden it
+    /// still is.</summary>
+    internal static bool StockOpen(IntPtr panel)
+        => panel != IntPtr.Zero && (new CGuiPanel(panel).Active || ContainerMode(panel));
+
+    /// <summary>The backpack page the stock inventory is on, open or not: it asks the server for a page only when the player
+    /// picks another, so whoever turns the server's leaves it on this one.</summary>
+    internal static int StockPage(IntPtr panel)
+    {
+        int page = panel == IntPtr.Zero ? 0 : new CPanelInventory(panel).BackpackGrid.Page;
+        return (uint)page < InventoryModel.Pages ? page : 0;
+    }
+
+    /// <summary>Take every item off the closed stock inventory, as the game does when it closes and never when it opens: what came
+    /// for it behind its back would still show at the next open, wherever it went meanwhile.</summary>
+    internal static void EmptyStock(IntPtr panel)
+    {
+        if (panel != IntPtr.Zero && EngineFn.InvClearInventory != null) new CPanelInventory(panel).InvClearInventory();
+    }
+
+    /// <summary>Where item <paramref name="oid"/> is with regard to the container open now, or the bag peeked into.</summary>
+    internal static InContainer InOpenContainer(uint oid) => (InContainer)RustHost.InvInOpenContainer(oid);
+
+    /// <summary>Have the server send what is in <paramref name="bag"/>, one the player carries, as for an open window but with none and
+    /// nothing opened; 0: no more. Only while no container is open, for it would be closed. <see cref="PeekOver"/> when another has
+    /// been opened meanwhile, and there is nothing to tell the server.</summary>
+    internal static void Peek(uint bag) => RustHost.InvPeek(bag);
+    internal static void PeekOver() => RustHost.InvPeekOver();
+
+    /// <summary>The bag peeked into, 0 for none; and a counter bumped by every item that comes of one.</summary>
+    internal static uint Peeked => RustHost.InvPeeked();
+    internal static int PeekSeq => RustHost.InvPeekSeq();
+
+    /// <summary>The server has taken item <paramref name="oid"/> from the player: until it comes again it is in no backpack, and in no bag
+    /// peeked into.</summary>
+    internal static void Forget(uint oid) => RustHost.InvForget(oid);
+
+    /// <summary><see cref="BagSeq"/> as item <paramref name="oid"/> last arrived in the backpack, if it still is there as far as the client
+    /// knows; 0 for one that is worn from the start, in a bag, on offer in a trade, on the ground, or never shown.</summary>
+    internal static int InBackpack(uint oid) => RustHost.InvInBackpack(oid);
+
+    /// <summary>The backpack page item <paramref name="oid"/> lies on, or lay when the client last heard, in the game's own window.</summary>
+    internal static OnPage PageOf(uint oid) => (OnPage)RustHost.InvPageOf(oid);
+
+    /// <summary>The bag that is open, 0 while none is or the container is no item. A bag has one page.</summary>
+    internal static uint OpenBag()
+    {
+        IntPtr panel = MyPanel();
+        if (!ContainerMode(panel)) return 0;
+        var p = new CPanelInventory(panel);
+        return p.ContainerIsItem != 0 ? p.ContainerOid : 0;
+    }
+
+    /// <summary>The container that is open, a bag or an object in the world, 0 while none is.</summary>
+    internal static uint OpenContainer()
+    {
+        IntPtr panel = MyPanel();
+        return ContainerMode(panel) ? new CPanelInventory(panel).ContainerOid : 0;
+    }
 
     /// <summary>The CX window covers the pointer while the target cursor grades: <paramref name="obj"/> is the CNWCObject* of
     /// the item under it, Zero over an empty cell or the frame. Game thread, per frame; allocates nothing.</summary>
@@ -292,6 +359,10 @@ internal static unsafe class InventoryNative
     public static IntPtr QuickButtonAt(int sx, int sy, out int slot) => RustHost.InvQuickButtonAt(sx, sy, out slot);
 
     public static void AssignQuickButton(IntPtr button, uint oid) => RustHost.InvAssignQuickButton(button, oid);
+
+    /// <summary>The player's own items the server has sent so far, into <paramref name="ids"/>: the backpack's, those in a
+    /// bag of theirs that is open or peeked into, then the worn ones; returns how many. Safe with the inventory closed.</summary>
+    internal static int OwnItems(Span<uint> ids) => RustHost.InvOwnItems(ids);
 
     public static IntPtr GuiObjectAt(int sx, int sy, out int tag) => RustHost.InvGuiObjectAt(sx, sy, out tag);
 

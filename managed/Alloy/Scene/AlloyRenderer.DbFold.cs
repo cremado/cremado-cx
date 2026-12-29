@@ -37,6 +37,7 @@ public sealed unsafe partial class AlloyRenderer
         // the base run is the residency probe; the drawn level is the batch row's
         if (range < 0 || !MeshArenaDraw.Draw(range, 0, out _, out _, out _)) { _dbNoRange++; return false; }
         if (!SceneDb.Objects.Valid(SceneDb.PartObj[part])) { DbSyncCastOk(i); return false; }
+        if (_oCastOnly[i]) NameCasterTextures(i, part, recipe);
 
         int feat = (int)PlacedColumns()->Feat[i].X;
         bool posed = _oBone[i] >= 0, lit = _oLit[i];
@@ -47,15 +48,46 @@ public sealed unsafe partial class AlloyRenderer
         if (ContentPrograms.MayMove(feat)) facts |= StageTable.Fact.Deforms;
         if (posed && _oCls[i] == (byte)AlloyClass.Blended && CasterContentFeature(i, blended: true) != 0) facts |= StageTable.Fact.Casts;
         if (!SceneDb.Parts.LiveAt(part)) facts |= StageTable.Fact.Gone;
+        if (ContentPrograms.DropsFade(feat)) facts |= StageTable.Fact.Unfaded;
+        // the pass's own rules, so that who is out of view casts as it would in view
+        var guess = default(StageCounters);
+        facts |= ShadowFacts(i, part, recipe, out float lane, out byte castView, ref guess);
+        if (guess.CastGuessed) NoteCastGuess();
+        SetCastViewFold(i, castView);
         FoldStageState f = _foldStage;
         if (f.N == FoldStageState.Room) DbStageNamed();
         f.Named[f.N++] = new()
         {
             Slot = i, Facts = facts, Feat = ShaderFeatures.WithPose(feat, posed),
-            Slack = posed && (DrawRecipe.Flags(recipe) & RecipeFlag.Dangly) != 0 ? DbAnim.DanglyCasterSlack(part) : 0f,
+            Slack = posed && (DrawRecipe.Flags(recipe) & RecipeFlag.Dangly) != 0 ? DbAnim.DanglyCasterSlack(part) : 0f, Lane = lane,
             Maps = !lit ? 0 : fresh || _recTexStamp[i] == 0 ? BoundMaps(i, part, recipe, feat) : _recSlotMask[i],
         };
         return true;
+    }
+
+    /// <summary>Puts the textures of a part that is there for its shadow alone on its record, where a masked caster samples them. A drawn part
+    /// gets them from the pass that stages it; this one no pass stages (<c>route.rs</c>, <c>only_casts</c>). Asked anew on the same edges, the
+    /// registry's serial and the part's own override; what is still on its way marks the part when it lands, and it is folded again.</summary>
+    private static void NameCasterTextures(int i, int part, int recipe)
+    {
+        int serial = TexRegistry.InvalidateSerial;
+        if (_recTexStamp[i] == serial) return;
+        TexId diffuse = DbTexOf(part, recipe, 0);
+        TexRegistry.TryDrawable(diffuse, out uint name, out _);
+        bool settled = name != 0 && TexRegistry.StateOf(diffuse) != TexState.Loading || TexRegistry.Final(diffuse);
+        int slots = _oSlots[i], tid = name != 0 ? (int)name : OwnedTextures.WhiteName;
+        DbStageHandles(i, part, recipe, tid, main: true, ref slots, ref settled, out bool moved);
+        // a name that is retired or swapped is looked for in these, and the handles, the names and the mark go together
+        _recTid[i] = tid;
+        for (int s = 0; s < MapSlots; s++)
+        {
+            TexRegistry.TryDrawable(DbTexOf(part, recipe, s + 1), out uint map, out _);
+            _recTidS[i * MapSlots + s] = (int)map;
+        }
+        _recSlotMask[i] = slots;
+        _gate[i].TexStale = false;
+        _recTexStamp[i] = settled ? serial : 0;
+        if (moved) MarkRecordDirty(i);
     }
 
     /// <summary>The slot mask of a part no pass has resolved yet: without the maps that are not there.</summary>
@@ -84,7 +116,7 @@ public sealed unsafe partial class AlloyRenderer
         pass.Epoch = _recEpoch; pass.Frame = _frameSeq; pass.Lod.Player = _playerLod.PlayerRoot;
         pass.AnyWet = FluidWater.HasAnyWet; pass.AnyBob = FluidWater.HasAnyBob;
         pass.UnseenOpacity = Unseen.Dress.Opacity; pass.UnseenGlow = Unseen.Dress.Glow;
-        pass.OutlineOnly = Renderer.Highlight.V == Renderer.HighlightOutlineOnly;
+        pass.OutlineOnly = Renderer.Highlight.V == Renderer.HighlightOutlineOnly; pass.Rules = StageRules;
         StageTable.Wrote did = StageTable.Fold(StageTable.Place(f.Pass), StageTable.Place(f.Named), n);
 
         foreach (int slot in f.Dirty.AsSpan(0, did.Dirty)) MarkRecordDirty(slot);

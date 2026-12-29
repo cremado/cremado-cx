@@ -391,7 +391,7 @@ public sealed partial class SpellbookService : IExtenderService
                 if (QuickbarNative.AssignSpell(s, p))
                 {
                     SpellbookNative.PlaySound(SpellSounds.QuickAdd);
-                    Notice.Show(_s.Log, $"Spellbook: assigned to quickbar slot {s + 1}");
+                    Notice.Show(_s.Log, $"Spellbook: assigned to {QuickbarLayout.Called(s)}");
                 }
             },
             pickSubSpell: (s, info, ci, dom, meta) =>
@@ -414,7 +414,7 @@ public sealed partial class SpellbookService : IExtenderService
                 SpellbookNative.PlaySound(SpellSounds.QuickAdd);
                 SpellInfo? subInfo = SpellbookNative.GetSpellInfo(qa.SubSpellId);
                 string name = MetaMagicDef.FormatSpellName(subInfo?.Name ?? $"Spell #{qa.SubSpellId}", qa.Meta);
-                Notice.Show(_s.Log, $"Spellbook: assigned {name} to quickbar slot {qa.Slot + 1}");
+                Notice.Show(_s.Log, $"Spellbook: assigned {name} to {QuickbarLayout.Called(qa.Slot)}");
             }
         });
     }

@@ -73,14 +73,23 @@ internal static unsafe class PltImage
     }
 
     /// <summary>The file as an RG8 mip chain in one buffer, levels packed base-first. False with <paramref name="why"/> set on
-    /// any refusal. The caller gives the bytes back to <see cref="TexDecode.Free"/>.</summary>
-    internal static bool Decode(ReadOnlySpan<byte> raw, out TexDecode.Picture p, out string? why)
+    /// any refusal. The caller gives the bytes back to <see cref="TexDecode.Free"/>. <paramref name="keep"/>:
+    /// <see cref="KeepLayersFor"/>'s answer for the file.</summary>
+    internal static bool Decode(ReadOnlySpan<byte> raw, out TexDecode.Picture p, out string? why, TexDecode.Ask keep = TexDecode.Ask.None)
     {
-        bool made = TexDecode.Run(raw, "", TexDecode.Ask.Plt, 1, 1, out p);
+        bool made = TexDecode.Run(raw, "", TexDecode.Ask.Plt | keep, 1, 1, out p);
         Count(in p);
         why = made ? null : p.Why.ToString();
         return made;
     }
+
+    // Fork (#474): the head pmd0_head351 paints each iris as a 21x15 / 16x18 texel island in the tattoo layers, which the
+    // majority rule thinned to a bar with white chunks at mid zoom.
+    /// <summary>What the decode of the PLT named <paramref name="resref"/> is asked for beside the file: a head's
+    /// (<c>*_head*</c>) mips keep the tattoo layers, where heads paint their irises, wherever a 2x2 holds a texel of one,
+    /// while <c>alloy.plteyes</c> is on. Any other file's mips are the plain majority chain.</summary>
+    internal static TexDecode.Ask KeepLayersFor(string resref)
+        => Renderer.PltEyes.Boot && resref.Contains("_head", StringComparison.OrdinalIgnoreCase) ? TexDecode.Ask.Eyes : TexDecode.Ask.None;
 
     /// <summary>Note what a decode said of the file's layers.</summary>
     internal static void Count(in TexDecode.Picture p)

@@ -32,7 +32,7 @@ public sealed unsafe partial class AlloyRenderer
         (true, ProgId.DepthFeat, _) => FeatDepthSets,
         (true, ProgId.Decal, _) or (false, _, ContentVariant.Decal) => DecalSets,
         (true, ProgId.HighlightMask or ProgId.GlowOcclude, _) => MaskSets,
-        (true, ProgId.Motion, _) => VelocitySets,
+        (true, ProgId.Motion or ProgId.MotionFeat, _) => VelocitySets,
         _ => default,
     };
 
@@ -54,7 +54,13 @@ public sealed unsafe partial class AlloyRenderer
     /// particles), and settled content programs within the frame budget.</summary>
     private static void VkPrewarm(VkBackend vk, ExtenderLog log)
     {
-        if (!vk.UnderHold) return;
+        if (!vk.UnderHold)
+        {
+            // no hold (lightmap.hold 0, or between holds): the engine's own load screen hides the world instead
+            if (CX.Ui.LoadScreen.PanelUp) VkPrewarmAside(vk, log);
+            else _vkAside.Done = false;
+            return;
+        }
         long since = Stopwatch.GetTimestamp();
         long deadline = since + (long)(VkPrewarmBudgetMs * Stopwatch.Frequency / 1000.0);
         if (!_capturing && !_planar && _vkc.Dev == vk && !VkPrewarmSpent(since))
@@ -124,6 +130,7 @@ public sealed unsafe partial class AlloyRenderer
         if (VkDecalWriter(vk, d, log) && !VkPrewarmProgram(d.Prog!, live, since)) return false;
         VkMvState mv = VkMvOwner(vk);
         if (VkMvEnsure(vk, mv, log) && !VkPrewarmProgram(mv.Prog!, live, since)) return false;
+        if (Dlss.On && Post.DlssFxMv.V && VkMvCutEnsure(vk, mv, log) && !VkPrewarmProgram(mv.Cut!, live, since)) return false;
         VkHlState hl = VkHlOwner(vk);
         if (VkHlPrograms(vk, hl, log) && !VkPrewarmProgram(hl.Mask!, live, since)) return false;
         if (Renderer.GlowHighlight)
@@ -141,6 +148,59 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>Milliseconds of building one hold frame spends before the rest waits for the next, so a device that
     /// compiles whole pipelines keeps the loading screen drawing.</summary>
     private const double VkPrewarmBudgetMs = 25;
+
+    /// <summary>The prewarm behind the engine's load screen with no hold up: whether this load's walk is done, and how many
+    /// frames it took, for its one line.</summary>
+    private sealed class VkAsideState { public bool Done; public int Frames; }
+
+    private static readonly VkAsideState _vkAside = new();
+
+    /// <summary>The prewarm on a frame drawn under the engine's load screen with no hold up: the colour bracket's own
+    /// programs already built (no content pair) into their sets for each live format, asked of the link worker, then the
+    /// shadow casters'. Said once a load, when every one is made or refused.</summary>
+    private static void VkPrewarmAside(VkBackend vk, ExtenderLog log)
+    {
+        VkAsideState a = _vkAside;
+        VkColourState s = _vkc;
+        if (a.Done || s.Dev != vk || s.Failed) return;
+        Span<bool> live = stackalloc bool[MeshArena.Formats];
+        int formats = 0;
+        for (int f = 0; f < MeshArena.Formats; f++) formats += (live[f] = !MeshArena.VkVbo((MeshArena.Fmt)f).IsNull && !s.Layouts[f].IsNull) ? 1 : 0;
+        if (formats == 0) return;
+        long since = Stopwatch.GetTimestamp();
+        a.Frames++;
+        bool made = true;
+        foreach (VkProg? p in s.Progs) if (p != null) made &= VkAsideProgram(p, live, since);
+        ReadOnlySpan<VkProg?> own = [VkDecalOwner(vk).Prog, VkMvOwner(vk).Prog, VkMvOwner(vk).Cut, VkHlOwner(vk).Mask, VkGlowOwner(vk).Occl];
+        foreach (VkProg? p in own) if (p != null) made &= VkAsideProgram(p, live, since);
+        if (!made || !CasterPass.VkPrewarm(vk, since) || VkPrewarmSpent(since)) return;
+        a.Done = true;
+        log.Always($"AlloyRenderer: [vkpipe] behind the load screen with no hold up, CX's own pipelines are ready for {formats} mesh "
+                 + $"format(s) after {a.Frames} frame(s), built on the background worker");
+        a.Frames = 0;
+    }
+
+    /// <summary>Program <paramref name="p"/> into each of its sets for each live format through the link worker: false while
+    /// one still waits on it, or on the frame's budget since <paramref name="since"/>. A refused one is left to the draw's
+    /// own ask, which says why.</summary>
+    private static bool VkAsideProgram(VkProg p, ReadOnlySpan<bool> live, long since)
+    {
+        if (p.Feat != 0) return true;
+        bool made = true;
+        ReadOnlySpan<VkTargets> sets = VkPrewarmSets(p);
+        for (int f = 0; f < live.Length; f++)
+        {
+            if (!live[f]) continue;
+            foreach (VkTargets t in sets)
+            {
+                if (t == VkTargets.Cover && _vkCover.Samples <= 0) continue;
+                if (p.Pipes.ContainsKey(VkPipeKey(p, f, t, 0))) continue;
+                if (VkPrewarmSpent(since)) return false;
+                if (!VkTryPipeline(p, f, t, 0, out _, asyncOnly: true)) made &= p.Pipes.ContainsKey(VkPipeKey(p, f, t, 0));
+            }
+        }
+        return made;
+    }
 
     /// <summary>Program <paramref name="p"/> into each of its sets, for each live format. False once the frame
     /// has spent its budget since <paramref name="since"/>.</summary>

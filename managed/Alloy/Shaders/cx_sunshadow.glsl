@@ -82,6 +82,27 @@ vec3 CxSunNdc(int i, vec3 worldPos, vec3 N, float slope)
     return clip.xyz / clip.w;
 }
 
+// P15: 1 while the fragment being shaded lies on a creature -- the lit stage and the deferred sun set it off the draw
+// record, whose occ.w is nonzero on every creature part. Every other stage (grass, particles, water, weather, fog)
+// leaves it 0.
+float cxSunOnCreature = 0.0;
+
+#if defined(CX_HEADSKIN) && !defined(CX_HEADSKIN_VAR)
+#define CX_HEADSKIN_VAR
+// shadow.headskin (#454): cx_localshadow's per-fragment term, declared here for a stage that composes this library alone
+float cxHeadSkin = 0.0;
+#endif
+
+// P15: the moving-caster layer's reference depth. On a creature's own surface uSunDynBias caps THAT layer's bias at
+// the default cascade's share of a texel (csmbias over 15/1024 m), so on a sharper cascade a creature's shadow on
+// itself -- a hat brim on the face under it -- starts at its caster. Everything else, and the static layer, keeps
+// csmbias as set; so does a creature with uSunDynBias 0 (v0.14.0).
+float CxSunRefDyn(int i, vec3 ndc, float slope)
+{
+    float b = uSunDynBias > 0.0 && cxSunOnCreature > 0.5 ? min(uSunBias[i], uSunDynBias) : uSunBias[i];
+    return ndc.z * 0.5 + 0.5 - b * (1.0 + slope);
+}
+
 // One cascade's answer: the four-tap half-texel cross on the static layer, min-composed with the
 // same kernel on the dynamic layer when that layer is fresh (#306) -- matching kernels, because the
 // dynamic half is the player's own shadow and a harder edge on exactly that shadow is the
@@ -97,19 +118,19 @@ float CxSunTaps(int i, vec3 ndc, float slope, vec2 texel)
     float vd = 1.0;
     if (uSunDyn[i] > 0.5)
         if (vs > 0.0)
-            vd = texture(uSunDynShadow, vec4(uv, layer, ref));
+            vd = texture(uSunDynShadow, vec4(uv, layer, CxSunRefDyn(i, ndc, slope)));
     return min(vs, vd);
 #else
 #ifdef CX_SUN_SOFT
     if (cxSunState == 1)
     {
         float v0 = texture(uSunShadow, vec4(uv, layer, ref));
-        if (v0 >= 1.0 && (uSunDyn[i] <= 0.5 || texture(uSunDynShadow, vec4(uv, layer, ref)) >= 1.0)) return 1.0;
+        if (v0 >= 1.0 && (uSunDyn[i] <= 0.5 || texture(uSunDynShadow, vec4(uv, layer, CxSunRefDyn(i, ndc, slope))) >= 1.0)) return 1.0;
     }
     else if (cxSunState == 2)
     {
         if (texture(uSunShadow, vec4(uv, layer, ref)) <= 0.0) return 0.0;
-        if (uSunDyn[i] > 0.5 && texture(uSunDynShadow, vec4(uv, layer, ref)) <= 0.0) return 0.0;
+        if (uSunDyn[i] > 0.5 && texture(uSunDynShadow, vec4(uv, layer, CxSunRefDyn(i, ndc, slope))) <= 0.0) return 0.0;
     }
 #endif
     vec2 o = texel * 0.5;
@@ -120,10 +141,13 @@ float CxSunTaps(int i, vec3 ndc, float slope, vec2 texel)
     float vd = 1.0;
     if (uSunDyn[i] > 0.5)
         if (vs > 0.0)
-            vd = 0.25 * (texture(uSunDynShadow, vec4(uv + vec2(-o.x, -o.y), layer, ref))
-                       + texture(uSunDynShadow, vec4(uv + vec2( o.x, -o.y), layer, ref))
-                       + texture(uSunDynShadow, vec4(uv + vec2(-o.x,  o.y), layer, ref))
-                       + texture(uSunDynShadow, vec4(uv + vec2( o.x,  o.y), layer, ref)));
+        {
+            float refD = CxSunRefDyn(i, ndc, slope);
+            vd = 0.25 * (texture(uSunDynShadow, vec4(uv + vec2(-o.x, -o.y), layer, refD))
+                       + texture(uSunDynShadow, vec4(uv + vec2( o.x, -o.y), layer, refD))
+                       + texture(uSunDynShadow, vec4(uv + vec2(-o.x,  o.y), layer, refD))
+                       + texture(uSunDynShadow, vec4(uv + vec2( o.x,  o.y), layer, refD)));
+        }
     return min(vs, vd);
 #endif
 }
@@ -255,7 +279,7 @@ float CxSunFilter(int i, vec3 ndc, vec3 worldPos, float slope, vec2 texel, float
         vec2 plane = CxSunPlane(i);
         float vs = CxSunDisc(uSunShadow, uv, layer, ref, texel, rs, taps, rot, plane);
         if (vs <= 0.0) return 0.0;
-        float vd = uSunDyn[i] > 0.5 ? CxSunDisc(uSunDynShadow, uv, layer, ref, texel, rs, taps, rot, plane) : 1.0;
+        float vd = uSunDyn[i] > 0.5 ? CxSunDisc(uSunDynShadow, uv, layer, CxSunRefDyn(i, ndc, slope), texel, rs, taps, rot, plane) : 1.0;
         return min(vs, vd);
     }
 #endif
@@ -292,9 +316,10 @@ float CxCloudShade(vec3 worldPos)
                mix(CxShadeCell(i + ivec2(0, 1)), CxShadeCell(i + ivec2(1, 1)), f.x), f.y);
 }
 
-// What the scene's own casters let through at a world point, 0 (fully shadowed) .. 1 (lit). Four hardware-PCF fetches on a
+// What the scene's own casters let through at a world point, uSunKeep (fully shadowed) .. 1 (lit). Four hardware-PCF fetches on a
 // half-texel cross: each fetch is itself a bilinear 2x2 comparison, so the kernel is a 4x4 filter for
-// the price of four samples and the edge is soft without any per-pixel loop.
+// the price of four samples and the edge is soft without any per-pixel loop. uSunKeep is the share of the
+// sun or moon the area's Shadow Opacity leaves inside a shadow (0 = the shadow removes it all).
 // `ndl` gates: the lit stage passes its WRAPPED value so a wrap-lit terminator fragment can still be
 // shadowed. `ndlRaw` is the geometric dot for the slope terms -- the wrap inflates it exactly where
 // grazing incidence needs the extra bias, so the two must stay separate arguments.
@@ -302,6 +327,10 @@ float CxSunCast(vec3 worldPos, vec3 N, float ndl, float ndlRaw)
 {
     if (uSunCascades <= 0 || !(ndl > 0.0)) return 1.0;
     if (any(isnan(N))) return 0.0;
+#ifdef CX_HEADSKIN
+    // shadow.headskin (#454): a creature head part looks its sun up from that far toward the sun, as its lamps do
+    if (cxHeadSkin > 0.0) worldPos += uAreaDir * cxHeadSkin;
+#endif
     vec2 texel = 1.0 / vec2(textureSize(uSunShadow, 0).xy);
     // tan of the light-to-normal angle, the media gate folded in: a particle's camera-facing normal
     // makes the slope meaningless, so a volume keeps the constant bias alone as before. Zero where
@@ -348,7 +377,7 @@ float CxSunCast(vec3 worldPos, vec3 N, float ndl, float ndlRaw)
             }
         }
 #endif
-        return v;
+        return mix(uSunKeep, 1.0, v);
     }
     return 1.0;   // past the outermost cascade: no shadow information, and lit is the safe answer
 }

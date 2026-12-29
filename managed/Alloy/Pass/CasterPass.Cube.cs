@@ -103,9 +103,10 @@ public sealed unsafe partial class CasterPass
     /// flickering or pulsing light settles after one growth bake instead of re-baking every frame.</summary>
     private const float CubeFarGrowPad = 1.25f;
     /// <summary>Ranks past <c>shadow.dynfull</c> that bake dynamic pages at half rate before stepping down to
-    /// quarter rate on the farthest cube ranks.</summary>
+    /// quarter rate on the farthest cube ranks, under a <c>shadow.dyncap</c>. Without one they all stay at half rate.</summary>
     private const int DynHalfRanks = 8;
-    /// <summary>Maximum dynamic cube pages baked per frame before deferring overflow pages to subsequent frames.
+    /// <summary>v0.19.0's <c>shadow.dyncap</c>, which is 0 (no cap) here:
+    /// maximum dynamic cube pages baked per frame before deferring overflow pages to subsequent frames.
     /// Near ranks (<see cref="DynFullNear"/>), roaming/forced lights, unbaked pages, and pages held for
     /// <see cref="DynHoldMax"/> frames bypass the cap so nearby or arriving shadows never lag or blink.</summary>
     internal const int DynBakeCap = 8;
@@ -139,7 +140,8 @@ public sealed unsafe partial class CasterPass
     }
 
     /// <summary>Decides which dynamic cube page candidates bake this frame under <paramref name="bakeCap"/>
-    /// while prioritizing longest-held pages for round-robin fairness. Pure so self-checks test the live rule.</summary>
+    /// while prioritizing longest-held pages for round-robin fairness. A cap of 0 holds none for a budget: ranks under
+    /// <paramref name="dynFull"/> bake every frame and the rest every other. Pure so self-checks test the live rule.</summary>
     internal static int SelectDynBakes(ReadOnlySpan<DynBakeInput> cands, ReadOnlySpan<byte> heldRun,
                                        int dynFull, int frameSeq, int bakeCap, int nearRanks, int holdMax,
                                        Span<DynBakeAction> actions)
@@ -255,8 +257,20 @@ public sealed unsafe partial class CasterPass
     /// the same frame and the fade-out never runs. <c>/shadow fadeslots N</c>.</summary>
     private static int _fadeSlots => Shadows.FadeSlots.V;
     private static readonly float[] _cubeFade = new float[MaxCubes];
+    /// <summary>Per slot, the <c>shadow.cubedist</c> fade its light was last published at, which a slot draining that
+    /// light keeps: the light left the budget by walking out of range, so its shadow was already that faint.</summary>
+    private static readonly float[] _cubeDistFade = new float[MaxCubes];
     /// <summary>Per-slot shadow strength for the receiver (uLocalFade), 0..1.</summary>
     internal static readonly float[] CubeFade = new float[MaxCubes];
+
+    /// <summary>Does light <paramref name="id"/> hold a baked cube -- a slot keyed on it, live or draining? What
+    /// <c>shadow.hysteresis</c> favours, so a newcomer has to rank clearly nearer to take the slot.</summary>
+    private static bool HoldsCube(IntPtr id)
+    {
+        if (id == IntPtr.Zero) return false;
+        for (int j = 0; j < _cubeLights; j++) if (_cubeKeyId[j] == id) return true;
+        return false;
+    }
     private static int _cubeTurnovers;
     private static long _cubeHeldSlots;
 
@@ -304,10 +318,13 @@ public sealed unsafe partial class CasterPass
         // a carried torch is by construction among them. Insertion sort, n <= MaxCubes, alloc-free.
         int* order = stackalloc int[MaxCubes];
         float* dist = stackalloc float[MaxCubes];
+        float* key = stackalloc float[MaxCubes];
         int have = 0;
         // shadow.cubedist: a light past it claims no slot (no bake, no page, no fetch); its shadow fades over
         // the last quarter of the way there so the budget's edge never pops
         float cubeDist = Shadows.CubeDist.V, cubeDist2 = cubeDist > 0f ? cubeDist * cubeDist : float.PositiveInfinity;
+        // shadow.hysteresis: a light that holds a baked cube ranks as if this share nearer, against the budget and the distance
+        float keep = 1f - Shadows.Hysteresis.V, keep2 = keep * keep;
         for (int i = 0; i < FrameInputs.LocalLightCount; i++)
         {
             // Rank by distance to the shadow FOCUS (the PC), not the camera. Historically the camera was
@@ -318,10 +335,11 @@ public sealed unsafe partial class CasterPass
             // is gone, but the focus is still the right anchor -- it is the PC, which is what the shadows
             // are for, and the sun fit takes the same point.
             float d = (FrameInputs.LocalLightPos[i] - focus).LengthSquared();
-            if (d > cubeDist2 || (have == n && (n == 0 || d >= dist[n - 1]))) continue;
+            float kd = keep2 < 1f && HoldsCube(FrameInputs.LocalLightId[i]) ? d * keep2 : d;
+            if (kd > cubeDist2 || (have == n && (n == 0 || kd >= key[n - 1]))) continue;
             int k = have < n ? have : n - 1;
-            while (k > 0 && dist[k - 1] > d) { order[k] = order[k - 1]; dist[k] = dist[k - 1]; k--; }
-            order[k] = i; dist[k] = d;
+            while (k > 0 && key[k - 1] > kd) { order[k] = order[k - 1]; dist[k] = dist[k - 1]; key[k] = key[k - 1]; k--; }
+            order[k] = i; dist[k] = d; key[k] = kd;
             if (have < n) have++;
         }
 
@@ -620,7 +638,7 @@ public sealed unsafe partial class CasterPass
                     Matrix4x4 vp = ShadowMath.PointLightFaceViewProj(pos, f, CubeNearPlane, bakeFar);
                     whole = RenderView(CasterMap.Cubes, _cubeSize, slot * CubeFaces + f, &vp,
                                        fwd, pos, bakeFar, 0f, point: true,
-                                       set: combined ? CasterGather.SetAll : CasterGather.SetStatic);
+                                       set: combined ? CasterGather.SetAll : CasterGather.SetStatic, near: CubeNearPlane);
                     lightCreatures += _submitCreatures;
                 }
                 // A partial bake is not a bake: leaving the slot unbaked is what forces the whole cube again
@@ -667,7 +685,7 @@ public sealed unsafe partial class CasterPass
         {
             Span<DynBakeAction> dynAct = stackalloc DynBakeAction[dynCandN];
             SelectDynBakes(dynInputs[..dynCandN], _dynHeldRun, _dynFull, _frameSeq,
-                           DynBakeCap, DynFullNear, DynHoldMax, dynAct);
+                           Shadows.DynCap.V, DynFullNear, DynHoldMax, dynAct);
             for (int ci = 0; ci < dynCandN; ci++)
             {
                 ref readonly DynBakeInput inp = ref dynInputs[ci];
@@ -699,7 +717,8 @@ public sealed unsafe partial class CasterPass
                     Matrix4x4 vp = ShadowMath.PointLightFaceViewProj(cand.Pos, f, cand.Near, cand.Far);
                     dynWhole = RenderView(CasterMap.CubeDyn, _cubeDynSize, page * CubeFaces + f, &vp,
                                           ShadowMath.CubeFaceForward(f), cand.Pos, cand.Far, 0f, point: true,
-                                          set: cand.Roam ? CasterGather.SetAll : CasterGather.SetDynamic, receiver: true);
+                                          set: cand.Roam ? CasterGather.SetAll : CasterGather.SetDynamic, receiver: true,
+                                          near: cand.Near);
                     _cubeDynBakedFaces++;
                 }
                 _dynPageMask[page] = dynWhole ? cand.Now : inp.BakeMask;
@@ -723,12 +742,17 @@ public sealed unsafe partial class CasterPass
             {
                 _cubeFade[j] = MathF.Min(1f, _cubeFade[j] + (_fadeFrames > 0 ? 1f / _fadeFrames : 1f));
                 if (cubeDist > 0f) distFade = 1f - SmoothStep(cubeDist * 0.75f, cubeDist, MathF.Sqrt(dist[pick[j]]));
+                _cubeDistFade[j] = distFade;
             }
+            // a slot draining a light that walked out of range keeps the distance fade it left at, not a full-strength pop
+            else if (pick[j] == -2 && keep2 < 1f) distFade = _cubeDistFade[j];
             CubeFade[j] = _cubeFade[j] * distFade;
         }
         CubeCount = done > 0 ? span : 0;
         if (done > 0) { _cubeStamp = _frameSeq; RustHost.P18PassLightCasterMarkCubeFresh(); }
         _cubeLightsSum += done;
+        // #487 shadow.dynlog: name what darkens a placed lamp's baked light, when that changes
+        if (Shadows.DynLog.V) DynLogFrame();
     }
 
     /// <summary>Pool pages currently claimed -- the period line's occupancy figure. Cold.</summary>
@@ -769,10 +793,17 @@ public sealed unsafe partial class CasterPass
         return n + 1;
     }
 
+    /// <summary><c>shadow.dynsoft</c>: texels of a page the soft read reaches past the box filter's diagonal, which
+    /// upstream's pad already holds: its blocker search and its disc each reach <paramref name="softTexels"/>
+    /// (<c>shadow.soft</c>). 0 with the knob off.</summary>
+    internal static float HotPadSoft(bool soft, float softTexels) => soft ? MathF.Max(softTexels - 1.4143f, 0f) : 0f;
+
     /// <summary>The slack a mover sphere <paramref name="d"/> metres from its light is published with: everything
     /// the shadow read can reach past the sphere's own cone. It was a flat 0.3 m, three times a rat's radius --
     /// a rat under a torch turned ten times its own shadow's area hot.</summary>
-    internal static float HotPad(float d) => RustHost.P18PassLightCasterHotPad(d, _cubeDynSize);
+    internal static float HotPad(float d)
+        => RustHost.P18PassLightCasterHotPad(d, _cubeDynSize)
+           + 2f * HotPadSoft(Shadows.DynSoft.V, AlloyLights.ShadowSoft) / Math.Max(_cubeDynSize, 1) * d;
 
     /// <summary>Hot-path census since boot: slots publishing mover spheres, the spheres, the spheres whose light
     /// stands inside their own cone's apex reach (every fragment in the light's range is hot), roaming slots.

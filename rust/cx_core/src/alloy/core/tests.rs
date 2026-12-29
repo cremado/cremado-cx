@@ -425,8 +425,8 @@ fn renderer_contract_and_pass_order_validation() {
     // RecordSafe ignores comments and non-matching types like dmat4/ivec4.
     let ok_rec = b"struct CxDraw { /* mat4 fake; */ mat4 model; vec4 rot; ivec4 extra; };";
     assert!(ac_record_safe(ok_rec, b"CxDraw", 20));
-    assert!(!ac_record_safe(ok_rec, b"CxDraw", 72));
-    assert!(ac_record_safe(b"void main() {}", b"CxDraw", 72));
+    assert!(!ac_record_safe(ok_rec, b"CxDraw", 76));
+    assert!(ac_record_safe(b"void main() {}", b"CxDraw", 76));
 
     // Std140 members strips block comments cleanly.
     let blk = "layout(std140, binding = 0) uniform CxPass {\n /* comment */ vec4 uLocalLight[64];\n};";

@@ -539,6 +539,7 @@ pub struct DepartedLightRec {
     pub id: u64,
     pub pos_range: Vec4F,
     pub color: Vec3F,
+    /// Whose light it is: bit 0 an ambient one, bit 1 one that a creature carries. Its ghost has the same.
     pub ambient: u8,
     pub _pad: [u8; 3],
 }

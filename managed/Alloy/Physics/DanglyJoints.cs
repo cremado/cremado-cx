@@ -57,8 +57,9 @@ public static class DanglyJoints
 {
     /// <summary>Advance <paramref name="s"/> by one frame and write <see cref="DanglyRig.BoneCount"/> node-space
     /// bone matrices into <paramref name="bones"/>. False when the part is settled and nothing changed, so the
-    /// caller publishes nothing.</summary>
-    public static bool Step(DanglyRig rig, DanglyJointsState s, in DanglyInputs inp, Span<Matrix4x4> bones)
+    /// caller publishes nothing; a settled step still writes the bones when <paramref name="fresh"/> (the part is new to
+    /// its bone cell), so that cell holds the part's own pose, not what it held before.</summary>
+    public static bool Step(DanglyRig rig, DanglyJointsState s, in DanglyInputs inp, Span<Matrix4x4> bones, bool fresh = false)
     {
         var p = new RustP17DanglyStepParams
         {
@@ -97,6 +98,7 @@ public static class DanglyJoints
             WorldRotT = s.WorldRotT,
             Seeded = s.Seeded ? (byte)1 : (byte)0,
             HasWorld = s.HasWorld ? (byte)1 : (byte)0,
+            Fresh = fresh ? (byte)1 : (byte)0,
         };
         DanglyColliders? walls = inp.Walls;
         DanglyBody? body = inp.Body;

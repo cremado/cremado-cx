@@ -35,6 +35,9 @@ public sealed unsafe partial class CasterPass
     /// <summary>The queued view's two detail thresholds, resolved from its texel size where every other
     /// per-view term is -- so the layered and per-view paths pick the same level for the same caster.</summary>
     private static readonly float[] _qLodR1 = new float[MaxBakeViews], _qLodR2 = new float[MaxBakeViews];
+    /// <summary>The queued point view's near plane (<see cref="RenderView"/>'s <c>near</c>), 0 for a directional one: the
+    /// depth stages' head push never moves a vertex that plane clips.</summary>
+    private static readonly float[] _qNear = new float[MaxBakeViews];
     private static int _qN;
     /// <summary>One target's stale layers, handed to <see cref="VkClearLayers"/> (which sorts them in place), so the
     /// per-target flush allocates nothing.</summary>
@@ -112,6 +115,7 @@ public sealed unsafe partial class CasterPass
         r.Layer = _qLayer[k];
         r.LodR1 = _qLodR1[k];
         r.LodR2 = _qLodR2[k];
+        r.Near = _qNear[k];
     }
 
     /// <summary>Bake one view (a cascade layer, or one face of one cube) from what it sees this frame: the
@@ -121,7 +125,7 @@ public sealed unsafe partial class CasterPass
     private static bool RenderView(CasterMap map, int size, int layer,
                                    Matrix4x4* vp, Vector3 lightDir, Vector3 focus, float reach, float margin,
                                    bool point, int set = CasterGather.SetAll, bool receiver = false,
-                                   bool detail = true)
+                                   bool detail = true, float near = 0f)
     {
         // zeroed ahead of every early-out: a view that bakes nothing staged no creatures, and a stale count
         // would be re-added per cube face
@@ -151,6 +155,7 @@ public sealed unsafe partial class CasterPass
             _qFocus[_qN] = focus; _qDir[_qN] = lightDir; _qReach[_qN] = reach; _qAlong[_qN] = reach + margin;
             _qPoint[_qN] = point; _qSet[_qN] = set; _qRx[_qN] = receiver;
             _qLodR1[_qN] = lodR1; _qLodR2[_qN] = lodR2;
+            _qNear[_qN] = point ? near : 0f;
             _qN++;
             return true;
         }

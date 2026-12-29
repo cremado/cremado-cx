@@ -1313,16 +1313,18 @@ pub fn parse_chat_command_u16(text: &[u16]) -> ParsedCommand {
         Some(pos) => &text[1..pos],
         None => &text[1..],
     };
-    // The words vanilla knows, and no others: an unknown one goes out whole on the current channel.
+    // The words vanilla knows, plus the long `/party`, `/shout` and `/whisper`: vanilla has none of the three and
+    // says such a line as typed, so a whisper written the long way would be heard aloud. An unknown word goes out
+    // whole on the current channel.
     let is_o = eq_ascii_ci_u16(tok, b"o");
     let by_player = u8::from(eq_ascii_ci_u16(tok, b"tp") || eq_ascii_ci_u16(tok, b"tellplayer"));
     let ch = if eq_ascii_ci_u16(tok, b"d") {
         CH_TAG_CONSOLE
-    } else if eq_ascii_ci_u16(tok, b"p") {
+    } else if eq_ascii_ci_u16(tok, b"p") || eq_ascii_ci_u16(tok, b"party") {
         CH_TAG_PARTY
-    } else if eq_ascii_ci_u16(tok, b"s") {
+    } else if eq_ascii_ci_u16(tok, b"s") || eq_ascii_ci_u16(tok, b"shout") {
         CH_TAG_SHOUT
-    } else if eq_ascii_ci_u16(tok, b"w") {
+    } else if eq_ascii_ci_u16(tok, b"w") || eq_ascii_ci_u16(tok, b"whisper") {
         CH_TAG_WHISPER
     } else if eq_ascii_ci_u16(tok, b"dm") {
         CH_TAG_DM
@@ -2823,9 +2825,13 @@ mod tests {
             ("/invite", CH_TAG_INVITE, "/invite", 0),
             ("/accept", CH_TAG_ACCEPT, "/accept", 0),
             ("/accept now", CH_TAG_ACCEPT, "now", 0),
-            ("/shout hi", CH_TAG_NONE, "/shout hi", 0),
-            ("/whisper hi", CH_TAG_NONE, "/whisper hi", 0),
-            ("/party hi", CH_TAG_NONE, "/party hi", 0),
+            // The long words are not vanilla's: they mean what the short ones mean, never a line said aloud.
+            ("/shout hi", CH_TAG_SHOUT, "hi", 0),
+            ("/whisper hi", CH_TAG_WHISPER, "hi", 0),
+            ("/party hi", CH_TAG_PARTY, "hi", 0),
+            ("/Whisper  hi", CH_TAG_WHISPER, " hi", 0),
+            ("/whisper", CH_TAG_WHISPER, "/whisper", 0),
+            ("/whispers hi", CH_TAG_NONE, "/whispers hi", 0),
             ("/s\thi", CH_TAG_NONE, "/s\thi", 0),
             ("/ hi", CH_TAG_NONE, "/ hi", 0),
         ] {

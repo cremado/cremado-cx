@@ -110,6 +110,8 @@ pub(super) struct Full {
     pub(super) cast_key: Vec<u32>,
     pub(super) moved_at: Vec<i32>,
     pub(super) dangly_at: Vec<i32>,
+    pub(super) wash_lift: Vec<u8>,
+    pub(super) cast_only: Vec<u8>,
     pub(super) columns: Option<Columns>,
     /// By rank.
     pub(super) todo: Vec<Todo>,
@@ -122,6 +124,7 @@ pub(super) struct Full {
     pub(super) outline_only: u8,
     pub(super) leaves: u8,
     pub(super) track: u8,
+    pub(super) rules: u8,
 }
 
 /// A place `x` along the first axis, unturned.
@@ -192,6 +195,8 @@ impl Full {
             cast_key: vec![7; N],
             moved_at: vec![0; N],
             dangly_at: vec![0; N],
+            wash_lift: vec![0; N],
+            cast_only: vec![0; N],
             columns: None,
             todo: vec![Todo::default(); N],
             dirty: vec![-1; 2 * N],
@@ -203,6 +208,7 @@ impl Full {
             outline_only: 0,
             leaves: 0,
             track: 0,
+            rules: rules::FADE_CASTS,
         }
     }
 
@@ -244,6 +250,8 @@ impl Full {
             cast_key: self.cast_key.as_mut_ptr(),
             moved_at: self.moved_at.as_mut_ptr(),
             dangly_at: self.dangly_at.as_ptr(),
+            wash_lift: self.wash_lift.as_ptr(),
+            cast_only: self.cast_only.as_ptr(),
         })
     }
 }
@@ -384,6 +392,7 @@ impl World {
             any_wet: r.any_wet,
             any_bobs: r.any_bobs,
             lighting: r.lighting,
+            rules: self.full.rules,
             levels: r.levels,
         }
     }

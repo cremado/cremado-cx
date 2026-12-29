@@ -60,23 +60,43 @@ public static class SceneFeed
 
         Vector3 focus = SceneDb.SceneFocus[scene.Index];
         bool hasExclude = SceneDb.Objects.Valid(exclude);
+        // light.darktest (on by default): stock's two rules over the drawn rig (FocusLighting.StockReach), each light
+        // counted within its OWN radius and only if stock's walk takes it, which is what lets darkvision come on near a
+        // lamp whose drawn reach covers the player; off, the plain sum over the drawn reach
+        bool stock = Lighting.DarkTest.V;
         int n = Math.Min(FrameInputs.LiveLightCount, FrameInputs.LightCount);
         Vector4[] posRange = FrameInputs.AreaLightPosRange;
         Vector3[] colour = FrameInputs.AreaLightColor;
         IntPtr[] ids = FrameInputs.AreaLightId;
 
         Vector3 c = Vector3.Zero;
+        int own = 0, counted = 0, refused = 0, trimmed = 0;
         for (int k = 0; k < n; k++)
         {
-            if (hasExclude && OwnedBy(LightOwner(ids[k]), exclude)) continue;
+            if (hasExclude && OwnedBy(LightOwner(ids[k]), exclude)) { own++; continue; }
             Vector4 pr = posRange[k];
-            if (!RustHost.P18DbSceneLightAtten(pr.X - focus.X, pr.Y - focus.Y, pr.Z - focus.Z, pr.W, out float a))
+            float r = pr.W;
+            if (stock)
+            {
+                // the drawn reach against the light's own, for the period line's two counts
+                float drawn = r, d = Vector3.Distance(new Vector3(pr.X, pr.Y, pr.Z), focus);
+                if (!FocusLighting.StockReach(ids[k], ref r))
+                {
+                    if (d < MathF.Max(drawn, r)) refused++;
+                    continue;
+                }
+                if (d >= r && d < drawn) trimmed++;
+            }
+            if (!RustHost.P18DbSceneLightAtten(pr.X - focus.X, pr.Y - focus.Y, pr.Z - focus.Z, r, out float a))
                 continue;
             c += a * colour[k];
+            counted++;
         }
         if (FrameInputs.HasAreaDiffuse) c += AsStored(FrameInputs.AreaDiffuse);
         if (FrameInputs.HasAreaAmbient) c += AsStored(FrameInputs.AreaAmbient);
-        return Vector3.Min(c, Vector3.One);
+        c = Vector3.Min(c, Vector3.One);
+        FocusLighting.Note(c, hasExclude, own, counted, refused, trimmed);
+        return c;
     }
 
     /// <summary>The <see cref="SceneDb"/> object owning an <see cref="FrameInputs.AreaLightId"/> entry, or null.</summary>
@@ -273,6 +293,7 @@ public static class SceneFeed
         FrameInputs.AreaPtr = h.Area;
         FrameInputs.AreaExtent = h.Extent;
         FrameInputs.ChanceLightning = h.ChanceLightning;
+        FrameInputs.ShadowAlpha = h.ShadowAlpha;
         FrameInputs.SkyLight = SceneDb.BlindLights.IsNull ? h.SkyLight : default;
     }
 

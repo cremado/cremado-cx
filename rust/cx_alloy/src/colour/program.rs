@@ -38,6 +38,8 @@ pub struct PipeState {
     pub blend: [AttachmentBlend; MAX_COLORS],
     pub targets: AttachmentFormats,
     pub alpha_to_coverage: u8,
+    /// The fragment shading rate ([`PipelineDescFfi::fragment_size`]): 2 or 4 shade once per block, 0 every pixel.
+    pub fragment_size: u8,
     /// A pipeline the area's prewarm also builds (a material's), so a build of it on the frame thread counts as a
     /// missed prewarm in the device's hitch tally.
     pub prewarmed: u8,
@@ -249,6 +251,7 @@ impl ColourProg {
             blend: st.blend,
             targets: st.targets,
             alpha_to_coverage: st.alpha_to_coverage,
+            fragment_size: st.fragment_size,
             prewarmed: st.prewarmed,
             ..PipelineDescFfi::default()
         };

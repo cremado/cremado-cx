@@ -73,6 +73,7 @@ internal static class ShaderOracleContent
         const string Text = "#pragma cx_image uSkyLut tex2d 16 16 rgba16f\nlayout(rgba16f) uniform writeonly image2D uSkyLut;\n"
                           + "void main() { gl_FragColor = vec4(1.0, 0.5, 0.25, 1.0) + vec4(lightAreaDiffuse, 0.0); }\n";
         yield return Hosted("sky pair", HostedFixture.Sky(V, F, false, ContentStage.FixtureText, log));
+        yield return Hosted("sky pair in its own pixel", HostedFixture.Sky(V, F, false, ContentStage.FixtureText, log, px: true));
         yield return Hosted("sky stock vertex", HostedFixture.Sky("", F, false, ContentStage.FixtureText, log));
         yield return Hosted("sky native stage", HostedFixture.Sky("", Native, true, n => n == StageResources.Prefix + Native ? Text : null, log));
     }

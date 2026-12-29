@@ -15,6 +15,9 @@ namespace CX.Alloy;
 /// </summary>
 public sealed unsafe partial class AlloyRenderer
 {
+    /// <summary>The projection the late precipitation draws through: the frame's, with its jitter taken back out.</summary>
+    internal static Matrix4x4 VkWxLateCamera(in Matrix4x4 proj) => PostLayers.Unjittered(proj);
+
     /// <summary>The fall, the drips and the crowns the weather pass held back, onto <paramref name="into"/> at
     /// <paramref name="w"/> by <paramref name="h"/>: the upscaled frame, the taa overlay (<paramref name="clear"/>), or the
     /// scene's own frame when neither resolve ran after the scene held them. False only when the recording was refused.</summary>
@@ -25,9 +28,8 @@ public sealed unsafe partial class AlloyRenderer
         if (!VkWxHeld(vk, s)) return true;
         VkColourState c = _vkc;
         int* full = stackalloc int[4] { 0, 0, w, h };
-        Matrix4x4 view = s.View, proj = s.Proj;
         // the resolved frame is unjittered, so the drops draw through the camera with the jitter taken back out
-        proj.M31 -= PostChain.JitterX * proj.M34; proj.M32 -= PostChain.JitterY * proj.M34;
+        Matrix4x4 view = s.View, proj = VkWxLateCamera(s.Proj);
         VkCopyDepth(cl, c);
         if (!c.DepthRead.IsNull)
         {
@@ -47,7 +49,7 @@ public sealed unsafe partial class AlloyRenderer
         if (s.LateSaid != site)
         {
             s.LateSaid = site;
-            log.Always($"AlloyRenderer: the Vulkan precipitation draws after the {(clear ? "TAA resolve" : "FSR upscale")} -- {w}x{h}, "
+            log.Always($"AlloyRenderer: the Vulkan precipitation draws after the {(clear ? "TAA resolve" : Dlss.On ? "DLSS upscale" : "FSR upscale")} -- {w}x{h}, "
                      + "unjittered, out of its history");
         }
         return true;

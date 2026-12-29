@@ -104,6 +104,9 @@ public struct PipelineDesc
     /// <summary>A pipeline an area's loading hold builds ahead (the colour bracket's, which the tally calls material
     /// pipelines): one built on the frame past the hold is a prewarm miss, and the tally says so.</summary>
     public bool Prewarmed;
+    /// <summary>The pipeline's fragment shading rate, its width and height in pixels: 0 or 1 shades every pixel, 2 or 4 once
+    /// per 2x2 or 4x4 block, coverage, depth and blending still per pixel. A device without the pipeline rate draws it at 1.</summary>
+    public byte FragmentSize;
     public string Label;
 }
 

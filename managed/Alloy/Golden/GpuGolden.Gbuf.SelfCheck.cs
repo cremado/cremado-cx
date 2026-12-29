@@ -105,7 +105,7 @@ internal static partial class GpuGolden
                          uOut[o + 34] = r.surfFade.x; uOut[o + 35] = r.surfFade.y; uOut[o + 36] = r.surfFade.z; uOut[o + 37] = r.surfFade.w;
                      }
                      """;
-        PipelineId pipe = vk.CreateCompute(src, "golden gbuf lanes");
+        PipelineId pipe = GoldCompute(vk, src, "golden gbuf lanes");
         check.Expect(!pipe.IsNull, "the G-buffer golden's stage builds for the device");
         if (!pipe.IsNull)
         {

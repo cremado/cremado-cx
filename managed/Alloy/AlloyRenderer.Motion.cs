@@ -35,6 +35,9 @@ public sealed unsafe partial class AlloyRenderer
     private static readonly int[] _oDpAt = StageTable.Pinned<int>(MaxOwned), _oDpBase = new int[MaxOwned], _oDpN = new int[MaxOwned];
     /// <summary>Last frame's dangly vertices, read by the mover sweep alone.</summary>
     internal const uint BindDanglyPrev = SsboSlots.DanglyPrev;
+    /// <summary>What the cut sweep (<see cref="MotionFeatFs"/>) samples to move what stands behind a faint part, on units its diffuse
+    /// and palette leave free: the blended class's front depth, and the vis-IDs of whose surface that is.</summary>
+    internal const uint BindMotionFront = TextureSlots.OitDepth, BindMotionIds = TextureSlots.SceneDepth;
 
     /// <summary>The dangly solve's hand-off, called before it overwrites <paramref name="outgoing"/>: keep the
     /// outgoing positions of an OWNED part for the mover sweep. Main thread, per dangly part per frame;
@@ -61,7 +64,7 @@ public sealed unsafe partial class AlloyRenderer
     /// accumulator carries one frame of the wrong camera. Flag writes only; safe from any point of the frame.</summary>
     public static void CameraCut()
     {
-        MotionVectors.Revoke(); TaaStage.Reset(); Fsr.Revoke(); FrameGen.Revoke(); VkSsrRevoke(); SsaoPassVk.Revoke();
+        MotionVectors.Revoke(); TaaStage.Reset(); Fsr.Revoke(); Dlss.Revoke(); FrameGen.Revoke(); VkSsrRevoke(); SsaoPassVk.Revoke();
     }
 
     /// <summary>Did a skin's pose change since last frame? Bit for bit: a held pose re-solves to the same matrices.</summary>
@@ -97,6 +100,20 @@ public sealed unsafe partial class AlloyRenderer
         => (cls == (int)AlloyClass.Opaque || cls == (int)AlloyClass.Cutout
             || (cls == (int)AlloyClass.Blended && (hosted || (blendDepth && !ownDepth))))
            && !(ownDepth && ownVertex);
+
+    /// <summary>On a frame DLSS rebuilds, does a mover write its motion only where it covers half the pixel, and that of what
+    /// stands behind it elsewhere (<c>post.dlssfxmv</c>)? An unlit see-through one with no content stage. From the 0.2 its depth is
+    /// laid at, the world behind a faint effect would be handed the effect's motion, and DLSS, unlike FSR and TAA, has no reactive
+    /// mask to soften it.</summary>
+    internal static bool MoverCut(int cls, bool lit, int feat)
+        => cls == (int)AlloyClass.Blended && !lit && !ShaderFeatures.IsContent(feat);
+
+    /// <summary><see cref="MoverCut"/> for draw <paramref name="d"/>, by the batch its depth was laid as.</summary>
+    private static bool DrawCuts(int d)
+    {
+        ref readonly Batch b = ref _batch[(int)_dSrc[d].Batch];
+        return MoverCut(b.Cls, b.Lit, b.Feat);
+    }
 
     /// <summary>Oracle: hand-built palettes and matrices with the steps written out as literals, and the
     /// class table's own members.</summary>
@@ -138,6 +155,17 @@ public sealed unsafe partial class AlloyRenderer
                      "a content pair with the stock vertex half joins the sweep, as hair that cuts its own strands");
         check.Expect(!MoverJoins((int)AlloyClass.Opaque, ownDepth: true, ownVertex: true),
                      "a content pair that places its own vertices stays out");
+        check.Expect(MoverCut((int)AlloyClass.Blended, lit: false, (int)ShaderFeature.None) && MoverCut((int)AlloyClass.Blended, lit: false, (int)ShaderFeature.Skin)
+                     && !MoverCut((int)AlloyClass.Blended, lit: true, 0) && !MoverCut((int)AlloyClass.Cutout, lit: false, 0)
+                     && !MoverCut((int)AlloyClass.Blended, lit: false, (int)ShaderFeature.Content0),
+                     "post.dlssfxmv cuts an unlit see-through mover, posed or not, and no lit, cutout or content one");
+        check.Expect(MotionFeatFs.Contains($"if ((int(uDraw[vDraw].pbr.w) & {EnvSlot}) == 0) cover *= CxDiffuse(uTex, vUV, uLodBias, vDraw).a;")
+                     && MotionFeatFs.Contains("float cover = uDraw[vDraw].rot.w;") && MotionFeatFs.Contains("const float CX_MOTION_FEAT_CUT = 0.5;"),
+                     "...at half its coverage, the texture's alpha times its fade as its depth was cut");
+        check.Expect(MotionFeatFs.Contains($"layout(binding = {BindMotionFront}) uniform sampler2D uFront;")
+                     && MotionFeatFs.Contains($"layout(binding = {BindMotionIds}) uniform usampler2D uVisId;")
+                     && MotionFeatFs.Contains($"texelFetch(uVisId, at, 0).r >> {IdTarget.PrimBits} : 0u;") && MotionFeatFs.Contains("uDraw[id - 1u].model"),
+                     "...and reads what stands behind off the units the sweep binds, its record out of the vis-ID as the depth stages pack it");
 
         check.Expect(sizeof(MoverDrawCommand) == CullPass.CmdUints * sizeof(uint),
                      "MoverDrawCommand matches the five-word indirect command stride");
@@ -216,4 +244,7 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The same convention as <see cref="MotionVectors.CameraFs"/>: prev minus current, render pixels,
     /// the current position unjittered, bounded and never NaN.</summary>
     internal static string MotionFs => ShaderSource.Get("cx_motion_f.glsl");
+
+    /// <summary>The same with <c>post.dlssfxmv</c>'s cut, behind <see cref="MotionVs"/> under its <c>CX_MOTION_FEAT</c>.</summary>
+    internal static string MotionFeatFs => ShaderSource.Get("cx_motionfeat_f.glsl");
 }

@@ -17,6 +17,9 @@ public static unsafe partial class DbAnim
     {
         var check = new Checker(log, "DbAnim.SelfCheck");
         _log ??= log;   // off-device there is no pass attach, and a refusal this suite provokes must be said
+        // The session's light probe sits the whole run out: fixture objects die mid-run and recycle each other's slots.
+        LightProbeState probeWas = _lightProbe;
+        _lightProbe = new LightProbeState { Quiet = true };
         try
         {
             Sampling(check);
@@ -38,6 +41,7 @@ public static unsafe partial class DbAnim
             EmitterScale(check);
             NoOrientation(check);
             GuiScaleAttach(check);
+            GuiScaleRider(check);
             Scaled(check);
             Carried(check);
             Refilled(check);
@@ -54,12 +58,17 @@ public static unsafe partial class DbAnim
             DanglyMotions(check);
             LookAtEase(check);
             Lights(check);
+            LightEffectRuns(check);
             ControllerKinds(check);
             LodBands(check);
             RateBandChoice(check);
             check.Expect(Physics.DanglySelfCheck.Run(log), "the dangly motion suite (rig, joints, the stock solve) passes");
         }
-        finally { _evN = 0; }
+        finally
+        {
+            _evN = 0;
+            _lightProbe = probeWas;
+        }
         log.Info(check.Ok ? "DbAnim.SelfCheck: passed"
                           : "DbAnim.SelfCheck: FAILED -- DB-mode animation would sample, blend, fire events, "
                           + "compose or skin wrongly");
@@ -599,8 +608,10 @@ public static unsafe partial class DbAnim
         DbId obj = Subject(m, scene, out int first);
         DbId icon = Subject(m, scene, out _);
         int o = obj.Index, f = icon.Index;
+        bool knob = CX.Alloy.Renderer.DragScale.V;
         try
         {
+            CX.Alloy.Renderer.DragScale.V = true;
             TestGuiScale = 3f;
             SceneDb.ObjPos[o] = new Vector3(9f, 6f, 0f);
             SceneDb.ObjAttachTo[f] = obj;
@@ -631,6 +642,7 @@ public static unsafe partial class DbAnim
         }
         finally
         {
+            CX.Alloy.Renderer.DragScale.V = knob;
             TestGuiScale = 0f;
             _guiScaleFollow.LastScale = 1f;
             Drop(icon);
@@ -643,6 +655,64 @@ public static unsafe partial class DbAnim
             SceneDb.Scenes.Free(scene);
         }
     }
+
+    /// <summary>A drag icon on the pointer: a gui-scale rider sits at its part's x and y over the GUI scale, z kept, which
+    /// the GUI view's model matrix multiplies back onto the pointer; at a GUI scale of 1, or with <c>dragscale</c> off, it
+    /// sits on the part. Oracle: the leaf's place worked out by hand, over a literal 2.4.</summary>
+    private static void GuiScaleRider(Checker check)
+    {
+        ModelDef m = Chain();
+        DbId scene = SceneDb.Scenes.Alloc();
+        DbId mouse = Subject(m, scene, out int first);
+        DbId icon = Subject(m, scene, out _);
+        int o = mouse.Index, c = icon.Index;
+        bool tried = _guiScaleTried, knob = CX.Alloy.Renderer.DragScale.V;
+        GetGuiScaleFn was = _guiScale;
+        try
+        {
+            _guiScaleTried = true;
+            _guiScale = &GuiScaleFixture;
+            CX.Alloy.Renderer.DragScale.V = true;
+            SceneDb.ObjPos[o] = new Vector3(12f, 6f, 0f);
+            SceneDb.ObjAttachTo[c] = mouse;
+            SceneDb.ObjAttachPart[c] = first + 2;
+            SceneDb.ObjAttachMode[c] = SceneDb.AttachGuiScale;
+            Moved(o);
+            Moved(c);
+            ComposeObject(icon);
+            check.Expect(NearV(Translation(SceneDb.ObjWorld[c]), new Vector3(5f, 2.5f, 2f)),
+                         "a gui-scale rider sits at its part's x and y over the GUI scale, its z kept");
+
+            CX.Alloy.Renderer.DragScale.V = false;
+            Moved(c);
+            ComposeObject(icon);
+            check.Expect(NearV(Translation(SceneDb.ObjWorld[c]), new Vector3(12f, 6f, 2f)),
+                         "...and on the part itself with dragscale off");
+
+            CX.Alloy.Renderer.DragScale.V = true;
+            _guiScale = &GuiScaleOneFixture;
+            Moved(c);
+            ComposeObject(icon);
+            check.Expect(NearV(Translation(SceneDb.ObjWorld[c]), new Vector3(12f, 6f, 2f)),
+                         "...and on the part itself at a GUI scale of 1");
+        }
+        finally
+        {
+            _guiScale = was;
+            _guiScaleTried = tried;
+            CX.Alloy.Renderer.DragScale.V = knob;
+            Drop(icon);
+            Drop(mouse);
+            SceneDb.Scenes.Free(scene);
+        }
+    }
+
+    /// <summary>The GUI scale <see cref="GuiScaleRider"/> stands in for <c>CAurora::GetGUIScale</c>, and its scale-1 twin.</summary>
+    [UnmanagedCallersOnly]
+    private static float GuiScaleFixture() => 2.4f;
+
+    [UnmanagedCallersOnly]
+    private static float GuiScaleOneFixture() => 1f;
 
     // ================= 4b: a parent that moves carries its children =================
 
@@ -1248,8 +1318,10 @@ public static unsafe partial class DbAnim
                      "a light's id 88 is its radius, not an emitter's birth rate");
         check.Expect(NearV(SceneDb.PartSelfIllum[lp], Vector3.Zero),
                      "...its 100 is verticalDisplacement, so it is NOT the mesh's self-illumination");
+        check.Expect((SceneDb.PartLitAnim[lp] & LitVdisp) != 0 && MathF.Abs(LitVdisp1(lp, -5f) - 0.25f) < 1e-4f,
+                     "...it is the light's vertical displacement, the track's own first column at t=2");
         check.Expect(MathF.Abs(SceneDb.PartAlpha[lp] - 1f) < 1e-4f, "...and 128 is not a light term at all");
-        check.Expect(_litUncarried == before + 2, "...both uncarried light tracks are counted, not dropped");
+        check.Expect(_litUncarried == before + 1, "...the one uncarried light track is counted, not dropped");
         check.Expect(DbEmitterChannels.Value(lp, Ctl.EmFps, new Vector4(-1f)).X == -1f,
                      "...and a light spends no emitter channel block");
         Release(lp, obj, scene);

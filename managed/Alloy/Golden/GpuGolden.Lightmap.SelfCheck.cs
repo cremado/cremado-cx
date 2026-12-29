@@ -26,7 +26,7 @@ internal static partial class GpuGolden
     private const byte LmUntouched = 85;
 
     /// <summary>Oracle: <see cref="LmFixture"/>, the finish's rule written out here -- covered texels as baked,
-    /// an uncovered one the nearest covered within two, else no texel -- against what the driver's BC6H and BC7
+    /// an uncovered one the mean of the nearest covered within two, else no texel -- against what the driver's BC6H and BC7
     /// decoders make of the blocks the encoder wrote. The encoder is never asked what it should have produced.</summary>
     private static void LightmapSelfCheck(VkBackend vk, Checker check, ExtenderLog log)
     {
@@ -49,8 +49,8 @@ internal static partial class GpuGolden
                   && src.Contains("const int uBandX", StringComparison.Ordinal),
             "cx_bakeenc_c opens with the version line this golden moves its layer define past, and still declares "
           + "uRegion, uPageLayer and uBandX as the loose uniforms it folds out");
-        PipelineId enc = vk.CreateCompute(src, "golden lightmap encoder");
-        PipelineId dec = vk.CreateCompute(FrameTap.ReadbackCs(LmDecodeWords), "golden lightmap decoder");
+        PipelineId enc = GoldCompute(vk, src, "golden lightmap encoder");
+        PipelineId dec = GoldCompute(vk, FrameTap.ReadbackCs(LmDecodeWords), "golden lightmap decoder");
         check.Expect(!enc.IsNull && !dec.IsNull, "the lightmap golden's encoder and decoder stages build for the device");
 
         var r = new LmRes();

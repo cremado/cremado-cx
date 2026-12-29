@@ -106,7 +106,18 @@ internal static unsafe class StageTable
         public bool UnseenGlow, OutlineOnly, Leaves, Track;
         public int Routed, Slots, Objects, Epoch, Frame, TexSerial, LodEpoch;
         public bool AnyWet, AnyBob, Lighting;
+        public Rule Rules;
         public Levels Lod;
+    }
+
+    /// <summary>What C# chooses for a pass, or for the fold.</summary>
+    [Flags]
+    internal enum Rule : byte
+    {
+        /// <summary><c>shadow.fadecast</c>: a fade of the camera's takes a part's shadow off with it.</summary>
+        FadeCasts = 1 << 0,
+        /// <summary>Who fades as a whole is not told from the rest (<see cref="Batch.Faded"/>): a recorded table does not know it.</summary>
+        NoneFaded = 1 << 1,
     }
 
     /// <summary>Where a share's names start in <see cref="Pass.Left"/>, how many there are, and how many ranks it settled.</summary>
@@ -135,6 +146,10 @@ internal static unsafe class StageTable
         public bool* CastOk, CastFaded, Fading;
         public uint* CastKey;
         public int* MovedAt, DanglyAt;
+        /// <summary><see cref="AlloyRenderer._oWashLift"/>.</summary>
+        public byte* WashLift;
+        /// <summary><see cref="AlloyRenderer._oCastOnly"/>.</summary>
+        public bool* CastOnly;
     }
 
     /// <summary>What only C# knows of a part it resolved.</summary>
@@ -168,17 +183,35 @@ internal static unsafe class StageTable
         Casts = 1 << 12,
         /// <summary>Its part is gone, and only its seat is still there: it casts nothing.</summary>
         Gone = 1 << 13,
+        /// <summary>Its model's shadow flags, or the views, leave it out of the shadows (<see cref="AlloyRenderer.CastAdmits"/>).</summary>
+        Mute = 1 << 14,
+        /// <summary><see cref="RecipeFlag.CastOnly"/>: its record is written and it casts, and it is not drawn.</summary>
+        CastOnly = 1 << 15,
+        /// <summary>Its model is a part-based head, which on a creature shades none of itself (<see cref="AlloyRenderer.HeadSkinEmi"/>).
+        /// Asked only of a record that is written from nothing.</summary>
+        Head = 1 << 16,
+        /// <summary><see cref="ContentPrograms.DropsFade"/>: it draws whole while its object fades.</summary>
+        Unfaded = 1 << 17,
     }
 
     /// <summary>One part to stage in full. Rust answers <see cref="Why"/>: a bit per reason its record was written, with
     /// <see cref="Missed"/> when it was settled.</summary>
     [StructLayout(LayoutKind.Sequential)]
-    internal struct Todo { public int Rank; public Fact Facts; public int Feat; public float Slack; public uint Why; }
+    internal struct Todo
+    {
+        public int Rank;
+        public Fact Facts;
+        public int Feat;
+        public float Slack;
+        /// <summary><see cref="AlloyRenderer.OccLane"/>, which closes its record.</summary>
+        public float Lane;
+        public uint Why;
+    }
 
-    /// <summary>One seat the fold stages ahead of a pass, with what only C# knows of it: <see cref="Fact.Effect"/>, <see cref="Fact.Bare"/>,
-    /// <see cref="Fact.Deforms"/>, <see cref="Fact.Casts"/> and <see cref="Fact.Gone"/>, and the mask of the maps that are bound.</summary>
+    /// <summary>One seat the fold stages ahead of a pass, with what only C# knows of it: the facts that a record and its shadow hang on, and
+    /// the mask of the maps that are bound.</summary>
     [StructLayout(LayoutKind.Sequential)]
-    internal struct Seated { public int Slot; public Fact Facts; public int Feat; public float Slack; public int Maps; }
+    internal struct Seated { public int Slot; public Fact Facts; public int Feat; public float Slack, Lane; public int Maps; }
 
     internal const uint Missed = 1u << 31;
 
@@ -227,7 +260,7 @@ internal static unsafe class StageTable
             At(&p, &p.PartClock), At(&p, &p.ObjClock), At(&p, &p.Poses), At(&p, &p.DanglyFrame), At(&p, &p.UnseenOpacity), At(&p, &p.UnseenGlow),
             At(&p, &p.OutlineOnly), At(&p, &p.Leaves), At(&p, &p.Track), At(&p, &p.Routed), At(&p, &p.Slots),
             At(&p, &p.Objects), At(&p, &p.Epoch), At(&p, &p.Frame), At(&p, &p.TexSerial), At(&p, &p.LodEpoch),
-            At(&p, &p.AnyWet), At(&p, &p.AnyBob), At(&p, &p.Lighting), At(&p, &p.Lod),
+            At(&p, &p.AnyWet), At(&p, &p.AnyBob), At(&p, &p.Lighting), At(&p, &p.Rules), At(&p, &p.Lod),
             sizeof(Levels), At(&v, &v.Eye), At(&v, &v.Scale), At(&v, &v.Px1), At(&v, &v.Px2), At(&v, &v.CharPx1), At(&v, &v.CharPx2),
             At(&v, &v.Bias), At(&v, &v.Player), At(&v, &v.On), At(&v, &v.Chars), At(&v, &v.PlayerFull),
             sizeof(BatchRow), At(&r, &r.Slot), At(&r, &r.Entry), At(&r, &r.IdxCount), At(&r, &r.BaseVertex), At(&r, &r.Vao), At(&r, &r.Item),
@@ -241,7 +274,7 @@ internal static unsafe class StageTable
             sizeof(Shared), At(&d, &d.From), At(&d, &d.Left), At(&d, &d.Settled),
             sizeof(Unseen.Dim), At(&u, &u.Amount), At(&u, &u.In),
             sizeof(DrawRecordBlock), At(&b, &b.Model), At(&b, &b.Cos), At(&b, &b.Sin), At(&b, &b.Dissolve), At(&b, &b.Alpha), At(&b, &b.AmbR),
-            At(&b, &b.DifR), At(&b, &b.EmiR), At(&b, &b.PbrR), At(&b, &b.Slots), At(&b, &b.PbrX), At(&b, &b.FeatX), At(&b, &b.Prev), At(&b, &b.Ext),
+            At(&b, &b.DifR), At(&b, &b.EmiR), At(&b, &b.PbrR), At(&b, &b.Slots), At(&b, &b.PbrX), At(&b, &b.FeatX), At(&b, &b.Prev), At(&b, &b.Ext), At(&b, &b.Occ),
             sizeof(ParamRow), At(&m, &m.Specularity), At(&m, &m.Roughness), At(&m, &m.Metallicness), At(&m, &m.SlotFlags), At(&m, &m.CustomR),
             At(&m, &m.Ext), At(&m, &m.DisplacementOffset), At(&m, &m.Glass),
             sizeof(Columns), At(&c, &c.Cls), At(&c, &c.Src), At(&c, &c.Dst), At(&c, &c.Wash), At(&c, &c.Decal), At(&c, &c.NoCull), At(&c, &c.Moves),
@@ -249,13 +282,13 @@ internal static unsafe class StageTable
             At(&c, &c.BaseVertex), At(&c, &c.CentreX), At(&c, &c.CentreY), At(&c, &c.CentreZ), At(&c, &c.Radius), At(&c, &c.BoxX), At(&c, &c.BoxY),
             At(&c, &c.BoxZ), At(&c, &c.BoxRadius), At(&c, &c.WorldBox), At(&c, &c.CullBox), At(&c, &c.CastSphere), At(&c, &c.CastSlack),
             At(&c, &c.CastModel), At(&c, &c.CastMovedAt), At(&c, &c.CastOk), At(&c, &c.CastFaded), At(&c, &c.Fading), At(&c, &c.CastKey),
-            At(&c, &c.MovedAt), At(&c, &c.DanglyAt),
-            sizeof(Todo), At(&o, &o.Rank), At(&o, &o.Facts), At(&o, &o.Feat), At(&o, &o.Slack), At(&o, &o.Why),
+            At(&c, &c.MovedAt), At(&c, &c.DanglyAt), At(&c, &c.WashLift), At(&c, &c.CastOnly),
+            sizeof(Todo), At(&o, &o.Rank), At(&o, &o.Facts), At(&o, &o.Feat), At(&o, &o.Slack), At(&o, &o.Lane), At(&o, &o.Why),
             sizeof(Glimpse), At(&g, &g.Alpha), At(&g, &g.Ambient), At(&g, &g.Diffuse), At(&g, &g.Emissive), At(&g, &g.Slots),
             sizeof(Wrote), At(&w, &w.Dirty), At(&w, &w.Touched), At(&w, &w.Bounds), At(&w, &w.Stable), At(&w, &w.Dissolve), At(&w, &w.Moved),
             At(&w, &w.Other), At(&w, &w.Boxes), At(&w, &w.CastsOn), At(&w, &w.CastsOff), At(&w, &w.Tiles), At(&w, &w.Objects), At(&w, &w.Creatures),
             At(&w, &w.Fades), At(&w, &w.Misses), At(&w, &w.Sample), At(&w, &w.SampleWhy), At(&w, &w.Before), At(&w, &w.After),
-            sizeof(Seated), At(&f, &f.Slot), At(&f, &f.Facts), At(&f, &f.Feat), At(&f, &f.Slack), At(&f, &f.Maps),
+            sizeof(Seated), At(&f, &f.Slot), At(&f, &f.Facts), At(&f, &f.Feat), At(&f, &f.Slack), At(&f, &f.Lane), At(&f, &f.Maps),
         ];
         SettledStage* at;
         IntPtr t;

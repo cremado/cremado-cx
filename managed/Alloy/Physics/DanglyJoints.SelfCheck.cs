@@ -12,6 +12,7 @@ internal static class DanglyJointsCheck
     internal static void Cases(Checker check)
     {
         AtRest(check);
+        FreshCell(check);
         SeededLeaning(check);
         Worn(check);
         SteadyWind(check);
@@ -53,6 +54,42 @@ internal static class DanglyJointsCheck
         check.Expect(DanglySelfCheck.Near(s.X[1], r.JointRest[1], 1e-6f),
                      "seeding puts every joint on its target");
         check.Expect(s.V[1] == Vector3.Zero, "seeding leaves no velocity");
+    }
+
+    /// <summary>Oracle: the rest pose, as <see cref="AtRest"/>'s settled second step leaves it. On a cell the part keeps,
+    /// that step writes no bones (a sentinel stays); on a cell it has just taken (fresh) it writes its own pose, bone 0
+    /// the identity and each segment's end within a millimetre of its rest place, so the cell shows nothing it held before.</summary>
+    private static void FreshCell(Checker check)
+    {
+        DanglyRig? r = DanglySelfCheck.Rig(DanglySelfCheck.Card());
+        if (r == null) { check.Expect(false, "the card rigs for the fresh-cell check"); return; }
+        Span<Matrix4x4> bones = stackalloc Matrix4x4[r.BoneCount];
+        var sentinel = new Matrix4x4(7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f, 7f);
+        DanglyInputs inp = In(Matrix4x4.Identity, Vector3.Zero, 1f / 60f);
+
+        var kept = new DanglyJointsState(r.JointRest.Length);
+        DanglyJoints.Step(r, kept, inp, bones);
+        bones.Fill(sentinel);
+        bool keptMoved = DanglyJoints.Step(r, kept, inp, bones);
+        bool untouched = true;
+        for (int b = 0; b < bones.Length; b++) untouched &= bones[b] == sentinel;
+        check.Expect(!keptMoved && untouched, "a settled step on a cell the part keeps publishes nothing and writes no bones");
+
+        var taken = new DanglyJointsState(r.JointRest.Length);
+        DanglyJoints.Step(r, taken, inp, bones);
+        bones.Fill(sentinel);
+        bool takenMoved = DanglyJoints.Step(r, taken, inp, bones, fresh: true);
+        float worst = 0f;
+        for (int b = 1; b < bones.Length; b++)
+        {
+            int j = b < r.BoneJoint.Length ? r.BoneJoint[b] : -1;
+            if ((uint)j >= (uint)r.JointRest.Length) continue;
+            Vector3 end = r.JointRest[j];
+            worst = MathF.Max(worst, (Vector3.Transform(end, bones[b]) - end).Length());
+        }
+        bool wrote = bones.Length == 0 || bones[0] == Matrix4x4.Identity;
+        check.Expect(!takenMoved && wrote && worst < 1e-3f,
+                     $"a settled step on a fresh cell still writes its own pose, the rest pose here ({worst} off, bone 0 written {wrote})");
     }
 
     /// <summary>Oracle: the identity map. A chain hanging off the axes, seeded on its rest pose, reads its joints

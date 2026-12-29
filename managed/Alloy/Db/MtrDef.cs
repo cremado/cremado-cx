@@ -61,6 +61,32 @@ public sealed class MtrDef
     /// <summary>Optional <c>texture12</c> RG flowmap (<c>RG</c>=dir, <c>B</c>=speed, <c>A</c>=foam mask).</summary>
     public string FluidFlowMap => Textures[12].Equals("null", StringComparison.OrdinalIgnoreCase) ? "" : Textures[12];
 
+    /// <summary>Does this material declare <see cref="CloakWatch.Param"/>, the cloak signal a kilt's stage
+    /// reads? Asked where a part stages and a row fills, and worked out at the first ask: a material's lines are final once
+    /// it is handed out.</summary>
+    public bool DeclaresCloak => Declares(ref _declaresCloak, CloakWatch.Param);
+    private int _declaresCloak = -1;
+
+    /// <summary>Does this material declare <see cref="ChestWatch.Param"/>, the chest signal a kilt's stage
+    /// reads? Worked out at the first ask, as <see cref="DeclaresCloak"/>.</summary>
+    public bool DeclaresChest => Declares(ref _declaresChest, ChestWatch.Param);
+    private int _declaresChest = -1;
+
+    /// <summary>Is there a <c>parameter</c> line of exactly this name? <paramref name="known"/> keeps the answer, -1 before
+    /// the first ask; two threads that ask at once find the same one.</summary>
+    private bool Declares(ref int known, string param)
+    {
+        int d = known;
+        if (d < 0)
+        {
+            d = 0;
+            foreach ((string name, _, _) in Parameters())
+                if (name == param) { d = 1; break; }
+            known = d;
+        }
+        return d == 1;
+    }
+
     /// <summary>The material in Rust, which keeps its <c>parameter</c> lines, and where its parts lie there. It goes when the
     /// collector finds nobody holds this one: a call that hands it over says <see cref="GC.KeepAlive"/> behind it.</summary>
     private IntPtr _rust;

@@ -61,6 +61,7 @@ internal static partial class DbSelfCheck
             check.Expect(Mtr(), "the .mtr parse: the eleven texture slots, the render hints ExtractRenderHint maps, the parameters and both flags");
             check.Expect(StagedHandle(), "a staged part's record carries its diffuse's handle: a row left empty is the white stand-in on every lit surface");
             check.Expect(TexReplace(), "Gob::ReplaceTexture: a part already showing the texture asked for is refreshed to the model's own first, so the SAME pair issued twice swaps again");
+            check.Expect(IconLayers(), "P12 (#415): a three-part icon whose part pictures are all missing keeps the default icon on all three layers; alloy.iconlayers 0 puts layers 1 and 2 back on their placeholders, as v0.14.0 did");
             check.Expect(PltMtrDiffuse(), "a PLT/plain replace never overrides a .mtr slot that names a texture (1:1 vanilla parity), and a separate-name material drops on Restore and reattaches on PLT replace");
             check.Expect(PltSubtree(), "Gob::ReplaceTextureSubtree: a body part's PLT lands on every mesh under the named node, grafts included, and on no other piece whose bitmap has that name");
             check.Expect(LateCoverage(), "a .mtr that lands after a recipe was interned re-seeds the coverage mode, which no texture serial would move");
@@ -388,6 +389,44 @@ internal static partial class DbSelfCheck
             return true;
         }
         finally { TexRegistry.SourceChangedOverride = null; Seam.ObjectTex.Restore(o); }
+    }
+
+    // P12 (Issues Log #415).
+    /// <summary>The engine dresses a three-part item icon with one pair per layer, (gui_replace01..03, part picture), and
+    /// swaps the default icon in for every missing part picture, so a key gets (gui_replace01, iit_key), (gui_replace02,
+    /// iit_key), (gui_replace03, iit_key). Each layer must end on iit_key; under v0.14.0's order (the knob off) the 2nd
+    /// and 3rd pairs refreshed layers 1 and 2 back to the opaque placeholders.</summary>
+    private static bool IconLayers()
+    {
+        bool knob = CX.Alloy.Renderer.IconLayers.V;
+        try
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool fix = pass == 0;
+                CX.Alloy.Renderer.IconLayers.V = fix;
+                Reset();
+                var model = Model("iconlay", new[] { -1, 0, 0, 0 },
+                                  new[] { NodeKind.Dummy, NodeKind.TriMesh, NodeKind.TriMesh, NodeKind.TriMesh },
+                                  new MeshDef?[] { null, Quad("gui_replace01"), Quad("gui_replace02", 0.01f), Quad("gui_replace03", 0.02f) });
+                DbId o = NewObject();
+                if (!PartTree.Build(o, model)) return false;
+                int p1 = SceneDb.ObjPartFirst[o.Index] + 1;
+                try
+                {
+                    if (Seam.ObjectTex.Replace(o, "gui_replace01", "iit_key") != 1) return false;
+                    if (Seam.ObjectTex.Replace(o, "gui_replace02", "iit_key") != 1) return false;
+                    if (Seam.ObjectTex.Replace(o, "gui_replace03", "iit_key") != 1) return false;
+                    string a = Shows(p1), b = Shows(p1 + 1), c = Shows(p1 + 2);
+                    bool want = fix ? a == "iit_key" && b == "iit_key" && c == "iit_key"
+                                    : a == "" && b == "" && c == "iit_key";
+                    if (!want) return false;
+                }
+                finally { Seam.ObjectTex.Restore(o); }
+            }
+            return true;
+        }
+        finally { CX.Alloy.Renderer.IconLayers.V = knob; }
     }
 
     /// <summary>Vanilla parity for PLT/plain replaces over <c>.mtr</c>: <c>Material::BindAllStandardTextures</c>

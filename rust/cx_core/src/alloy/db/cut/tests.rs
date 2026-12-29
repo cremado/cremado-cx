@@ -1,5 +1,6 @@
 use super::*;
 use crate::alloy::db::recipe_class::{ADDITIVE, BLENDED, CUTOUT, GLASS, OPAQUE, WATER};
+use crate::alloy::db::stage::write::LIFT_SHIFT;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -128,6 +129,20 @@ fn a_class_and_what_the_fluid_draws_cut_and_blame_no_term() {
     assert_eq!(s.whole().1.batches, 1);
 }
 
+/// Who hides is a batch apart from who does not, which nobody counts; a sheet nearer the eye than another is another blend.
+#[test]
+fn who_fades_as_a_whole_cuts_and_blames_no_term() {
+    let mut s = Sheet::of((0..4).map(|i| row(i, BLENDED)).collect());
+    s.rows[1].blend = 1 << FADED_SHIFT;
+    s.rows[2].blend = 1 << FADED_SHIFT;
+    let (opens, all) = s.whole();
+    assert_eq!((opens, all.batches, all.by), (vec![1, 1, 0, 1], 3, [0; CUT_TERM_COUNT]));
+    s.rows[1].blend = 1 << LIFT_SHIFT;
+    s.rows[2].blend = 1 << LIFT_SHIFT;
+    let (opens, all) = s.whole();
+    assert_eq!((opens, all.batches, all.by[3]), (vec![1, 1, 0, 1], 3, 2));
+}
+
 #[test]
 fn each_glass_draw_is_a_batch_and_blames_no_term() {
     let mut s = Sheet::of([ADDITIVE, GLASS, GLASS, GLASS].iter().map(|&c| row(1, c)).collect());
@@ -245,12 +260,13 @@ fn any_pass_is_cut_where_two_neighbours_differ() {
             match roll(40) {
                 0 => r.feat = -1,
                 1 => r.feat = 1 << 24,
-                2 => r.blend = 1 << 24,
+                2 => r.blend = 1 << 25,
                 3 => r.vao = 16,
                 4 => r.vao = -1,
                 5 => r.mode = 5,
                 6 => r.gob = 1 << 32,
                 7 => r.vao = 15,
+                8 | 9 => r.blend |= 1 << FADED_SHIFT,
                 _ => {}
             }
             s.rows.push(r);
@@ -288,8 +304,10 @@ fn any_pass_is_cut_where_two_neighbours_differ() {
             let own = s.rows[k].cls == WATER || s.rows[k].lit == 0 && !s.by_handle;
             assert!(opens[k] == opens::NONE || (opens[k] == opens::BOUND) == own, "round {round}, rank {k}");
             if let Some(was) = was.filter(|w| w.0[3] == now.0[3] && *w != now && now.0[3] <= i32::from(BLENDED)) {
+                // who fades as a whole is told apart, and blamed on nothing
+                let blend = (was.0[2] ^ now.0[2]) & !(1 << FADED_SHIFT) != 0;
                 let differ = [
-                    was.0[0] != now.0[0], was.0[1] != now.0[1], was.1[1] != now.1[1], was.0[2] != now.0[2], was.1[2] != now.1[2],
+                    was.0[0] != now.0[0], was.0[1] != now.0[1], was.1[1] != now.1[1], blend, was.1[2] != now.1[2],
                     was.0[5] != now.0[5], was.1[0] != now.1[0], was.0[4] != now.0[4] || was.2 != now.2, was.3 != now.3, was.1[4] != now.1[4],
                     was.1[3] != now.1[3],
                 ];

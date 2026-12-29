@@ -569,7 +569,13 @@ pub struct ReadImagesCmd {
     pub _pad: [u8; 3],
 }
 
-/// `Upscale` (the shim's `UpscaleCmd`): one FSR 3.1 dispatch.
+/// [`UpscaleCmd::with`]: AMD's FSR 3.1 (`execute::upscale`).
+pub const UPSCALE_FSR: u8 = 0;
+/// [`UpscaleCmd::with`]: NVIDIA's DLSS Super Resolution (`execute::ngx`), which reads neither the reactive mask nor the
+/// camera's range and angle.
+pub const UPSCALE_DLSS: u8 = 1;
+
+/// `Upscale` (the shim's `UpscaleCmd`): one dispatch of the temporal upscaler it names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct UpscaleCmd {
@@ -590,7 +596,9 @@ pub struct UpscaleCmd {
     pub far: f32,
     pub fov_y: f32,
     pub reset: u8,
-    pub _pad: [u8; 3],
+    /// [`UPSCALE_FSR`] or [`UPSCALE_DLSS`].
+    pub with: u8,
+    pub _pad: [u8; 2],
 }
 
 /// `DepthOfField` (the shim's `DofCmd`): one FidelityFX DoF dispatch.
@@ -703,7 +711,21 @@ pub struct PipelineDescFfi {
     pub targets: AttachmentFormats,
     pub alpha_to_coverage: u8,
     pub prewarmed: u8,
-    pub _pad: [u8; 2],
+    /// The fragment shading rate, its width and height in pixels, as [`Self::rate`] reads it: 2 or 4 shade once per block,
+    /// coverage, depth and blending still per pixel; 0 or 1 shade every pixel.
+    pub fragment_size: u8,
+    pub _pad: u8,
+}
+
+impl PipelineDescFfi {
+    /// The square fragment size asked for, a power of two: 4, 2, or 1 for every pixel.
+    pub const fn rate(&self) -> u8 {
+        match self.fragment_size {
+            0 | 1 => 1,
+            2 | 3 => 2,
+            _ => 4,
+        }
+    }
 }
 
 // ---- Resource descriptors (this crate's layout; labels travel separately) ----
@@ -833,7 +855,9 @@ pub struct OpenParams {
     /// Take the CPU's memory for a heap of its own whatever the device reports: a self-check's stand-in for a card with
     /// system RAM beside it.
     pub host_apart: u8,
-    pub _pad: u8,
+    /// Ask for what NGX needs to run DLSS later (`post.dlssext`): one instance extension and, on an NVIDIA device that
+    /// offers them, four device extensions with buffer device addresses.
+    pub dlss_exts: u8,
     /// The folder the pipeline cache file lives in (the shim's `ShaderCache.Dir`), UTF-8; null with length 0 for none,
     /// and then the cache is never seeded or saved. Read only during `cxrs_vk_dev_create`; the copy the device
     /// keeps (`DeviceProps::asked`) has it null.
@@ -852,7 +876,7 @@ impl Default for OpenParams {
             gpl: 0,
             gpu_debug: 0,
             host_apart: 0,
-            _pad: 0,
+            dlss_exts: 0,
             pipeline_dir: core::ptr::null(),
             pipeline_dir_len: 0,
         }
@@ -1069,7 +1093,7 @@ assert_layout!(CopyToBufferCmd, 40, from @ 4, w @ 20, h @ 24, dst @ 28, offset @
 assert_layout!(CopyBufferCmd, 40, src_offset @ 8, dst @ 16, dst_offset @ 24, bytes @ 32);
 assert_layout!(LabelCmd, 4);
 assert_layout!(ReadImagesCmd, 8, access @ 4);
-assert_layout!(UpscaleCmd, 68, jitter_x @ 24, render_w @ 40, frame_ms @ 48, fov_y @ 60, reset @ 64);
+assert_layout!(UpscaleCmd, 68, jitter_x @ 24, render_w @ 40, frame_ms @ 48, fov_y @ 60, reset @ 64, with @ 65);
 assert_layout!(DofCmd, 48, coc_scale @ 12, jitter_uv_y @ 44);
 assert_layout!(FrameGenCmd, 40, render_w @ 12, frame_ms @ 20, reset @ 36, view @ 37);
 assert_layout!(DepthState, 3);
@@ -1077,14 +1101,14 @@ assert_layout!(RasterState, 4);
 assert_layout!(AttachmentBlend, 7);
 assert_layout!(AttachmentFormats, 20, color_count @ 8, depth @ 12, samples @ 16);
 assert_layout!(PipelineDescFfi, 116, layout @ 24, topo @ 28, raster @ 29, depth @ 33, blend @ 36, targets @ 92,
-    alpha_to_coverage @ 112, prewarmed @ 113);
+    alpha_to_coverage @ 112, prewarmed @ 113, fragment_size @ 114);
 assert_layout!(BufferDescFfi, 16, usage @ 8, memory @ 9);
 assert_layout!(ImageDescFfi, 28, usage @ 2, w @ 4, samples @ 24);
 assert_layout!(SamplerDescFfi, 16, compare @ 4, wrap_t @ 5, aniso @ 8, lod_bias @ 12);
 assert_layout!(VertexAttribFfi, 16, vtype @ 8, offset @ 12);
 assert_layout!(DeviceCaps, 48, uniform_align @ 36, max_aniso @ 44);
 assert_layout!(DeviceFeatures, 16);
-assert_layout!(OpenParams, 32, mesh_shaders @ 8, pipeline_dir @ 16, pipeline_dir_len @ 24);
+assert_layout!(OpenParams, 32, mesh_shaders @ 8, dlss_exts @ 15, pipeline_dir @ 16, pipeline_dir_len @ 24);
 assert_layout!(WhenDoneDone, 8, ran @ 4);
 assert_layout!(WaitMs, 24);
 assert_layout!(TranslateMs, 32, sets @ 8, barriers @ 28);

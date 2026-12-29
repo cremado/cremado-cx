@@ -9,7 +9,8 @@ public struct AreaLightRec
     public Vector4 PosRange;
     /// <summary>Colour.</summary>
     public Vector3 Color;
-    /// <summary>The light's shadow-cube slot, -1 for none, plus the static bit.</summary>
+    /// <summary>The light's shadow-cube slot, -1 for none, plus the static bit, set index and carried bit
+    /// (<c>AlloyLights.PackCode</c>).</summary>
     public float Slot;
 }
 
@@ -76,8 +77,8 @@ public struct CasterViewRec
     public float LodR1;
     /// <summary>Second detail threshold.</summary>
     public float LodR2;
-    /// <summary>Unused lane.</summary>
-    public float SpareA;
+    /// <summary>The near plane a point view clips at; 0 for a directional view, whose depth is clamped.</summary>
+    public float Near;
     /// <summary>Unused lane.</summary>
     public float SpareB;
 }

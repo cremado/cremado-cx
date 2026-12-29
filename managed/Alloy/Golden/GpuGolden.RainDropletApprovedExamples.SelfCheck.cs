@@ -24,7 +24,7 @@ internal static partial class GpuGolden
         check.Expect(Weather.Blur != null, "rain droplets: weather.blur is declared");
         if (!have || Weather.Blur == null) return;
         string blurAt = FormattableString.Invariant($"const float CX_GOLD_BLUR = {Weather.Blur.Default:R};\n");
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, DropletOut) + blurAt + lib + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, DropletOut) + blurAt + lib + """
             const vec3 cxRight = vec3(1.0, 0.0, 0.0), cxUp = vec3(0.0, 0.0, 1.0), cxV = vec3(0.0, -1.0, 0.0);
             float Lum(vec4 c) { return dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)); }
             void main()

@@ -11,6 +11,14 @@
 // and uTrackBounds: live world-XY AABB so far surfaces skip all track fetches.
 layout(binding = 27) uniform sampler2D uWxTrack;
 uniform vec4 uTrackBounds;
+/// weather.trackzoom (our fork): the view depth (metres) past which the lit splice reads no print, the camera's distance from
+/// the player plus the press range (Weather.TrackReachAt), so a camera zoomed out past the fixed reach still shows them.
+/// 0, a block nobody fills it in, reads as the fixed reach.
+uniform float uTrackFar;
+const float CX_TRACK_FAR_M = 34.0;
+/// Metres over which prints pressed into a surface itself fade out under that depth (26 to 34 m at the fixed reach).
+const float CX_TRACK_FADE_M = 8.0;
+float CxTrackFar() { return uTrackFar > 0.0 ? uTrackFar : CX_TRACK_FAR_M; }
 const int CX_TRACK_SIZE = 1024;
 const float CX_TRACK_PERIOD_M = 12.8;
 const int CX_TRACK_TILE_BIAS = 512;

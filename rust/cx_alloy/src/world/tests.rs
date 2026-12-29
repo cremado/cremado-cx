@@ -414,6 +414,18 @@ fn the_colour_targets_write_the_lanes_their_program_does() {
 }
 
 #[test]
+fn the_glow_layers_rate_reaches_the_programs_that_take_it() {
+    let f = WorldFrame { glow_rate: 4, ..frame() };
+    let rate = |f: &WorldFrame, t: u8, bits: u8| pipe_state(f, &batch(0, 0, 1, t), bits).unwrap().fragment_size;
+    assert_eq!(rate(&f, targets::GLOW, flags::COARSE), 4);
+    assert_eq!(rate(&f, targets::GLOW, 0), 0, "a content pair's program keeps every pixel");
+    assert_eq!((rate(&f, targets::MASK, flags::COARSE), rate(&f, targets::FORWARD, flags::COARSE)), (0, 0), "no other target set takes it");
+    // at 1 the pipeline is the one every other program of the layer draws with
+    let full = WorldFrame { glow_rate: 1, ..f };
+    assert_eq!(pipe_state(&full, &batch(0, 0, 1, targets::GLOW), flags::COARSE), pipe_state(&f, &batch(0, 0, 1, targets::GLOW), 0));
+}
+
+#[test]
 fn the_decal_and_oit_targets_take_their_layers_blends() {
     let f = frame();
     let add = AttachmentBlend {

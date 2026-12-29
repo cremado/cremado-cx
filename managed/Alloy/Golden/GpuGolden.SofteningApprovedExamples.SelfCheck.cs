@@ -60,7 +60,7 @@ internal static partial class GpuGolden
         string stage = SunStage(ShaderSource.Get("cx_lightfrag.glsl"));
         check.Expect(stage.Length > 0, "CX-448 E7: cx_lightfrag declares CxWrap, CxSunLight and CxTranslucent");
         if (stage.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 2) + stage + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 2) + stage + """
             void main()
             {
                 uint i = gl_WorkGroupID.x;

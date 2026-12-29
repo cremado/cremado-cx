@@ -4,6 +4,7 @@ pub mod area_swap;
 pub mod atlas_shelf;
 #[cfg(not(verus_keep_ghost))]
 pub mod bitmap_font;
+pub mod caps_hold;
 pub mod chrome;
 pub mod fonts;
 pub mod gui_panels;

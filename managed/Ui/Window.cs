@@ -65,6 +65,11 @@ public sealed class Window
     /// <summary>True when this window is currently dropped under the engine's active <c>CGuiFadePanel</c>.</summary>
     internal bool UnderScreenFade => !AboveScreenFade && CX.Framework.GameGate.ScreenFade;
 
+    /// <summary>While it answers true, this window keeps the keyboard under a screen fade: a line in the middle of being
+    /// typed. Its drawing and the pointer yield to the fade all the same. Null for a window with no such line.</summary>
+    // Fork
+    public Func<bool>? TypesUnderFade;
+
     /// <summary>When true, this window drops to <see cref="UiLayer.UnderGui"/> so a stock engine modal panel (Examine,
     /// purchase confirmation) draws over it rather than behind it. Null when the window stays in its own layer.</summary>
     public Func<bool>? DropUnderGui;
@@ -159,6 +164,10 @@ public sealed class Window
     /// fire a hotkey. Distinct from <see cref="WantsKeyboard"/> (a full owner eats everything and drives the
     /// engine keyboard gate); a chord-suppressing window still lets unconsumed keys reach gameplay.</summary>
     public bool SuppressChords;
+
+    /// <summary>A small menu's close. With <see cref="SuppressChords"/> it would leave every hotkey dead until it is clicked away, in the
+    /// middle of a fight too; with this set, a hotkey closes it and fires (<see cref="UiHost.YieldToChord"/>).</summary>
+    public Action? YieldToChord;
 
     /// <summary>When set alongside <see cref="SuppressChords"/>, the window still withholds hotkey chords and
     /// consumes its own keys/clicks, but does not release the action camera (e.g. CX's conversation window).</summary>

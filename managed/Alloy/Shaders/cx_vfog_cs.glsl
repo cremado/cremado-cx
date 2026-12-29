@@ -263,6 +263,8 @@ vec3 CxVfLamps(vec3 p0, vec3 cV, float segLen, float d0, float dMid, float rayLe
         if (slot == -2)
         {
             float att = uFalloff.x * reachFade * fallPow * CxVfLampSegAvg(dPerp2, cellR2, u0, u1, segLen, rr, at.x, at.y, 0.0) + hotTerm;
+            // P31 light.carrycap: a carried light's curve under its ceiling, as CxPointLight lights with it
+            if (CxLightCarried(int(cs.w))) att = CxCarryCeil(att, uCarry.x);
             if (att * luma < 0.002) continue;
             float beer = exp(-sigmaClamped * dLight);
             vec3 tc = CxVfLampTint(c, dLight, max(pr.w * 0.5, 1.0)) * (att * beer);
@@ -275,6 +277,7 @@ vec3 CxVfLamps(vec3 p0, vec3 cV, float segLen, float d0, float dMid, float rayLe
         float haloR = mix(3.5, clamp(sqrt(max(pr.w, 1.0)) * 1.4, 2.5, 8.0), uVfLocal.z);
         float attConf = uFalloff.x * reachFade * fallPow * CxVfLampSegAvg(dPerp2, cellR2, u0, u1, segLen, rr, at.x, at.y, haloR)
                       + hotTerm / (1.0 + (dd + cellR2) / (haloR * haloR));
+        if (CxLightCarried(int(cs.w))) attConf = CxCarryCeil(attConf, uCarry.x);
         if (attConf * luma < 0.002) continue;
         float beer = exp(-sigmaClamped * dLight);
         float sh = slot >= 0 ? 1.0 : CX_VF_UNSHADOWED_W;
@@ -297,7 +300,8 @@ vec3 CxVfLamps(vec3 p0, vec3 cV, float segLen, float d0, float dMid, float rayLe
     return lamps * uDayDim;
 }
 
-/// Single-tap jittered static sun shadow: temporal history (~0.9) smooths cascade edges across frames.
+/// Single-tap jittered static sun shadow: temporal history (~0.9) smooths cascade edges across frames. A shadowed tap
+/// keeps uSunKeep of the sun (shadow.opacity), as CxSunShadow's receiver does, so a shaded shaft keeps the area's share.
 float CxVfSunShadow(vec3 world)
 {
     if (uSunCascades <= 0) return 1.0;
@@ -309,7 +313,7 @@ float CxVfSunShadow(vec3 world)
         vec2 texel = 1.0 / vec2(textureSize(uSunShadow, 0).xy);
         vec2 uv = ndc.xy * 0.5 + 0.5 + uVfJitter.xy * texel;
         float ref = ndc.z * 0.5 + 0.5 - uSunBias[i];
-        return texture(uSunShadow, vec4(uv, float(i), ref));
+        return mix(uSunKeep, 1.0, texture(uSunShadow, vec4(uv, float(i), ref)));
     }
     return 1.0;
 }

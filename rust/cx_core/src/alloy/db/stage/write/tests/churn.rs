@@ -275,7 +275,7 @@ impl Session {
             for slot in 0..N {
                 if self.roll(2) == 0 && self.w.objects.valid(self.w.part_obj[self.part(slot)]) {
                     let f = &self.w.full;
-                    seats.push(Seated { slot: slot as i32, facts: self.facts[slot], feat: f.feat[slot][0] as i32, slack: 0.0, maps: f.slots[slot] });
+                    seats.push(Seated { slot: slot as i32, facts: self.facts[slot], feat: f.feat[slot][0] as i32, maps: f.slots[slot], ..Seated::default() });
                 }
             }
             let p = self.w.pass();

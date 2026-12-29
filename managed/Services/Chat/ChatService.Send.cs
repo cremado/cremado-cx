@@ -108,6 +108,25 @@ public sealed unsafe partial class ChatService
             return null;
         }
 
+        public (string? Character, string? Account) Who(uint playerId)
+        {
+            foreach (CNWCPlayer player in Roster())
+                if (player.PlayerId == playerId) return NamesOf(player);
+            return (null, null);
+        }
+
+        public (string? Character, string? Account) OfCreature(uint creatureId)
+        {
+            if (creatureId == 0) return (null, null);
+            foreach (CNWCPlayer player in Roster())
+                if (player.CreatureId == creatureId) return NamesOf(player);
+            return (null, null);
+        }
+
+        /// <summary>A roster entry's character and player (account) names.</summary>
+        private static (string? Character, string? Account) NamesOf(CNWCPlayer player)
+            => (CharacterName(player), Latin1(player.PlayerName, player.PlayerNameLen));
+
         public IReadOnlyList<string> OnlineNames()
         {
             var names = new List<string>();
@@ -295,7 +314,7 @@ public sealed unsafe partial class ChatService
     /// (<c>CGuiInGame::PrepChatPromptForTellToPlayer</c>): by PLAYER name. <paramref name="playerId"/> names the
     /// roster entry when the caller found one; <paramref name="name"/> is then only what to fall back to, and is
     /// itself a player name when <paramref name="nameIsPlayer"/> (a chat line's sender, who may have left).
-    /// With Tell routing Off the prompt gets <c>/tp "Player" </c>; otherwise the tab pinned to that player is
+    /// With Tell routing Off the prompt gets <c>/tp "Player" </c> (<see cref="HiddenAccounts.Prefill"/>); otherwise the tab pinned to that player is
     /// selected or made. A name no player answers to (an NPC's plate) gets <c>/t "name" </c> in the prompt in
     /// either mode, since a pin is a player name and there is none to pin; a roster entry whose player name is
     /// unset gets vanilla's <c>/tp "" </c>.</summary>
@@ -308,7 +327,7 @@ public sealed unsafe partial class ChatService
         if (mode == TellAutoOpen.Off || string.IsNullOrEmpty(pin))
         {
             Open(draft: false);
-            Edit.Insert(Native.EngineText(TellTarget.Prefill(pin, name)));
+            Edit.Insert(Native.EngineText(HiddenAccounts.Prefill(pin, name, playerId, _playerResolver)));
             Rebuild();
             return;
         }

@@ -15,7 +15,7 @@ use super::db_table::INDEX_MASK;
 use super::draw_recipe::MAX_RECIPES;
 use super::order::{CONTENT, Order, has_box};
 use super::seats::{Cooling, Gate, OBJ_STATIC, SeatView};
-use super::stage::{Columns, Record, Scene as Db};
+use super::stage::{Columns, Record, Scene as Db, unfaded};
 use crate::alloy::renderer_batches::{
     blend_comp, blend_rank_of, blend_tie_of, comp_dis, comp_pos, cooling_static_step, float_to_desc_key, oc_bucket, oit_grouped,
     oit_state_rank_of, sits_oit_out, sort_u64_keys,
@@ -89,6 +89,8 @@ pub mod traits {
     pub const WHOLE: u8 = 1;
     /// Its own body makes the alpha, so it sits out of the order-free resolve.
     pub const ALPHA: u8 = 2;
+    /// It drops the game's fade of its object, as the game's own stage does, and draws whole while that one is half there.
+    pub const UNFADED: u8 = 4;
 }
 
 /// What C# has for a pass. A column has a row for each slot or object there can be.
@@ -487,12 +489,32 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// Is slot `i` there for its shadow alone, with a record that stands? A pass has nothing to do with it then: the fold writes its record,
+    /// C# puts its textures there with it, and it says whether it casts. One that was given other bones since is staged once more, as
+    /// whoever is in view is.
+    #[inline]
+    unsafe fn only_casts(&self, i: usize) -> bool {
+        // SAFETY: as [`Self::wanted`].
+        unsafe {
+            if self.c.cast_only.add(i).read() == 0 {
+                return false;
+            }
+            let g: &Gate = &*self.seats.gate.add(i);
+            let bone = self.p.bone.add(i).read();
+            let reads = if bone >= 0 { bone as f32 } else { (*self.c.feat.add(i))[1] };
+            g.rec_gen.load(Relaxed) == self.p.epoch
+                && g.rec_enroll.load(Relaxed) == g.enroll.load(Relaxed)
+                && g.tex_stale.load(Relaxed) == 0
+                && (*self.p.record.add(i)).feat[1] == reads
+        }
+    }
+
     /// The part in slot `i`, when the pass draws it by what the scene says of it.
     #[inline]
     unsafe fn live(&mut self, i: usize, unasked: bool) -> Option<Part> {
         // SAFETY: as [`Self::wanted`].
         unsafe {
-            if self.p.held.add(i).read() == 0 || !unasked && !self.wanted(i) {
+            if self.p.held.add(i).read() == 0 || self.only_casts(i) || !unasked && !self.wanted(i) {
                 return None;
             }
             self.part(i).ok()
@@ -528,6 +550,7 @@ impl<'a> Walk<'a> {
         unsafe {
             let db = &self.s.db;
             let alpha = (*db.obj_tint.add(part.object))[3];
+            let alpha = if self.has_trait(self.feature(part.slot), traits::UNFADED) { unfaded(alpha) } else { alpha };
             db.object_alpha(part.object, alpha, self.lit(part.slot), self.p.unseen_opacity, self.p.has(flags::UNSEEN_GLOWS))
         }
     }
@@ -816,6 +839,13 @@ impl<'a> Walk<'a> {
             if self.p.held.add(i).read() == 0 || self.falls(i) {
                 return;
             }
+            // never drawn, so it neither stands with the still ones nor has anybody wait for it
+            if self.c.cast_only.add(i).read() != 0 {
+                if let Some(part) = self.live(i, false) {
+                    self.solid_part(&part, cls, false);
+                }
+                return;
+            }
             let part = match self.part(i) {
                 Ok(part) => part,
                 Err(Not::There(true)) => return self.wait(i),
@@ -877,6 +907,13 @@ impl<'a> Walk<'a> {
         // SAFETY: as [`Self::solid`].
         unsafe {
             if self.p.held.add(i).read() == 0 || self.falls(i) {
+                return;
+            }
+            if self.c.cast_only.add(i).read() != 0 {
+                if let Some(part) = self.live(i, false) {
+                    let alpha = self.alpha(&part);
+                    self.blend(&part, alpha);
+                }
                 return;
             }
             let part = match self.part(i) {

@@ -31,6 +31,8 @@ internal static partial class DbLights
         DbId directFx = default, pDirect = default;
         DbId charParent = default, charFx = default, pCharFx = default;
         DbId placeable = default, plcLight = default, pPlc = default;
+        DbId lamp = default, pLamp = default, flame = default, flameLamp = default, pFlameLamp = default;
+        DbId heldLamp = default, pHeldLamp = default, spell = default, pSpell = default;
 
         try
         {
@@ -158,13 +160,39 @@ internal static partial class DbLights
                 check.Expect(held == 3 && free == 1, $"walk {pass}: the shadow pass is told which lights are carried ({held} of 3, {free} of 1 standing)");
                 Walk(scene, in noArea);
             }
+
+            // E. The lamp the game stands on a placeable is fx_placeable01, and its stock file is classed EFFECT like a
+            // spell's. It bakes and nothing carries it, whatever its placeable's file is classed; a spell's light, and
+            // that same lamp in a creature's hands, do neither.
+            ModelDef lampModel = StaticLightModel("FX_PLACEABLE01", HitTest.ClassEffect, 0x22E22F);
+            ModelDef spellModel = StaticLightModel("cx_spell_lightcheck", HitTest.ClassEffect, 0x22E230);
+            (lamp, pLamp) = SpawnLightObj(scene, lampModel, ObjFlag.None, new Vector3(4f, 0f, 0f));
+            (flameLamp, pFlameLamp) = SpawnLightObj(scene, lampModel, ObjFlag.None, new Vector3(8f, 0f, 0f));
+            (heldLamp, pHeldLamp) = SpawnLightObj(scene, lampModel, ObjFlag.None, new Vector3(12f, 0f, 0f));
+            (spell, pSpell) = SpawnLightObj(scene, spellModel, ObjFlag.None, new Vector3(16f, 0f, 0f));
+            flame = SpawnEmpty(scene, ObjFlag.Placeable);
+            SceneDb.ObjModel[lamp.Index] = SceneDb.ObjModel[flameLamp.Index] = SceneDb.ObjModel[heldLamp.Index] = lampModel;
+            SceneDb.ObjModel[spell.Index] = SceneDb.ObjModel[flame.Index] = spellModel;
+            SceneDb.SetAttachTo(flameLamp.Index, flame);
+            SceneDb.SetAttachTo(heldLamp.Index, creature);
+
+            check.Expect(TryLightForPart(pLamp.Index, out DbLight lLamp) && lLamp.Static && !DbInputs.Carried(in lLamp),
+                         "the game's own placeable lamp, classed EFFECT, bakes and is not carried");
+            check.Expect(TryLightForPart(pFlameLamp.Index, out DbLight lFlame) && lFlame.Static && !DbInputs.Carried(in lFlame),
+                         "that lamp on a placeable classed EFFECT bakes and is not carried");
+            check.Expect(TryLightForPart(pHeldLamp.Index, out DbLight lHeld) && !lHeld.Static && DbInputs.Carried(in lHeld),
+                         "that lamp in a creature's hands is dynamic and carried");
+            check.Expect(TryLightForPart(pSpell.Index, out DbLight lSpell) && !lSpell.Static && DbInputs.Carried(in lSpell),
+                         "a spell's own light is dynamic and carried");
         }
         finally
         {
-            ClearAttach(glow, directFx, weapon, charFx, plcLight);
+            ClearAttach(glow, directFx, weapon, charFx, plcLight, flameLamp, heldLamp);
+            ClearModels(lamp, flameLamp, heldLamp, spell, flame);
             if (!charParent.IsNull) SceneDb.ObjSeamFlags[charParent.Index] = 0;
-            FreeParts(pObj, pOther, pGlow, pDirect, pCharFx, pPlc);
-            FreeObjects(obj, objOther, creature, weapon, glow, directFx, charParent, charFx, placeable, plcLight);
+            FreeParts(pObj, pOther, pGlow, pDirect, pCharFx, pPlc, pLamp, pFlameLamp, pHeldLamp, pSpell);
+            FreeObjects(obj, objOther, creature, weapon, glow, directFx, charParent, charFx, placeable, plcLight,
+                        lamp, flameLamp, heldLamp, spell, flame);
             SceneDb.Scenes.Free(scene);
             SceneDb.Scenes.Free(other);
             SceneDb.Parts.TakeDirty();
@@ -220,6 +248,11 @@ internal static partial class DbLights
         foreach (DbId o in objs) if (!o.IsNull) SceneDb.SetAttachTo(o.Index, default);
     }
 
+    private static void ClearModels(params DbId[] objs)
+    {
+        foreach (DbId o in objs) if (!o.IsNull) SceneDb.ObjModel[o.Index] = null;
+    }
+
     private static void FreeParts(params DbId[] parts)
     {
         foreach (DbId p in parts)
@@ -235,9 +268,9 @@ internal static partial class DbLights
         foreach (DbId o in objs) if (!o.IsNull) SceneDb.Objects.Free(o);
     }
 
-    private static ModelDef StaticLightModel()
+    private static ModelDef StaticLightModel(string name = "cx_static_lightcheck", byte cls = 0, ulong hash = 0x22E22E)
     {
-        var m = new ModelDef { Name = "cx_static_lightcheck", ContentHash = 0x22E22E };
+        var m = new ModelDef { Name = name, Classification = cls, ContentHash = hash };
         var root = new NodeDef { Name = "root", Index = 0, Kind = NodeKind.Dummy };
         var light = new NodeDef
         {

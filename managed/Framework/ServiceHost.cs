@@ -71,6 +71,8 @@ public static class ServiceHost
         CommandRegistry.Global.Log = log;
         if (SelfCheckGuard.Enabled)
             SelfCheckUnits.RunAll(SelfCheckUnits.Discover(SuitePhase.BeforeServices), log);
+        else
+            SelfCheckUnits.RunGates(SuitePhase.BeforeServices, log);   // ours: a failed one refuses its feature in play too
         KnobSurface.Register();
         EngineLayout.Register();
         SymbolMap.Register();
@@ -94,6 +96,8 @@ public static class ServiceHost
         // row without help, a layout knob that is not a dropdown, a Restart knob whose Boot moved, all fail here.
         if (SelfCheckGuard.Enabled)
             SelfCheckUnits.RunAll(SelfCheckUnits.Discover(SuitePhase.AfterServices), log);
+        else
+            SelfCheckUnits.RunGates(SuitePhase.AfterServices, log);
         CX.Alloy.Db.DbFeed.SessionBegins();
         if (SelfCheckGuard.Enabled)
         {

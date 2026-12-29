@@ -13,10 +13,10 @@ internal sealed class ExamineWindow
 {
     private const uint KeyA = 'a', KeyC = 'c';
     private const float OpenFadeSec = 0.14f;
-    /// <summary>The game's own examine panel at a UI scale of 1: one size, whatever it shows.</summary>
-    private const float StockW = 428f, StockH = 446f;
+    /// <summary>The game's own examine panel at a UI scale of 1: the size of every window until the player resizes one.</summary>
+    internal const float StockW = 428f, StockH = 446f;
 
-    private enum Hot { None, Pin, Close, Identify }
+    private enum Hot { None, Pin, Close, Identify, Shut }   // Shut: the Close button at the foot
 
     internal readonly int Index;
     internal readonly Window Win;
@@ -27,8 +27,10 @@ internal sealed class ExamineWindow
     internal bool Pinned, ServerOpened;
     /// <summary>The name of the item this one is compared with, or empty.</summary>
     internal string Against = "";
-    /// <summary>The player moved the window.</summary>
-    internal Action<ExamineWindow>? Placed;
+    /// <summary>The window's size at a scale of 1.</summary>
+    internal (float W, float H) Size = (StockW, StockH);
+    /// <summary>The player moved the window (false) or resized it (true).</summary>
+    internal Action<ExamineWindow, bool>? Placed;
 
     private readonly ScrollColumn _scroll = new();
     private readonly WindowOpenFade _fade = new();
@@ -67,11 +69,18 @@ internal sealed class ExamineWindow
         };
         Frame = new WindowFrame(Win)
         {
-            ResizeEdges = 0,
+            ResizeEdges = RustHost.FrameEdgeLeft | RustHost.FrameEdgeTop | RustHost.FrameEdgeRight | RustHost.FrameEdgeBottom,
+            GripCorners = RustHost.FrameGripBottomRight | RustHost.FrameGripBottomLeft | RustHost.FrameGripTopRight | RustHost.FrameGripTopLeft,
+            EdgePx = 5f,
+            GripPx = 14f,
+            BandFilter = (x, y, bands) => _scroll.OverBar(x, y) ? (byte)(bands & ~RustHost.FrameEdgeRight) : bands,
+            MinSize = Floor,
+            MaxSize = Room,
+            MinBoundedByMax = true,
             ZoneScale = () => _u,
             TitlePx = 26f,
             CursorVeto = (x, y) => HotAt(x, y) != Hot.None,
-            OnPlaced = _ => Placed?.Invoke(this),
+            OnPlaced = Settle,
         };
         Frame.RegisterSnapTarget(WindowSnap.Order.Examine + index, () => Open && visible());
     }
@@ -143,10 +152,32 @@ internal sealed class ExamineWindow
 
     private float Lh => _atlas?.LineHeight ?? 18f;
     private float TitleH => MathF.Round(Lh + 8f * _u);
-    private float FootH => Doc is { CanIdentify: true } ? MathF.Round(Lh + 14f * _u) : 0f;
+    /// <summary>The row under the text: the Close button of the game's own panel (<c>examine.closebutton</c>), and beside it
+    /// Identify, for an item that can be identified.</summary>
+    private float FootH => ExamineKnobs.CloseButton.V ? MathF.Round(Lh + 30f * _u) : Doc is { CanIdentify: true } ? MathF.Round(Lh + 14f * _u) : 0f;
     private float Pad => 10f * _u;
 
-    /// <summary>Take the faces the text draws in, and the stock panel's size at the scale they were made for. An open window
+    /// <summary>The smallest a resize leaves: a title, the buttons under the text when there are any, and four lines.</summary>
+    private (float W, float H) Floor() => (MathF.Ceiling(12f * Lh), MathF.Ceiling(TitleH + FootH + 2f * Pad + 4f * Lh));
+
+    /// <summary>The largest: to the edge of the screen on the side the window grows to.</summary>
+    private (float W, float H) Room()
+    {
+        var (vw, vh) = WindowSnap.Viewport;
+        byte e = Frame.GrabEdges;
+        return ((e & RustHost.FrameEdgeLeft) != 0 ? Win.X + Win.W : vw > 0f ? vw - Win.X : WindowPlacement.RectMax,
+                (e & RustHost.FrameEdgeTop) != 0 ? Win.Y + Win.H : vh > 0f ? vh - Win.Y : WindowPlacement.RectMax);
+    }
+
+    /// <summary>A move or a resize ended: a new size is the window's own from here on, at any scale.</summary>
+    private void Settle(bool resized)
+    {
+        if (!Frame.Moved) return;   // a click on the title or an edge: nothing to save
+        if (resized) Size = (MathF.Round(Win.W / _scale, 2), MathF.Round(Win.H / _scale, 2));
+        Placed?.Invoke(this, resized);
+    }
+
+    /// <summary>Take the faces the text draws in, and the window's size at the scale they were made for. An open window
     /// grows or shrinks about <paramref name="pivot"/>, so windows side by side stay side by side.</summary>
     internal void Fit(GlyphAtlas body, GlyphAtlas name, float scale, (float X, float Y) pivot, float viewW, float viewH)
     {
@@ -155,15 +186,14 @@ internal sealed class ExamineWindow
         _u = MathF.Max(0.5f, body.LineHeight / 18f);
         Frame.TitlePx = TitleH / _u;
         if (Frame.Active) return;
-        float w = MathF.Round(MathF.Min(StockW * scale, viewW)), h = MathF.Round(MathF.Min(StockH * scale, viewH));
+        float w = MathF.Round(MathF.Min(Size.W * scale, viewW)), h = MathF.Round(MathF.Min(Size.H * scale, viewH)), k = scale / _scale;
+        _scale = scale;
         if (w == Win.W && h == Win.H) return;
         if (Open && Win.W > 0f)
         {
-            float k = scale / _scale;
             Win.X = MathF.Round(pivot.X + (Win.X - pivot.X) * k);
             Win.Y = MathF.Round(pivot.Y + (Win.Y - pivot.Y) * k);
         }
-        _scale = scale;
         Win.W = w;
         Win.H = h;
     }
@@ -205,6 +235,7 @@ internal sealed class ExamineWindow
             _key = key;
         }
         _scroll.ContentH = doc.ContentH;
+        _scroll.TrackEndInset = FootH > 0f ? 0f : 9f * _u;   // clear of the corner grip
         _scroll.SetRect(Win.X + Pad, BodyTop, Win.W - Pad - 3f * _u, MathF.Max(0f, Win.Y + Win.H - FootH - Pad - BodyTop));
     }
 
@@ -216,10 +247,19 @@ internal sealed class ExamineWindow
         if (what == Hot.Close) return (x1 - h, y, x1, y + h);
         x1 -= h + gap;
         if (what == Hot.Pin) return (x1 - h, y, x1, y + h);
-        if (what == Hot.Identify && FootH > 0f)
+        // The game's panel has its Close button there: 173 by 42 in a panel of 428 by 446. Ours stands clear of the corner that resizes.
+        bool shut = ExamineKnobs.CloseButton.V;
+        float foot = Win.Y + Win.H, top = foot - FootH + 4f * _u, rim = shut ? 8f * _u : 5f * _u, room = Win.W;
+        if (shut)
         {
-            float w = TextW("Identify") + 28f * _u, fy = Win.Y + Win.H - FootH + 4f * _u, fx = Win.X + (Win.W - w) * 0.5f;
-            return (fx, fy, fx + w, Win.Y + Win.H - 5f * _u);
+            float right = Win.X + Win.W - 12f * _u, left = right - MathF.Max(TextW("Close") + 28f * _u, MathF.Min(173f * _u, Win.W * 0.41f));
+            if (what == Hot.Shut) return (left, top, right, foot - rim);
+            room = left - Win.X;
+        }
+        if (what == Hot.Identify && Doc is { CanIdentify: true })
+        {
+            float w = MathF.Min(TextW("Identify") + 28f * _u, room - 12f * _u), fx = Win.X + (room - w) * 0.5f;
+            return (fx, top, fx + w, foot - rim);
         }
         return default;
     }
@@ -228,10 +268,12 @@ internal sealed class ExamineWindow
 
     private Hot HotAt(float x, float y)
     {
-        for (Hot h = Hot.Pin; h <= Hot.Identify; h++)
+        for (Hot h = Hot.Pin; h <= Hot.Shut; h++)
         {
             var b = Box(h);
-            if (x >= b.X0 && x < b.X1 && y >= b.Y0 && y < b.Y1) return h;
+            // The title bar's two answer down to its lower edge: a press just under the cross is meant for the cross.
+            float y1 = h <= Hot.Close ? Win.Y + TitleH : b.Y1;
+            if (x >= b.X0 && x < b.X1 && y >= b.Y0 && y < y1) return h;
         }
         return Hot.None;
     }
@@ -284,7 +326,7 @@ internal sealed class ExamineWindow
         if (was == Hot.None || HotAt(x, y) != was) return ours;
         UiSound.PlayButton();
         if (was == Hot.Pin) Pinned = !Pinned;
-        close = was == Hot.Close;
+        close = was is Hot.Close or Hot.Shut;
         identify = was == Hot.Identify;
         return true;
     }
@@ -357,6 +399,7 @@ internal sealed class ExamineWindow
         _selecting = false;
         _pressed = _hot = Hot.None;
         _ = _scroll.MouseUp();
+        if (Frame.Resizing) _ = Frame.Release();   // no release will come: the size it has is the size it was left at
         _ = Frame.Cancel();
         _ = _tip.Leave();
     }
@@ -394,7 +437,8 @@ internal sealed class ExamineWindow
                 Theme.Rgb(Pinned || _hot == Hot.Pin ? Role.Hi : Role.Tx2));
         var cb = Box(Hot.Close);
         UiChrome.Close(b, skin, atlas, cb.X0, cb.Y0, cb.X1, cb.Y1, _hot == Hot.Close, pressed: _pressed == Hot.Close);
-        if (FootH > 0f) Button(b, skin, atlas, Hot.Identify, "Identify", false);
+        if (doc.CanIdentify) Button(b, skin, atlas, Hot.Identify, "Identify", false);
+        if (ExamineKnobs.CloseButton.V) Button(b, skin, atlas, Hot.Shut, "Close", false);
 
         _scroll.Native = skin != null;
         b.ClipX(_scroll.X, x1);
@@ -402,8 +446,12 @@ internal sealed class ExamineWindow
         EmitText(b, atlas, nameFace, doc);
         b.ClearClip();
         if (_scroll.Overflows) _scroll.Draw(b, C(PanelChrome.Grip, 0.9f), skin, _scroll.OverBar(_mouseX, _mouseY));
+        UiChrome.ResizeGrip(b, x1 - 3f * _u, y1 - 3f * _u, Frame.Resizing || OverGrip(_mouseX, _mouseY));
         SyncRegions();
     }
+
+    private bool OverGrip(float x, float y)
+        => Win.Contains(x, y) && Frame.EdgesAt(x, y) == (RustHost.FrameEdgeRight | RustHost.FrameEdgeBottom);
 
     private void Button(VertexBatch b, Skin? skin, GlyphAtlas atlas, Hot what, string label, bool active)
     {
@@ -504,7 +552,7 @@ internal sealed class ExamineWindow
     private void SyncRegions()
     {
         Win.Regions.Clear();
-        for (Hot h = Hot.Pin; h <= Hot.Identify; h++)
+        for (Hot h = Hot.Pin; h <= Hot.Shut; h++)
         {
             var r = Box(h);
             if (r.X1 > r.X0) Win.Regions.Add(new HitRegion(r.X0, r.Y0, r.X1 - r.X0, r.Y1 - r.Y0, CursorKind.Link));

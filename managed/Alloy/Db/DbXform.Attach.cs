@@ -71,7 +71,9 @@ public static unsafe partial class DbAnim
         byte mode = SceneDb.ObjAttachMode[i];
         // CAurBehaviorAttachNoOrientation::Control @0x4a2bd0 puts the object's own orientation back after the solve.
         q = mode == SceneDb.AttachNoOrientation ? SceneDb.ObjRot[i] : RotOf(m);
-        if (mode == SceneDb.AttachGuiScale)
+        // CAurBehaviorAttachGUIScale::Control @0x4a2c80 divides the snapped x and y (not z) by the live GUI scale;
+        // alloy.dragscale off leaves the rider on its part.
+        if (mode == SceneDb.AttachGuiScale && CX.Alloy.Renderer.DragScale.V)
         {
             float s = GuiScaleNow();
             if (s > 0f) p = new Vector3(p.X / s, p.Y / s, p.Z);

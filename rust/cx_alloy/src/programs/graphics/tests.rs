@@ -166,6 +166,7 @@ fn an_effect_goes_straight_to_its_shipped_stages_under_its_own_name() {
         (Id::Splashes, "splash's", "splash", STAGE),
         (Id::StormSky, "storm sky", "storm sky", "embedded"),
         (Id::StormBolts, "storm bolt", "storm bolts", "embedded"),
+        (Id::LightmapBake, "lightmap bake's", "lightmap bake", STAGE),
     ] {
         let mut t = three();
         let r = run(id, NOW, None, &mut t, &["OVERRIDE"], &[]);
@@ -177,7 +178,7 @@ fn an_effect_goes_straight_to_its_shipped_stages_under_its_own_name() {
         let r = run(id, NOW, None, &mut three(), &["OVERRIDE"], &[]);
         assert_eq!((r.drew(), r.said.len(), r.lost.len()), ("embedded", 1, 0), "said by the program it is a twin of");
     }
-    for id in [Id::Beams, Id::RainMotion, Id::LightmapBake, Id::CasterDepth] {
+    for id in [Id::Beams, Id::RainMotion, Id::CasterDepth] {
         let mut t = three();
         assert_eq!(run(id, NOW, None, &mut t, &["OVERRIDE"], &[]).drew(), "nothing", "{id:?}");
         assert_eq!(t.asked, ["now"]);

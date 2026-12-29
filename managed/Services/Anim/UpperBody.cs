@@ -60,8 +60,13 @@ internal static unsafe class UpperBody
 
     internal static void Step(ref PoseService.Slot s, IntPtr creature, Vector3 rootW, float hip, float scale,
                               float groundSpeed, bool gated, bool snap, float dt)
+        => Step(ref s, creature, rootW, hip, scale, groundSpeed, gated, snap, dt, AnimKnobs.Lean.V / 100f);
+
+    /// <summary>The same step at lean strength <paramref name="lean"/> (1 = 100%), for a check that must not hang on
+    /// the player's own lean setting.</summary>
+    internal static void Step(ref PoseService.Slot s, IntPtr creature, Vector3 rootW, float hip, float scale,
+                              float groundSpeed, bool gated, bool snap, float dt, float lean)
     {
-        float lean = AnimKnobs.Lean.V / 100f;
         Vector2 leanT = gated || !(lean > 0f) ? Vector2.Zero
             : LeanTarget(groundSpeed, s.PathRate, s.Cue, s.Slope, s.Moving > 0f, TravelDir(s)) * lean;
         float aimT = s.AimPitch, aimW = 0f;

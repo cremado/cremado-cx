@@ -38,4 +38,46 @@ internal static unsafe partial class Weather
         && ((CurrentKind != Kind.None && Density > 0f) || _wet > 0f || _snow > 0f);
 
     private static string CoverStats() => Cover.V ? $", {CasterPass.CoverStats()}" : "";
+
+    /// <summary><c>weather.coverall</c>: the cover's admission is v0.14.0's whatever the shadows' mesh rule says, and each
+    /// view set takes its own share of the one caster list. The rules against hand-written truth tables, and both dispatches.</summary>
+    private static void CoverAllSelfCheck(Checker check)
+    {
+        // a plain part, a roof marked shadow 0 under shadow.meshflags, a hidden cast-only mesh, a part its object opts out
+        bool plain = AlloyRenderer.CastAdmits(true, true, false, false, true, out byte vPlain);
+        bool roof = AlloyRenderer.CastAdmits(true, false, false, false, true, out byte vRoof);
+        bool proxy = AlloyRenderer.CastAdmits(true, true, true, false, true, out byte vProxy);
+        bool optOut = AlloyRenderer.CastAdmits(false, false, false, false, true, out byte vOut);
+        check.Expect(plain && vPlain == 0 && roof && vRoof == CasterGather.ViewNoShadow
+          && proxy && vProxy == CasterGather.ViewNoCover && !optOut && vOut == 0,
+          "under weather.coverall a roof marked shadow 0 is listed for the cover alone, a hidden cast-only mesh for the shadows alone");
+        bool roofOff = AlloyRenderer.CastAdmits(true, false, false, false, false, out byte vRoofOff);
+        bool proxyOff = AlloyRenderer.CastAdmits(true, true, true, false, false, out byte vProxyOff);
+        check.Expect(!roofOff && vRoofOff == 0 && proxyOff && vProxyOff == 0,
+          "...and with it off the list is the shadows' alone, every view bit clear");
+        // a creature's part (always dynamic): the cover's still half never draws it, so it is never listed for the cover alone
+        bool hair = AlloyRenderer.CastAdmits(true, false, false, true, true, out byte vHair);
+        bool body = AlloyRenderer.CastAdmits(true, true, false, true, true, out byte vBody);
+        bool modes = true;
+        for (int m = Shadows.MeshFlagsOff; m <= Shadows.MeshFlagsAll; m++)
+        {
+            bool roofCasts = AlloyRenderer.MeshRule(m, false, true, false, false) == 1;
+            bool hairCasts = AlloyRenderer.MeshRule(m, false, true, false, true) == 1;
+            modes &= AlloyRenderer.CastAdmits(true, roofCasts, false, false, true, out byte rv) && (rv & CasterGather.ViewNoCover) == 0
+                     && AlloyRenderer.CastAdmits(true, hairCasts, false, true, true, out _) == hairCasts;
+        }
+        check.Expect(!hair && vHair == 0 && body && vBody == 0 && modes,
+          "...a creature's part the shadows refuse is not listed, and at every shadow.meshflags value the cover keeps a roof marked shadow 0");
+        static bool Sets(uint w, bool all, bool still, bool moving, bool cover)
+            => CasterGather.SetAdmits(w, CasterGather.SetAll) == all && CasterGather.SetAdmits(w, CasterGather.SetStatic) == still
+               && CasterGather.SetAdmits(w, CasterGather.SetDynamic) == moving && CasterGather.SetAdmits(w, CasterGather.SetCover) == cover;
+        check.Expect(Sets(CasterGather.SetWord(false, 0), true, true, false, true) && Sets(CasterGather.SetWord(true, 0), true, false, true, false)
+          && Sets(CasterGather.SetWord(false, vRoof), false, false, false, true) && Sets(CasterGather.SetWord(false, vProxy), true, true, false, false),
+          "the cover view takes the still set and the roof, and no shadow view takes the roof");
+        check.Expect(CasterGather.GatherCs.Contains("if ((uSet == 1 || uSet == 3) && (sw & 1u) != 0u) return;")
+          && CasterGather.GatherCs.Contains("if ((sw & (uSet == 3 ? 4u : 2u)) != 0u) return;")
+          && CasterGather.LayerCs.Contains("if ((set == 1 || set == 3) && (sw & 1u) != 0u) return;")
+          && CasterGather.LayerCs.Contains("if ((sw & (set == 3 ? 4u : 2u)) != 0u) return;"),
+          "both dispatches filter on the bits the staging packs, as SetAdmits reads them");
+    }
 }

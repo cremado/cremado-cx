@@ -93,9 +93,10 @@ public sealed unsafe class UiInputService : IExtenderService
     }
 
     internal const byte SdlButtonLeft = 1;       // not-an-offset: SDL_BUTTON_LEFT
-    private const byte SdlButtonRight = 3;       // not-an-offset: SDL_BUTTON_RIGHT
+    internal const byte SdlButtonRight = 3;      // not-an-offset: SDL_BUTTON_RIGHT
     internal const byte SdlWindowHidden = 2;     // not-an-offset: SDL_WINDOWEVENT_HIDDEN
     internal const byte SdlWindowMinimized = 7;  // not-an-offset: SDL_WINDOWEVENT_MINIMIZED
+    internal const byte SdlWindowFocusGained = 12; // not-an-offset: SDL_WINDOWEVENT_FOCUS_GAINED
     internal const byte SdlWindowFocusLost = 13; // not-an-offset: SDL_WINDOWEVENT_FOCUS_LOST
     private const uint SdlEscape = 0x1B;         // not-an-offset: SDL key code
     private const int GuiPressMask = 1, GuiWheelMask = 8;
@@ -124,6 +125,8 @@ public sealed unsafe class UiInputService : IExtenderService
             OnSnapModChanged = (nuint)(delegate* unmanaged[Cdecl]<int, int, void>)&CbSnapModChanged,
         };
         RustHost.UiInputInit(hooks, in cbs);
+        // P24 (issue 435): the top-down mouse-look keeps its middle press from this pump and hands it back here
+        RustHost.UiSetKeptPress((nuint)(delegate* unmanaged[Cdecl]<byte, int, int, int, void>)&CbKeptPress);
     }
 
     private static void KbGate(bool on) => RustHost.UiKbGate(on);
@@ -135,11 +138,25 @@ public sealed unsafe class UiInputService : IExtenderService
         set => RustHost.UiSetKeyDiag(value);
     }
 
+    /// <summary>A press an outer layer keeps from the pump (the Rust mouse-look's top-down middle press) still does what an
+    /// unclaimed world press does in <see cref="CbMouseDown"/>: focus follows it, then the mouse chords bound to its
+    /// button fire, the spellbook's first. <paramref name="mods"/> are SDL's at the press.</summary>
+    internal static void KeptPress(byte btn, int mx, int my, int mods)
+    {
+        if (!UiHost.HoverToFocus) UiHost.FocusAt(mx, my);
+        if (!ChordGateClear()) return;
+        if (!HotkeyOn(btn, mods) && CX.Services.Spellbook.SpellbookService.TryChordMouseDown(btn, mx, my, mods)) return;
+        UiHost.FireMouseChords(btn, mods);
+    }
+
     /// <summary>The environmental chord gate (`focused && !anyOwner && !anySuppress && !nuiEdit && !kbMode && !nativeDlg`).</summary>
     internal static bool ChordGateClear()
         => RustHost.UiChordGateClear(UiHost.AnyKeyboardOwner, UiHost.AnySuppressChords);
 
     // ---- Rust -> Managed hook dispatchers ----
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void CbKeptPress(byte btn, int mx, int my, int mods) => KeptPress(btn, mx, my, mods);
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void CbKeyDiagProbe(uint key, int _mods, byte focused, byte nuiEdit, byte kbMode, byte natDlg)
@@ -159,8 +176,8 @@ public sealed unsafe class UiInputService : IExtenderService
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void CbFireChords(uint key, int mods)
     {
-        if (!UiHost.AnyKeyboardOwner && !UiHost.AnySuppressChords)
-            UiHost.FireChords(key, mods);
+        if (UiHost.AnyKeyboardOwner || UiHost.AnySuppressChords && !UiHost.YieldToChord(key, mods)) return;
+        UiHost.FireChords(key, mods);
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -169,6 +186,8 @@ public sealed unsafe class UiInputService : IExtenderService
         OnWindowEvent(kind);
         if (WindowNotes.Of(kind) is { } note)
             _log?.Always($"window: {note}");
+        // P57 (DESIGN_hitch D0): the spike ledger's focus flag, and F3's "the player is in another window"
+        if (kind is SdlWindowFocusGained or SdlWindowFocusLost) FrameZones.FocusEdge(lost: kind == SdlWindowFocusLost);
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -195,7 +214,11 @@ public sealed unsafe class UiInputService : IExtenderService
     {
         ThemeTransition.NotePointer(mx, my);
         UiHost.Clicks = clicks;
-        if (CaptureMay(new LiveEsc()) && CX.Services.Nui.NuiWindowKeys.CapturesButton(btn, mods)) return 1;
+        if (CaptureMay(new LiveEsc()) && CX.Services.Nui.NuiWindowKeys.CapturesButton(btn, mods))
+        {
+            CX.Alloy.Seam.ClickLog.Taken(btn, mx, my, null);   // an element waiting for a key took it: the game never gets it
+            return 1;
+        }
         bool ours = MenuWindowAt(mx, my);
         bool radial = RustHost.UiVanillaRadialOpen();
         if (KeyDiag)
@@ -203,19 +226,34 @@ public sealed unsafe class UiInputService : IExtenderService
         var under = new PressUnder(gui != IntPtr.Zero, ours, radial);
         PointerOutcome press = RoutePress(btn, mx, my, under);
         CX.Services.Nui.NuiWindowKeys.OnPress(btn == SdlButtonLeft && press == PointerOutcome.Engine && !radial && under.Nui);
-        if (press == PointerOutcome.Taken) return 1;
-        if (envClear == 0 || UiHost.AnyKeyboardOwner || UiHost.AnySuppressChords) return 0;
-        bool hotkey = CX.Services.Hotkeys.HotkeyInputService.Chord.WantsChord(-btn, mods) == true;
-        if (press == PointerOutcome.Unclaimed)
+        if (press == PointerOutcome.Taken) { CX.Alloy.Seam.ClickLog.Taken(btn, mx, my, UiHost.LastTaker); return 1; }
+        if (envClear != 0 && !UiHost.AnyKeyboardOwner && !UiHost.AnySuppressChords)
         {
-            if (!hotkey && CX.Services.Spellbook.SpellbookService.TryChordMouseDown(btn, mx, my, mods)) { ClearEngineButton(btn); return 1; }
-            UiHost.FireMouseChords(btn, mods);
+            bool hotkey = HotkeyOn(btn, mods);
+            if (press == PointerOutcome.Unclaimed)
+            {
+                if (!hotkey && CX.Services.Spellbook.SpellbookService.TryChordMouseDown(btn, mx, my, mods))
+                {
+                    ClearEngineButton(btn);
+                    CX.Alloy.Seam.ClickLog.Taken(btn, mx, my, null);   // a spellbook chord took it: the game never gets it
+                    return 1;
+                }
+                UiHost.FireMouseChords(btn, mods);
+            }
+            // A window has no use for a thumb button, so a server's hotkey on one works over it, as a hotkey on a key does.
+            else if (hotkey && btn > SdlButtonRight && !radial)
+                UiHost.FireMouseChords(btn, mods);
         }
-        // A window has no use for a thumb button, so a server's hotkey on one works over it, as a hotkey on a key does.
-        else if (hotkey && btn > SdlButtonRight && !radial)
-            UiHost.FireMouseChords(btn, mods);
+        // NUI, a stock panel or the world: the game gets this press. A world press is armed for its world pick, only while
+        // the engine's cursor update is hooked: Rust brackets it, so the hover's own pick never answers the press.
+        CX.Alloy.Seam.ClickLog.ToGame(btn);
+        if (press == PointerOutcome.Unclaimed && RustHost.UiCursorUpdateHooked()) CX.Alloy.Seam.ClickLog.Arm(btn, mx, my);
         return 0;
     }
+
+    /// <summary>Whether a hotkey is bound to mouse button <paramref name="btn"/> under <paramref name="mods"/>: it comes before a
+    /// spellbook chord on the same button.</summary>
+    private static bool HotkeyOn(byte btn, int mods) => CX.Services.Hotkeys.HotkeyInputService.Chord.WantsChord(-btn, mods) == true;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static byte CbMouseUp(byte btn, int mx, int my)
@@ -227,7 +265,10 @@ public sealed unsafe class UiInputService : IExtenderService
             CX.Services.Nui.NuiModelView.OnRelease();
             CX.Services.NuiItems.ItemDragService.OnRelease();
         }
-        return RouteRelease(btn, mx, my, new AtPointer(GuiPressMask)) == PointerOutcome.Taken ? (byte)1 : (byte)0;
+        bool taken = RouteRelease(btn, mx, my, new AtPointer(GuiPressMask)) == PointerOutcome.Taken;
+        if (taken) CX.Alloy.Seam.ClickLog.ReleaseTaken(btn, mx, my, UiHost.LastTaker);
+        else CX.Alloy.Seam.ClickLog.Release(btn);
+        return taken ? (byte)1 : (byte)0;
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -334,10 +375,16 @@ public sealed unsafe class UiInputService : IExtenderService
 
     internal readonly record struct EscUnder(bool StockModal, bool Cutscene, IntPtr Nuklear, bool NuiEdit = false, bool EngineKeyboard = false, bool Targeting = false) : IEscUnder;
 
+    /// <summary>Whether a stock panel or a cutscene that is up has Escape. The area's loading screen counts as one and has no
+    /// use for the key: a line still open under it closes, as it does in the area. Left open, the next Enter sends what was
+    /// typed before the load.</summary>
+    // Fork: upstream, and v0.17.3 before it, give Escape to the loading screen.
+    internal static bool StockHas(bool up, bool loading, bool typing) => up && !(loading && typing);
+
     private readonly struct LiveEsc : IEscUnder
     {
-        public bool StockModal => Native.ModalPanelUp();
-        public bool Cutscene => RustHost.UiCutsceneMode();
+        public bool StockModal => StockHas(Native.ModalPanelUp(), LoadScreen.PanelUp, UiHost.AnyKeyboardOwner);
+        public bool Cutscene => StockHas(RustHost.UiCutsceneMode(), LoadScreen.PanelUp, UiHost.AnyKeyboardOwner);
         public IntPtr Nuklear => RustHost.UiNuklearCtx();
         public bool NuiEdit => RustHost.UiNuiEditFocused();
         public bool EngineKeyboard => RustHost.UiKeyboardModeActive();

@@ -2,8 +2,12 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::overrides::{Cache, Lookup, MAX_BYTES, Pair, Source, Stage, blocks_safe, decode, lib, pair, pass_safe, read_pair, swap};
+use super::overrides::{
+    Cache, Lookup, MAX_BYTES, Pair, Shipped, Source, Stage, blocks_safe, decode, lib, pair, pass_safe, read_pair, swap,
+};
 use super::source::{LIB_MARK, get};
+use super::splice::Gates;
+use crate::alloy::core::types::BuildVersion;
 
 type Lines = Vec<(bool, String)>;
 
@@ -157,4 +161,53 @@ fn a_kept_answer_is_found_whatever_the_case_and_dropped_by_an_edge() {
     assert_eq!(c.get("cx_other"), None);
     c.clear();
     assert_eq!(c.get("cx_lit"), None);
+}
+
+/// Oracle: a chain with an answer to everything, so what comes back empty was held back.
+#[test]
+fn the_chain_as_cx_ships_it_holds_back_cxs_own_and_nothing_else() {
+    struct Full;
+    impl Source for Full {
+        fn shd(&mut self, r: &str) -> Lookup {
+            Lookup::Text(r.into())
+        }
+
+        fn module(&mut self, _: &str) -> Option<Vec<u8>> {
+            Some(vec![1])
+        }
+
+        fn up(&mut self) -> bool {
+            true
+        }
+
+        fn engine(&mut self, r: &str) -> Option<String> {
+            Some(r.into())
+        }
+
+        fn from_content(&mut self, _: &str) -> bool {
+            true
+        }
+
+        fn lit_pair(&mut self) -> Option<(String, String)> {
+            Some(("v".into(), "f".into()))
+        }
+
+        fn keep_lit_pair(&mut self, _: &str, _: &str) {
+            panic!("the pair kept is the one with the overrides in it");
+        }
+
+        fn build(&mut self) -> BuildVersion {
+            BuildVersion { version: 8193, revision: 37 }
+        }
+    }
+    let mut full = Full;
+    let mut c = Shipped(&mut full);
+    assert_eq!((c.shd("cx_ownlit_fs"), c.library("cx_fog")), (Lookup::Absent, None));
+    assert_eq!((c.module("cx_own_fs"), c.lit_pair()), (None, None));
+    c.keep_lit_pair("v", "f");
+    // a native stage is content's under a name like CX's own; the lit hooks are CX's
+    assert_eq!(["fslit_nm", "cx_fs_plume", "cx_lit_hooks"].map(|r| c.engine(r).is_some()), [true, true, false]);
+    assert!(c.up() && c.from_content("inc_target"));
+    assert_eq!(c.gates(), Gates { bridge: true, host: true, stub: true });
+    assert_eq!(c.build(), BuildVersion { version: 8193, revision: 37 });
 }

@@ -164,7 +164,7 @@ vec3 CxFilmStatics(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float coat, f
         // a dynamic light's image is the main walk's, through CxLoopSpec; a HOT static's is this walk's too
         if (!CxLightIsStatic(int(cs.w))) continue;
         vec3 c, L; float att, f2, ndlRaw, ndl;
-        if (!CxPointLight(pr, cs.rgb, worldPos, N, c, L, att, f2, ndlRaw, ndl)) continue;
+        if (!CxPointLight(pr, cs.rgb, worldPos, N, CxLightCarried(int(cs.w)), c, L, att, f2, ndlRaw, ndl)) continue;
         if (ndl <= 0.0) continue;
         vec3 spc = c * (att * ndl) * (coat * CxCoatLobe(N, V, L, coatRough, CxSrcSpread(sqrt(f2) * pr.w)));
         // the firefly clamp: the sphere normalisation above bounds the lobe by the source's own size, and

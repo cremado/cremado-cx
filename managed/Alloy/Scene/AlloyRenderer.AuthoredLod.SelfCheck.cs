@@ -77,6 +77,47 @@ public sealed unsafe partial class AlloyRenderer
             SceneDb.ObjModel[obj.Index] = wasObjModel;
             SceneDb.PartModel[part.Index] = wasPartModel;
 
+            // Fork (#474, #476): under lod.creatures a creature's part -- on an object flagged Creature, or on one attached to it
+            // (a hat hangs off its wearer's body) -- keeps its base run on screen at any size, and its two generated runs in the shadow
+            // views; with it off lod.chars' own thresholds thin it, and a part of no creature thins by the world's. Oracles: the
+            // same hand arithmetic (10.8 px, under the 25 px floor set here) and the fixture's 6 and 3 index counts.
+            DbId wearer = SceneDb.Objects.Alloc();
+            DbId wasAttach = SceneDb.ObjAttachTo[obj.Index];
+            int wasPlayer = _playerLod.PlayerRoot;
+            bool creatures = Lod.Creatures.Boot, chars = Lod.Chars.V;
+            float cpx1 = Lod.CharPx1.V, cpx2 = Lod.CharPx2.V;
+            check.Expect(!wearer.IsNull, "the creature-LOD check found no free object for the wearer");
+            try
+            {
+                SetPlayerRootForCheck(0);
+                Lod.Chars.V = true; Lod.CharPx1.V = 60f; Lod.CharPx2.V = 25f;
+                Lod.Creatures.Boot = true;
+                SceneDb.ObjFlags[obj.Index] = wasFlags | ObjFlag.Creature;
+                check.Expect(RowLevel(i) == 0, "a far creature part earns a generated level on screen");
+                check.Expect(DbCasterLevels(i, out uint h1, out _, out uint h2, out _) && h1 == 6 && h2 == 3,
+                             "a creature caster does not stage the fixture's two generated runs");
+                Lod.Creatures.Boot = false;
+                check.Expect(RowLevel(i) == 2, "with lod.creatures off a far creature part keeps its full mesh");
+                Lod.Creatures.Boot = true;
+                SceneDb.ObjFlags[obj.Index] = wasFlags & ~ObjFlag.Creature;
+                check.Expect(RowLevel(i) == 2, "a far part of no creature keeps its full mesh");
+                if (!wearer.IsNull)
+                {
+                    SceneDb.ObjFlags[wearer.Index] |= ObjFlag.Creature;
+                    SceneDb.ObjAttachTo[obj.Index] = wearer;
+                    check.Expect(RowLevel(i) == 0, "a far part worn by a creature (his hat) earns a generated level on screen");
+                }
+            }
+            finally
+            {
+                SetPlayerRootForCheck(wasPlayer);
+                SceneDb.ObjFlags[obj.Index] = wasFlags;
+                SceneDb.ObjAttachTo[obj.Index] = wasAttach;
+                if (!wearer.IsNull) { SceneDb.ObjFlags[wearer.Index] &= ~ObjFlag.Creature; SceneDb.Objects.Free(wearer); }
+                Lod.Creatures.Boot = creatures; Lod.Chars.V = chars;
+                Lod.CharPx1.V = cpx1; Lod.CharPx2.V = cpx2;
+            }
+
             SceneDb.PartObj[part.Index] = default;
             SeatTable.NameForCheck(i, wasPart, wasRecipe); _dSph[i] = wasSph;
             _eyePos = wasEye; _lodScale = wasScale;
@@ -116,7 +157,7 @@ public sealed unsafe partial class AlloyRenderer
         Vector3 wasEye = _eyePos;
         float wasScale = _lodScale, px1 = Lod.Px1.V, px2 = Lod.Px2.V, bias = Lod.Bias.V,
               cpx1 = Lod.CharPx1.V, cpx2 = Lod.CharPx2.V;
-        bool master = Lod.G.Master is { V: true }, chars = Lod.Chars.V, pfull = Lod.PlayerFull.V;
+        bool master = Lod.G.Master is { V: true }, chars = Lod.Chars.V, pfull = Lod.PlayerFull.V, creatures = Lod.Creatures.Boot;
         DbId wasPartObj = SceneDb.PartObj[part.Index];
         ObjFlag wasNpcF = SceneDb.ObjFlags[npc.Index], wasBpF = SceneDb.ObjFlags[backpack.Index],
                 wasPlF = SceneDb.ObjFlags[player.Index], wasPpF = SceneDb.ObjFlags[ppack.Index];
@@ -133,6 +174,7 @@ public sealed unsafe partial class AlloyRenderer
             if (Lod.G.Master != null) Lod.G.Master.V = true;
             Lod.Px1.V = 550f; Lod.Px2.V = 240f; Lod.Bias.V = 1f;
             Lod.Chars.V = true; Lod.PlayerFull.V = true; Lod.CharPx1.V = 60f; Lod.CharPx2.V = 25f;
+            Lod.Creatures.Boot = false;   // the character thresholds themselves, which lod.creatures leaves to the shadow views
             DrawRecipe.RangeForCheck(recipe, range);
             SeatTable.NameForCheck(i, part.Index, recipe);
             _eyePos = Vector3.Zero; _lodScale = 540f;
@@ -215,7 +257,7 @@ public sealed unsafe partial class AlloyRenderer
             _eyePos = wasEye; _lodScale = wasScale;
             Lod.Px1.V = px1; Lod.Px2.V = px2; Lod.Bias.V = bias;
             Lod.CharPx1.V = cpx1; Lod.CharPx2.V = cpx2;
-            Lod.Chars.V = chars; Lod.PlayerFull.V = pfull;
+            Lod.Chars.V = chars; Lod.PlayerFull.V = pfull; Lod.Creatures.Boot = creatures;
             if (Lod.G.Master != null) Lod.G.Master.V = master;
             DrawRecipe.RangeForCheck(recipe, -1); DrawRecipe.ReleaseForCheck(recipe);
             SceneDb.Objects.Free(npc); SceneDb.Objects.Free(backpack);

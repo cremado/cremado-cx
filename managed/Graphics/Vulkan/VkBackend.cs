@@ -43,6 +43,7 @@ internal sealed unsafe partial class VkBackend : IDevice
     private readonly int _thread;
     private readonly DeviceFeaturesFfi _feat;
     private readonly string? _meshWhy;
+    private readonly int _coarse;
     private int _faults;
     /// <summary>The reason the shim's last refusal gave, whether or not it still reached the log.</summary>
     private string _lastFault = "";
@@ -113,9 +114,11 @@ internal sealed unsafe partial class VkBackend : IDevice
     /// <summary>The backend on the first device that can run it, or null (logged) when none can. <paramref name="capMib"/>
     /// caps device-local memory (0: no cap); <paramref name="oneQueue"/> rides every submit on the graphics queue;
     /// <paramref name="lowLatency"/> sets the initial low-latency pacing state; <paramref name="hostApart"/> takes the CPU's
-    /// memory for a heap of its own, as a card with system RAM beside it has.</summary>
+    /// memory for a heap of its own, as a card with system RAM beside it has; <paramref name="dlssExts"/> asks for the extensions
+    /// NGX needs, which only an NVIDIA device that offers them takes.</summary>
     public static VkBackend? TryCreate(ExtenderLog log, bool meshShaders = true, bool oneQueue = false, long capMib = 0, bool lowLatency = true,
-                                       bool dynBlend = true, bool gpl = true, bool gpuDebug = false, bool hostApart = false)
+                                       bool dynBlend = true, bool gpl = true, bool gpuDebug = false, bool hostApart = false,
+                                       bool dlssExts = true)
     {
         if (Refusal(log) is string why) { log.Always($"VkBackend: REFUSED -- {why}"); return null; }
         var p = new OpenParamsFfi
@@ -128,6 +131,7 @@ internal sealed unsafe partial class VkBackend : IDevice
             Gpl = B(gpl),
             GpuDebug = B(gpuDebug),
             HostApart = B(hostApart),
+            DlssExts = B(dlssExts),
         };
         IntPtr dev = IntPtr.Zero;
         byte* late = stackalloc byte[WhyCap];
@@ -175,6 +179,7 @@ internal sealed unsafe partial class VkBackend : IDevice
         cxrs_vk_dev_features(dev, &f);
         _feat = Adopt(in f);
         _meshWhy = Why(dev, &cxrs_vk_dev_mesh_refusal);
+        _coarse = cxrs_vk_dev_coarse_shading(dev);
         _probe.ActivePath = ActivePath;
     }
 
@@ -213,6 +218,7 @@ internal sealed unsafe partial class VkBackend : IDevice
     internal void Dispose()
     {
         if (_dev == IntPtr.Zero || !OnThread("Dispose")) return;
+        DlssQuit();   // NGX runs on this device: its features go while everything they may reach still lives
         SavePipelineCache(wait: true);
         cxrs_vk_dev_close(_dev);
         StopWorkers();
@@ -299,6 +305,14 @@ internal sealed unsafe partial class VkBackend : IDevice
     internal bool HasAsync => _feat.HasAsync != 0;
     internal bool HasTransfer => Fake?.Heap is { } h ? h.HasTransfer : _feat.HasTransfer != 0;
     internal bool MeshShaders => _feat.MeshShaders != 0;
+
+    /// <summary>The largest pipeline fragment shading rate the device draws (<see cref="PipelineDesc.FragmentSize"/>): 4, 2, or 1
+    /// for none.</summary>
+    internal int CoarseShading => Math.Max(_coarse, 1);
+
+    /// <summary>The square fragment size a pipeline asks for, as the device draws it: a power of two, at most
+    /// <paramref name="max"/>; 1 for 0 or 1.</summary>
+    internal static int FragmentRate(int asked, int max) => asked >= 4 && max >= 4 ? 4 : asked >= 2 && max >= 2 ? 2 : 1;
 
     /// <summary>Descriptors the bindless array holds: an index at or past it samples slot 0, the zero texel, rather than one
     /// the host never wrote. A specialization constant of every stage, so the text, and the module cached from it, is the same

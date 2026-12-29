@@ -15,7 +15,7 @@ internal sealed class SkyPassState
     /// <summary>A render landed this frame and its map has not been baked from it yet.</summary>
     public bool Pending;
     /// <summary>The <c>CNWCArea*</c> the map was rendered for. IDENTITY ONLY, and the whole of its validity:
-    /// a frame that loses the sun gate keeps the map, a frame in another area does not.</summary>
+    /// a frame that renders no view keeps the map, a frame in another area does not.</summary>
     public nint Area;
     public int Bakes, Held;
 }
@@ -35,19 +35,24 @@ public sealed unsafe partial class CasterPass
     /// <summary>The fit the live map was rendered with. <see cref="SkyFit.IsNone"/> when there is none.</summary>
     internal static SkyFit SkyMapFit => _sky.Fit;
     /// <summary>The map still describes the area being drawn. Keyed on the AREA, not on a per-frame stamp:
-    /// a frame that happens to lose the sun gate renders no view, and a one-frame flash back to the flat
+    /// a frame may stage nothing and render no view, and a one-frame flash back to the flat
     /// ambient would read as a pop under every roof in sight.</summary>
     internal static bool SkyFresh => _sky.Baked && !_sky.Fit.IsNone
                                   && _sky.Area == FrameInputs.AreaPtr && !FrameInputs.Interior;
 
-    /// <summary>The shadow bracket's sky slot. <paramref name="sun"/> is the cascades' exterior gate: an
+    /// <summary>The view has a render owed: no map of this area yet, casters enrolled since, or an invalidation. Such a frame
+    /// stages the casters even where no sun, lamp or weather asks for them (a dark night with no light near).</summary>
+    private static bool SkyOwed => SkyView.Wanted && FrameInputs.AreaExtent.X > 0f && FrameInputs.AreaExtent.Y > 0f
+                                   && (_invalidate || !SkyFresh || AlloyRenderer.CasterGen != _sky.KeyGen);
+
+    /// <summary>The shadow bracket's sky slot. <paramref name="outdoors"/> is its whole gate, sun or no sun: an
     /// interior has no sky, so the term is off there and the area ambient stands as the author wrote it. True
     /// when the pass evaluated and either held or rendered the sky view.</summary>
-    private static bool SkyPass(bool sun)
+    private static bool SkyPass(bool outdoors)
     {
         // Every early-out here LEAVES the held map alone; SkyFresh is what decides whether the lit stage may
         // read it, so nothing below can cost a frame its term.
-        if (!sun || !SkyView.Wanted) return false;
+        if (!outdoors || !SkyView.Wanted) return false;
         SkyFit fit = SkyMath.Fit(FrameInputs.AreaExtent, SkyView.MapSize, Db.TileBuild.BorderPadM);
         if (fit.IsNone) return false;
         // The static set grows as parts enrol, so the caster generation IS "the geometry changed" -- and the
@@ -63,8 +68,9 @@ public sealed unsafe partial class CasterPass
         Matrix4x4 vp = fit.Vp;
         // Full detail and the STATIC set, for the cover map's reason: this is read as geometry, not as a
         // shadow, and a simplified roof edge moves the boundary a whole alley's ambient turns on.
+        // weather.coverall: the cover's own set, so a roof that keeps the rain off keeps the sky off too, whatever its shadow flags
         if (RenderView(CasterMap.Sky, SkyView.MapSize, 0, &vp, SkyMath.Down, fit.Centre, fit.Radius, fit.Radius,
-                       point: false, set: CasterGather.SetStatic, detail: false))
+                       point: false, set: Weather.CoverAll.V ? CasterGather.SetCover : CasterGather.SetStatic, detail: false))
         {
             _sky.Baked = true; _sky.Key = fit; _sky.KeyGen = gen; _sky.Pending = true;
             _sky.Fit = fit; _sky.Area = FrameInputs.AreaPtr; _sky.Bakes++;
@@ -77,6 +83,10 @@ public sealed unsafe partial class CasterPass
     /// <summary>Area edge: the map and the key it was rendered under both describe an area that has gone, even
     /// when the client hands the next area the same <c>CNWCArea</c>, which would otherwise read as still fresh.</summary>
     internal static void SkyAreaEdge() => SkyRelease();
+
+    /// <summary><c>weather.coverall</c> moved the set the view renders: it renders again a settle later, once every record
+    /// has restaged under the new admission.</summary>
+    internal static void SkyRulesChanged() { _sky.KeyGen = -1; _sky.GenAt = _frameSeq; }
 
     /// <summary>The Vulkan map baked from the view moved back to device memory and holds nothing: the view renders again.</summary>
     internal static void SkyMapLost() => SkyRelease();

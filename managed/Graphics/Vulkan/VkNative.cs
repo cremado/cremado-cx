@@ -59,6 +59,7 @@ internal static unsafe class VkNative
     [DllImport(Lib)] internal static extern byte cxrs_vk_dev_caps(IntPtr dev, DeviceCapsFfi* @out);
     [DllImport(Lib)] internal static extern byte cxrs_vk_dev_features(IntPtr dev, DeviceFeaturesFfi* @out);
     [DllImport(Lib)] internal static extern uint cxrs_vk_dev_bindless_cap(IntPtr dev);
+    [DllImport(Lib)] internal static extern byte cxrs_vk_dev_coarse_shading(IntPtr dev);
     [DllImport(Lib)] internal static extern byte cxrs_vk_dev_offers(IntPtr dev, byte* name, nuint nameLen);
     [DllImport(Lib)] internal static extern byte cxrs_vk_dev_mesh_refusal(IntPtr dev, byte* buf, nuint cap, nuint* outLen);
     [DllImport(Lib)] internal static extern ulong cxrs_vk_dev_faults(IntPtr dev);
@@ -308,8 +309,8 @@ internal static unsafe class VkNative
         public AttachmentFormatsFfi Targets;
         public byte AlphaToCoverage;
         public byte Prewarmed;
+        public byte FragmentSize;
         public byte Pad0;
-        public byte Pad1;
     }
 
     /// <summary>Rust <c>BufferDescFfi</c> (cx_vk types.rs), field for field: 16 bytes.</summary>
@@ -424,7 +425,7 @@ internal static unsafe class VkNative
         public byte Gpl;
         public byte GpuDebug;
         public byte HostApart;
-        public byte Pad0;
+        public byte DlssExts;
         public byte* PipelineDir;
         public nuint PipelineDirLen;
     }

@@ -180,7 +180,7 @@
                                 }
                                 vec2 wxSm = CxSnowMask(wxBudget, wxSurfH, n1, n2);
                                 wxSnow = wxSm.x; wxThick = wxSm.y;
-                                if (wxSnow > 0.0 && uWxRun.w > 0.0 && wxFpMode != CX_FP_OFF && up > 0.5 && vDepth < 34.0)
+                                if (wxSnow > 0.0 && uWxRun.w > 0.0 && wxFpMode != CX_FP_OFF && up > 0.5 && vDepth < CxTrackFar())
                                 {
                                     wxTrack = CxTrack(vWorld, wxTrackKind);
                                     wxTrackSampled = true;
@@ -233,6 +233,11 @@
                     {
                         rough = max(mix(rough, rough * mix(0.6, CX_WX_PORO_ROUGH, wxPoro), wxWet), min(rough, uLightOcc.y));
                     }
+                    // weather.puddlelayer: ground under standing water is saturated, so it takes the full soak of its
+                    // porosity ONCE (the standing water as it lies, before the film's look), and the film adds no soak
+                    // of its own. Off, the one combined soak of the wet ground and the film.
+                    bool wxLayer = uSnowPom.w > 0.5;
+                    float wxStandSoak = wxFilm;
                 #ifndef CX_BLENDED_LIT
                     if (wxFilm > 0.0)
                     {
@@ -243,7 +248,12 @@
                         N = normalize(mix(N, Ng, wxLook.z));
                     }
                 #endif
-                    if (wxWet > 0.0 || wxFilm > 0.0)
+                    if (wxLayer)
+                    {
+                        float wxSoak = max(wxWet, wxStandSoak);
+                        if (wxSoak > 0.0) albedo = CxWetSoak(albedo, uWeatherLook.x * wxPoro * wxSoak);
+                    }
+                    else if (wxWet > 0.0 || wxFilm > 0.0)
                     {
                         albedo = CxWetSoak(albedo, uWeatherLook.x * (wxPoro * wxWet + wxFilm));
                     }
@@ -330,7 +340,7 @@
             }
 #endif
             if (uWxRun.w > 0.0 && wxFpMode != CX_FP_OFF && d.emi.w >= -0.5 && (slots & CX_SLOT_NOSHADOW) == 0
-                && Ng.z > 0.5 && vDepth < 34.0 && wxSnow < 0.99
+                && Ng.z > 0.5 && vDepth < CxTrackFar() && wxSnow < 0.99
                 && (d.emi.w > 0.5 || wxFpMode >= CX_FP_ON))
             {
                 if (!wxTrackSampled)
@@ -341,7 +351,7 @@
                 {
                     int wxSurfKind = wxFpMode >= 3 ? (wxFpMode - 2)
                                    : (wxTrackKind != CX_TRACK_WEATHER_SNOW ? wxTrackKind : CX_TRACK_SAND);
-                    float wxSurfWeight = (1.0 - wxSnow) * smoothstep(0.5, 0.78, Ng.z) * smoothstep(34.0, 26.0, vDepth);
+                    float wxSurfWeight = (1.0 - wxSnow) * smoothstep(0.5, 0.78, Ng.z) * smoothstep(CxTrackFar(), CxTrackFar() - CX_TRACK_FADE_M, vDepth);
                     CxApplySurfaceTrack(wxTrack, wxSurfKind, clamp(wxWet + wxFilm, 0.0, 1.0), wxSurfWeight, N, albedo, rough, occl);
                 }
             }

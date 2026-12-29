@@ -25,6 +25,11 @@ pub const LIGHT_STATIC: i32 = 256;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const LIGHT_SET_STRIDE: i32 = 512;
 
+/// The carried bit over every other field of a light record's code (C# `AlloyLights.LightCarried`). Set at half of it and
+/// past: a cube slot of -1 or -2 leaves a carried light's code just under the bit, and no code without it gets that far.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const LIGHT_CARRIED: i32 = 1 << 23;
+
 /// Shadow cube slots (C# `CasterPass.MaxCubes`): the mover debt's `uSlotLight` table length.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const MAX_CUBES: usize = 64;
@@ -225,6 +230,7 @@ pub const fn upload_due(generation: i32, len: i64, have_gen: i32, have_len: i64)
 /// The cube slot of a light whose code is `code` (truncated), when it is static; negative for none.
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 pub const fn static_slot(code: i32) -> i32 {
+    let code = if code >= LIGHT_CARRIED / 2 { code - LIGHT_CARRIED } else { code };
     if code < STATIC_LIGHT_MIN { -1 } else { (code - LIGHT_STATIC) % LIGHT_SET_STRIDE }
 }
 
@@ -419,6 +425,16 @@ mod tests {
         assert!(!debt_owed(&t, 8, &dynp, 0, true));
         assert!(!debt_owed(&t, 8, &dynp, 1, false));
         assert!(!debt_owed(&t, -1, &dynp, 1, true));
+    }
+
+    /// A lamp a creature carries is live whatever its slot: its bit over the slot must not read as a static light's code.
+    #[test]
+    fn a_carried_light_names_no_static_slot() {
+        assert_eq!([3, 0, -1, -2].map(|slot| static_slot(LIGHT_CARRIED + slot)), [-1; 4]);
+        assert_eq!(static_slot(LIGHT_CARRIED + LIGHT_STATIC + LIGHT_SET_STRIDE + 3), 3, "the fields under the bit read as without it");
+        let mut t = [0.0; MAX_CUBES];
+        slot_lights(&rec((LIGHT_CARRIED + 3) as f32), &mut t);
+        assert!(t.iter().all(|x| *x < 0.0));
     }
 
     #[test]

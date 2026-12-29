@@ -44,6 +44,62 @@ public static partial class ShadowMath
         check.Expect(CascadeRadius(cascades - 1, cascades, maxDist) == maxDist, "outermost cascade == max distance");
         check.Expect(CascadeRadius(0, 1, maxDist) == maxDist, "single cascade == max distance");
 
+        // P13 (#416), against HAND numbers: shadow.dist 120 over 4 cascades fixes cascade 0 at 15 m. Its zoom rungs are half
+        // of that, then sqrt(2) less per step: 7.5, 5.30330, 3.75 (2.65165 would be under the 2.75 m floor). A clip had
+        // the camera 3.8 m from the focus: at k 1.25 that wants 4.75 m, which 5.30330 covers and 3.75 does not, so rung 2.
+        check.Expect(ZoomFitStep(15f, 3.8f, 1.25f, 0) == 2, "zoom fit: 3.8 m at k 1.25 == rung 2");
+        check.Expect(MathF.Abs(ZoomFitRung(15f, 2) - 5.30330f) < 1e-4f && ZoomFitRung(15f, 1) == 7.5f, "zoom fit: rungs 7.5 and 5.3033 m");
+        check.Expect(ZoomFitStep(15f, 13.6f, 1.25f, 0) == 0 && ZoomFitRung(15f, 0) == 15f, "zoom fit: 13.6 m (17 m wanted) keeps the fixed 15 m");
+        check.Expect(ZoomFitStep(15f, 6.5f, 1.25f, 0) == 0, "zoom fit: 6.5 m (8.125 m wanted, over rung 1's 7.5) keeps the fixed fit");
+        check.Expect(ZoomFitStep(15f, 5f, 1.25f, 0) == 1, "zoom fit: 5 m (6.25 m wanted) == rung 1");
+        check.Expect(ZoomFitStep(15f, 1f, 1.25f, 0) == 3, "zoom fit: 1 m wants the 2.75 m floor == rung 3 (3.75 m), never 2.65");
+        check.Expect(ZoomFitStep(2.5f, 1f, 1.25f, 0) == 0, "zoom fit: a fixed cascade 0 already under 5.5 m has no rung over the floor");
+        check.Expect(ZoomFitStep(15f, 3.8f, 0f, 2) == 0 && ZoomFitStep(15f, 0f, 1.25f, 2) == 0, "zoom fit: k 0 or no depth == the fixed fit");
+        // The hold steps finer at once and out only 15% past the held rung: held at rung 2 (5.30 m, 6.0988 with the hold),
+        // 5.375 m stays and 6.125 m steps out to rung 1; held at rung 1 (7.5 m, 8.625), 5.125 m steps in to rung 2 at once,
+        // 7.875 m stays, 8.75 m goes back to the fixed fit.
+        check.Expect(ZoomFitStep(15f, 4.3f, 1.25f, 2) == 2, "zoom fit hold: a want inside the hold keeps the rung");
+        check.Expect(ZoomFitStep(15f, 4.9f, 1.25f, 2) == 1, "zoom fit hold: a want past the hold steps out");
+        check.Expect(ZoomFitStep(15f, 4.1f, 1.25f, 1) == 2, "zoom fit hold: a finer rung is taken at once");
+        check.Expect(ZoomFitStep(15f, 6.3f, 1.25f, 1) == 1 && ZoomFitStep(15f, 7f, 1.25f, 1) == 0, "zoom fit hold: back to the fixed fit only past the hold");
+        // A zoom in from 12 m to that 3.8 m, carrying the held rung frame to frame, ends on rung 2: no lag on the way in.
+        int held = 0;
+        for (int d = 120; d >= 38; d--) held = ZoomFitStep(15f, d / 10f, 1.25f, held);
+        check.Expect(held == 2, "zoom fit: a zoom in from 12 m to 3.8 m ends on rung 2");
+        // The zoomed fit: cascade 0 at the rung, cascade 1 at the fixed cascade 0, the rest their own; the fixed cascade 0,
+        // or fewer than three cascades, gives the fixed fit back bit for bit.
+        check.Expect(CascadeRadiusZoomed(0, 4, 120f, 5.30330f) == 5.30330f && CascadeRadiusZoomed(1, 4, 120f, 5.30330f) == 15f
+                     && CascadeRadiusZoomed(2, 4, 120f, 5.30330f) == 60f && CascadeRadiusZoomed(3, 4, 120f, 5.30330f) == 120f,
+                     "zoom fit: cascades 5.30, 15, 60, 120");
+        check.Expect(CascadeRadiusZoomed(0, 2, 120f, 5.3f) == 60f && CascadeRadiusZoomed(1, 2, 120f, 5.3f) == 120f, "zoom fit: two cascades keep the fixed fit");
+        bool same = true;
+        for (int i = 0; i < cascades; i++) same &= CascadeRadiusZoomed(i, cascades, maxDist, CascadeRadius(0, cascades, maxDist)) == CascadeRadius(i, cascades, maxDist);
+        check.Expect(same, "zoom fit: the fixed cascade 0 gives every fixed radius bit for bit");
+
+        // P15 (#416), against HAND numbers: 0.03 m is 2.048 texels of the default setup's 15/1024 m cascade 0, and stays as
+        // set there and on anything coarser. 4096 px halves cascade 0's texel to 15/2048 m, so 0.015 m; zoom rung 2 at
+        // 4096 (5.30330 m, 0.0025895 m texels) takes 0.03 * 10.6066 / 60 = 0.0053033 m. Off, or no texel, the bias as set.
+        check.Expect(SunBiasFit(0.03f, 15f / 1024f, true) == 0.03f && SunBiasFit(0.03f, 60f / 2048f, true) == 0.03f,
+                     "sun bias fit: the default cascade 0, and a coarser one, keep csmbias bit for bit");
+        check.Expect(MathF.Abs(SunBiasFit(0.03f, 30f / 4096f, true) - 0.015f) < 1e-7f, "sun bias fit: 4096 px halves it on cascade 0");
+        check.Expect(MathF.Abs(SunBiasFit(0.03f, 2f * 5.30330f / 4096f, true) - 0.0053033f) < 1e-6f,
+                     "sun bias fit: zoom rung 2 at 4096 px == 0.53 cm");
+        check.Expect(SunBiasFit(0.03f, 2f * 5.30330f / 4096f, false) == 0.03f && SunBiasFit(0.03f, 0f, true) == 0.03f,
+                     "sun bias fit: off, or no texel, == csmbias bit for bit");
+        // The receiver's form: one device cap, 0.03 / (4096 * 15/1024) = 0.03 / 60 = 5e-4, and min(flat, cap) on every
+        // cascade is the fit over that cascade's range: zoom rungs 3.75 and 5.30 m, 7.5, the fixed 15 m, 30 (the
+        // reference texel) and 60 m (coarser, the flat bias).
+        check.Expect(MathF.Abs(SunBiasDynCap(0.03f, 4096, true) - 5e-4f) < 1e-9f
+                     && SunBiasDynCap(0.03f, 4096, false) == 0f && SunBiasDynCap(0f, 4096, true) == 0f,
+                     "sun bias cap: 5e-4 at 4096 px; 0 (no cap) when off or unset");
+        bool capSame = true;
+        foreach (float r in new[] { 3.75f, 5.30330f, 7.5f, 15f, 30f, 60f })
+        {
+            float flat = 0.03f / (2f * r), fit = SunBiasFit(0.03f, 2f * r / 4096f, true) / (2f * r);
+            capSame &= MathF.Abs(MathF.Min(flat, SunBiasDynCap(0.03f, 4096, true)) - fit) <= 1e-5f * fit;
+        }
+        check.Expect(capSame, "sun bias cap: min(flat, cap) == the fit over each cascade's range");
+
         // CX-49: the sun's penumbra scale, against HAND GEOMETRY -- no call to the code under test on the
         // expected side. A 2048-texel cascade fitted to a 60 m radius spans 120 m of stored depth at
         // 0.0585938 m per texel; the real sun is 0.53 deg wide, so a blocker 20 m in front of the receiver

@@ -70,12 +70,21 @@ public readonly record struct LabelCmd(int Bytes);
 /// hand-over is for: a sampled texture, or a storage image, which wants a layout of its own.</summary>
 public readonly record struct ReadImagesCmd(int Images, Access Access);
 
-/// <summary><see cref="Op.Upscale"/>: one FSR 3.1 dispatch from the render-size inputs into the display-size
+/// <summary><see cref="Op.Upscale"/>: one dispatch of the temporal upscaler <see cref="With"/> names (0 FSR 3.1, 1 NVIDIA DLSS,
+/// which reads neither the reactive mask nor the camera) from the render-size inputs into the display-size
 /// <see cref="Output"/>. Jitter is in render pixels as FSR takes it; a null <see cref="Exposure"/> reads as 1 and a
 /// null <see cref="Reactive"/> leaves every pixel as reactive as FSR's own history says.</summary>
 public readonly record struct UpscaleCmd(ImageId Color, ImageId Depth, ImageId Motion, ImageId Exposure, ImageId Reactive,
                                          ImageId Output, float JitterX, float JitterY, float MvScaleX, float MvScaleY,
-                                         int RenderW, int RenderH, float FrameMs, float Near, float Far, float FovY, bool Reset);
+                                         int RenderW, int RenderH, float FrameMs, float Near, float Far, float FovY, bool Reset,
+                                         byte With = 0);
+
+/// <summary>One NVIDIA DLSS Super Resolution evaluate from the render-size inputs into the display-size <see cref="Output"/>, in
+/// FSR's terms: jitter in render pixels, motion in render pixels (prev minus current). A null <see cref="Exposure"/> is
+/// DLSS's own auto-exposure; the device must have said <c>DlssReady</c> for these sizes first.</summary>
+public readonly record struct DlssCmd(ImageId Color, ImageId Depth, ImageId Motion, ImageId Exposure, ImageId Output,
+                                      float JitterX, float JitterY, float MvScaleX, float MvScaleY, int RenderW, int RenderH,
+                                      float FrameMs, bool Reset);
 
 /// <summary><see cref="Op.DepthOfField"/>: one FidelityFX DoF dispatch from <see cref="Color"/> and <see cref="Depth"/>,
 /// which may be smaller than the colour and carry a sub-pixel jitter offset (<see cref="JitterUvX"/>, <see cref="JitterUvY"/>)
@@ -381,6 +390,11 @@ public sealed class CommandList : IDisposable
     public void ClearDepthLayers(in ClearDepthCmd c) { Head(Op.ClearDepthLayers); Put(c); Sent(); }
     /// <summary>One FSR 3.1 upscale; the device must have said <c>FsrReady</c> for these sizes first.</summary>
     public void Upscale(in UpscaleCmd c) { Head(Op.Upscale); Put(c); Sent(); }
+    /// <summary>One NVIDIA DLSS evaluate; the device must have said <c>DlssReady</c> for these sizes first. An evaluate NGX refuses
+    /// stretches the colour over the output instead, and the next frame hears of it (<c>DlssEvalFailure</c>).</summary>
+    public void Dlss(in DlssCmd c)
+        => Upscale(new UpscaleCmd(c.Color, c.Depth, c.Motion, c.Exposure, default, c.Output, c.JitterX, c.JitterY, c.MvScaleX, c.MvScaleY,
+                                  c.RenderW, c.RenderH, c.FrameMs, 0f, 0f, 0f, c.Reset, With: 1));
     /// <summary><paramref name="i"/>'s mips past the base filled from it by linear blits, outside a pass; the image needs
     /// <c>CopySrc</c> and <c>CopyDst</c>.</summary>
     public void GenerateMips(ImageId i) { Head(Op.GenerateMips); Put(i); Sent(); }

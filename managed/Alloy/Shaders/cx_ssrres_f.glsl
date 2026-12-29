@@ -5,7 +5,7 @@
 // distance, highlight-reduced (Karis) so one bright texel cannot outvote the rest. The mirrored draw (uPlanar)
 // answers first on flat ground at the player's height, the probe where neither answers. Out goes the correction
 // the lit stage's probe term needs, (reflection - probe) x this pixel's weight and gate; a = the hit's distance,
-// which cx_ssrhist_f reprojects by.
+// which cx_ssrhist_f reprojects by. With no probe, the sky the lit stage mirrored on a water film stands in for it.
 #include "cx_ssr.glsl"
 #include "cx_ssrrec.glsl"
 layout(location = 0) out vec4 frag;
@@ -24,6 +24,7 @@ uniform float uCap;          // the roughness cap
 uniform float uProbeMips;    // the probe's mips (0 = no probe)
 uniform int uShift;          // log2 of the trace's block
 uniform int uFrame;          // the noise phase
+uniform vec3 uWxSky, uWxSkyUp;   // weather.puddlelayer: the sky a film mirrors with no probe, at the horizon and overhead
 
 /// How far (a share of view depth) a ray's origin may sit off this pixel's plane and its hit still stand for it,
 /// faded over the range: a neighbour on another surface saw another reflection.
@@ -71,17 +72,33 @@ bool CxResReadCapped(ivec2 p, ivec2 zl, out vec3 n, out float rough, out vec3 w,
 {
     vec4 r = texelFetch(uRecN, p, 0);
     n = vec3(0.0); rough = 1.0; w = vec3(0.0); d = 0.0; k = 0.0;
-    if (!(r.w > 0.0) || !(r.z < uCap)) return false;
+    // a record that mirrored the sky (CX_SSR_SKY, cx_ssrrec) carries its roughness past the flag and its weight grey in r
+    bool sky = r.z >= CX_SSR_SKY;
+    float rz = sky ? r.z - CX_SSR_SKY : r.z;
+    if (!(r.w > 0.0) || !(rz < uCap)) return false;
     vec3 cw = texelFetch(uRecW, p, 0).rgb;
+    if (sky) cw = vec3(cw.r);
     if (!(max(cw.r, max(cw.g, cw.b)) > CX_SSR_WEIGHT.x)) return false;
     d = texelFetch(uDepth, p, 0).r;
     k = CxResInvZ(d);
     float e = abs(r.w * k - 1.0);
     if (!(e < CX_SSR_RECORD) && !(e < CX_SSR_RECORD + CxResSlack(p, zl, k))) return false;
     n = CxOctDecode(r.xy);
-    rough = r.z;
+    rough = rz;
     w = cw;
     return true;
+}
+
+/// The engine's grey env level, and the luminance under which a film's sky has no colour to give (cx_wx_lib's
+/// CX_ENV_GREY_LIN and CX_WX_SKY_MIN).
+const vec3 CX_SSR_SKY_GREY = vec3(0.4098);
+const float CX_SSR_SKY_MIN = 1e-4;
+/// cx_wx_lib's CxWxSkyTint along world R, off the two ends SceneFog.FilmSky forms from the same fog and sky: the sky a
+/// film mirrored where no probe was captured, which this resolve takes back out as it does a probe.
+vec3 CxSsrFilmSky(vec3 R)
+{
+    vec3 sky = mix(uWxSky, uWxSkyUp, smoothstep(-0.35, 0.0, R.z));
+    return Luma(sky) > CX_SSR_SKY_MIN ? sky : CX_SSR_SKY_GREY;
 }
 
 void main()
@@ -171,10 +188,13 @@ void main()
         pl.rgb = min(pl.rgb, vec3(CX_SSR_MAX));
     }
     float pa = clamp(pl.a, 0.0, 1.0) * paBase;
+    // with neither the screen nor the plane answering, the reflection is the probe (or the film's sky) itself: no correction
     if (trust <= 0.0 && pa <= 0.0) { frag = vec4(0.0); return; }
-    // the lit stage's own fetch, exactly: R in world space, its roughness on the prefilter's mip ladder
+    // the lit stage's own fetch, exactly: R in world space, its roughness on the prefilter's mip ladder; with no probe,
+    // the sky it mirrored on a water film, times the light the record says that sky took, in the probe's place
     vec3 R = mat3(uInvView) * reflect(-V, N);
-    vec3 env = uProbeMips > 0.0 ? CxProbeFetch(uProbe, P, R, perceptual * (uProbeMips - 1.0)) : vec3(0.0);
+    vec3 env = uProbeMips > 0.0 ? CxProbeFetch(uProbe, P, R, perceptual * (uProbeMips - 1.0))
+             : CxSsrFilmSky(R) * max(CxRecSky(uRecN, uRecW, px), 0.0);
     // plane over screen over probe
     vec3 refl = max(mix(mix(env, hit, trust), pl.rgb, pa), env * CX_SSR_FLOOR);
     // the hit's distance only where the screen's hit is most of what shows: elsewhere the surface itself reprojects

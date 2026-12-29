@@ -101,7 +101,9 @@ The rules every change to `managed/` follows. **New code is Rust-only (`rust/`) 
 - **A render target's alias lane is an `AliasLanes` member.** Two targets share one allocation when their
   `Alias` strings are equal, so a lane is declared once, in frame order, and never spelled at the call site;
   `tools/gates/alias-lanes.sh` refuses a literal, the goldens excepted.
-- **A thread blocks through `BlockingWait.Sleep(ms, why)`.** The game's main thread never blocks.
+- **A thread blocks through `BlockingWait.Sleep(ms, why)`.** The game's main thread never blocks, with one exception:
+  `FramePacer` (`general.fpscap`, off by default) holds it after the present, only when the player sets a cap, never
+  to a point more than one frame period away, in place of the engine's own blocking frame limiter.
 - **No tasks.** The extender has no async path, so the `Task` and `ValueTask` types are banned.
 - **The environment is read through `HostEnv`.** A setting is a knob, never an environment variable (ADR 0025).
 - **Per-thread GC allocations are read through `AllocMark`.** Self-checks measure with `AllocMark.Start()` / `.Delta()` (flushing the thread's SOH allocation context against `dotnet/runtime#134724`); live telemetry reads `AllocMark.TelemetryBytes()`.

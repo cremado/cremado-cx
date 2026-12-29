@@ -46,12 +46,12 @@ internal static class HostedFixture
         }, server);
 
     /// <summary>Sky pair (<paramref name="vs"/>, <paramref name="fs"/>), an empty half the stock one, its fragment half the native
-    /// stage of that name when <paramref name="native"/>.</summary>
-    internal static VkProgramText Sky(string vs, string fs, bool native, Func<string, string?> stages, ExtenderLog log)
+    /// stage of that name when <paramref name="native"/>; <paramref name="px"/> as a DLSS frame draws it, in the sky's own pixel.</summary>
+    internal static VkProgramText Sky(string vs, string fs, bool native, Func<string, string?> stages, ExtenderLog log, bool px = false)
         => Over(stages, () =>
         {
             int stage = native ? StageResources.Declare(StageResources.Prefix + fs, log) : -1;
-            VkProgramText? t = RustHost.SkyText(SkyStage.Names(vs, fs, false, native), StageResources.VkImageList(stage, -1), VulkanToolchain.ScalarBlocks);
+            VkProgramText? t = RustHost.SkyText(SkyStage.Names(vs, fs, false, native) with { SkyPixel = px }, StageResources.VkImageList(stage, -1), VulkanToolchain.ScalarBlocks);
             return t == null ? new VkProgramText { Error = "no sky text" } : t;
         });
 }

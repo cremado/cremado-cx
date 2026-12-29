@@ -37,7 +37,7 @@ internal static partial class Beams
         {
             if (!SceneDb.Parts.LiveAt(p)) continue;
             int recipe = SceneDb.PartRecipe[p];
-            if (recipe < 0 || (DrawRecipe.Flags(recipe) & RecipeFlag.Beaming) == 0) continue;
+            if (recipe < 0 || (DrawRecipe.Flags(recipe) & (RecipeFlag.Beaming | RecipeFlag.CastOnly)) != RecipeFlag.Beaming) continue;
             DbId obj = SceneDb.PartObj[p];
             if (!SceneDb.Objects.Valid(obj) || SceneDb.ObjScene[obj.Index].Value != scene.Value) continue;
             if (!SceneDb.PartEnabled[p] || !SceneDb.ObjVisible[obj.Index]) continue;

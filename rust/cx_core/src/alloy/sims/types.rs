@@ -498,7 +498,9 @@ pub struct DanglyStateHeader {
     pub world_rot_t: Mat4F,
     pub seeded: u8,
     pub has_world: u8,
-    pub _pad: [u8; 2],
+    /// In: the part is new to its bone cell, so even a settled step writes its bones.
+    pub fresh: u8,
+    pub _pad: u8,
 }
 
 /// Mutable state header for `VanillaDanglyState`.

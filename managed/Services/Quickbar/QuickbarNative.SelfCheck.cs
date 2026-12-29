@@ -26,12 +26,25 @@ internal static unsafe partial class QuickbarNative
             PairedItems(check, (IntPtr)mem.Pointer);
             ItemSpellBackground(check, (IntPtr)mem.Pointer);
             SpellMetamagic(check, (IntPtr)mem.Pointer);
+            MacroStrings(check, (IntPtr)mem.Pointer);
             CommandLineMacros(check, (IntPtr)mem.Pointer);
             PressGate(check);
+            DraggedOver(check);
             DropSlotResolution(check, (IntPtr)mem.Pointer, mem.Span);
         }
         finally { mem.Free(); _s = keep; }
         log.Info(check.Ok ? "QuickbarNative.SelfCheck: passed" : "QuickbarNative.SelfCheck: FAILED");
+    }
+
+    /// <summary>A stock item let go over CX's own windows stays where it was. Oracle: each place, written out.</summary>
+    private static void DraggedOver(Checker check)
+    {
+        check.Expect(DropOver(window: false, overGui: false, chat: false) == -1,
+                     "over the bare world the engine answers, so an item can still be dropped, given and used there");
+        check.Expect(DropOver(window: true, overGui: true, chat: false) == HitCompass && DropOver(window: true, overGui: true, chat: true) == HitCompass,
+                     "over a CX window drawn above the game's panels a dragged item stays, whatever lies beneath");
+        check.Expect(DropOver(window: true, overGui: false, chat: false) == HitKept && DropOver(window: false, overGui: false, chat: true) == HitKept,
+                     "over a window the game's panels cover, or a chat window's frame, it stays unless a panel of the game takes it");
     }
 
     /// <summary>Oracle: the resrefs typed here, upper-case as the engine's setters write them, and their lower-case readings.</summary>
@@ -110,6 +123,35 @@ internal static unsafe partial class QuickbarNative
             check.Expect(Read(panel, b).Count == "", $"a label with no lines shows no count ({Read(panel, b).Count})");
         }
         finally { qb.CountLabel = default; label.Free(); vt.Free(); line0.Free(); line1.Free(); }
+    }
+
+    /// <summary>Oracle: a macro typed here. CX's own sets keep one by its two strings, and tell an edited one by its signature.</summary>
+    private static void MacroStrings(Checker check, IntPtr panel)
+    {
+        const int b = 7;
+        IntPtr p = Button(panel, b);
+        var qb = new CGuiQuickButton(p);
+        var label = default(NativeBuffer<byte>);
+        var command = default(NativeBuffer<byte>);
+        try
+        {
+            check.Expect(label.Take(LineBytes) && command.Take(LineBytes), "the stand-in strings allocate");
+            Line(label.Span, "FLOUR"); Line(command.Span, "/say one");
+            qb.Type = TypeCommandLine;
+            qb.CommandLabel = new ExoStringRec { Buf = label.Pointer, Len = 5 };
+            qb.Command = new ExoStringRec { Buf = command.Pointer, Len = 8 };
+            check.Expect(TakeMacro(p) == new Macro("FLOUR", "/say one"), $"a macro reads as its label and its command ({TakeMacro(p)})");
+            ulong first = RustHost.QuickbarCommandSig(p);
+            check.Expect(first != 0 && RustHost.QuickbarCommandSig(p) == first, "an unchanged macro keeps its signature");
+            Line(command.Span, "/say two");
+            check.Expect(RustHost.QuickbarCommandSig(p) != first, "an edited command of the same length does not");
+            qb.Type = TypeSpell;
+            check.Expect(TakeMacro(p) == new Macro("", ""), "a button of another type has none, whatever it held");
+            qb.Type = TypeCommandLine; qb.CommandLabel = default; qb.Command = default;
+            check.Expect(TakeMacro(p) == new Macro("", ""), "a macro with no strings reads as two empty ones");
+            check.Expect(NoItemProperty(0x00ff00ff) && !NoItemProperty(0x00ff0000), "an item button asks for no property at 0xff, for the first one at 0");
+        }
+        finally { qb.Type = 0; qb.CommandLabel = default; qb.Command = default; label.Free(); command.Free(); }
     }
 
     /// <summary>A stand-in label line's room, NUL included.</summary>

@@ -166,9 +166,10 @@ internal static partial class GpuGolden
         string wrap = Function(lf, "float CxWrap(");
         string pt = Function(defsh, "bool CxShPointLight(");
         string cone = Declaration(shrec, "const float CX_SH_CONE_SIN");
-        check.Expect(wrap.Length > 0 && pt.Length > 0 && cone.Length > 0,
-                     "B1 producer: cx_lightfrag declares CxWrap, cx_defshadow_cs CxShPointLight, cx_shrec CX_SH_CONE_SIN");
-        if (wrap.Length == 0 || pt.Length == 0 || cone.Length == 0) return;
+        string ceil = Function(lf, "float CxCarryCeil(");
+        check.Expect(wrap.Length > 0 && pt.Length > 0 && cone.Length > 0 && ceil.Length > 0,
+                     "B1 producer: cx_lightfrag declares CxWrap and CxCarryCeil, cx_defshadow_cs CxShPointLight, cx_shrec CX_SH_CONE_SIN");
+        if (wrap.Length == 0 || pt.Length == 0 || cone.Length == 0 || ceil.Length == 0) return;
 
         string src = Version + "layout(local_size_x = 1) in;\n"
                    + Declaration(lf, "const float CX_SOFTEN") + cone
@@ -177,9 +178,10 @@ internal static partial class GpuGolden
                    + "const vec2 uHot = vec2(0.0, 0.2);\n"
                    + "const float uWrap = 0.0;\n"
                    + "const float uWrapN = 0.0;\n"
+                   + "const vec2 uCarry = vec2(0.0, 1.0);\n"   // no carried light in the case: its ceiling and wrap rule are never read
                    + "bool cxFragNormal = true;\n"
                    + "vec4 cxSurfFade = vec4(0.0);\n"
-                   + wrap + pt + CaseBlocks(9, 2) + """
+                   + wrap + ceil + pt + CaseBlocks(9, 2) + """
                      void main()
                      {
                          int b = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;
@@ -189,7 +191,7 @@ internal static partial class GpuGolden
                          cxFragNormal = uIn[b + 8] > 0.5;
                          vec3 c; float att, f2, ndlRaw, ndl;
                          bool ok = CxShPointLight(vec4(2.0, 0.0, 0.0, 10.0), vec4(1.0, 1.0, 1.0, 1.0),
-                                                  vec3(0.0), N, pad, c, att, f2, ndlRaw, ndl);
+                                                  vec3(0.0), N, false, pad, c, att, f2, ndlRaw, ndl);
                          uOut[o] = ok ? ndl : -1.0;
                          uOut[o + 1] = ok ? ndlRaw : -1.0;
                      }
@@ -292,7 +294,7 @@ internal static partial class GpuGolden
                    + "const float uSunTexel[1] = float[1](0.01);\n"
                    + "const float uSunRadius[1] = float[1](0.0);\n"
                    + "const vec3 uSunFocus = vec3(0.0);\n"
-                   + "const float uSunMedia = 0.0;\n"
+                   + "const float uSunMedia = 0.0, uSunKeep = 0.0;\n"
                    + Declaration(ss, "const float CX_SUN_BORDER")
                    + Declaration(ss, "const float CX_SUN_FADE_LO")
                    + Declaration(ss, "const float CX_SUN_FADE_HI")

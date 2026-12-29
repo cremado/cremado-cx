@@ -118,6 +118,9 @@ public sealed unsafe partial class DialogService : IExtenderService
     // ---- grab / pointer (input thread) ----
     private enum Grab { None, Move, Resize, Scroll, SelectText, PressReply }
 
+    /// <summary>A conversation is open in CX's window.</summary>
+    internal static bool Showing => _visible;
+
     /// <summary>The pointer's lifetime owner: the reply a press holds down, the framework mover of the window rect the
     /// knobs keep (<see cref="NewFrame"/>), and the body's scroll column, whose offset both threads move under
     /// <c>_built.Sync</c> (<see cref="SyncScroll"/>).</summary>

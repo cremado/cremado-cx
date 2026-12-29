@@ -27,7 +27,7 @@ public sealed unsafe partial class AlloyRenderer
         DbBlackProbeAreaEdge();            // ...and so is the black probe's budget
         if (AlloyDevice.VulkanMade is CX.Graphics.Rhi.VkBackend vk)
         {
-            vk.DeviceLocalBytes(out long usage, out long budget, out _, out _);
+            vk.DeviceLocalBudget(out long usage, out long budget, out _);
             VramLadder.AreaChanged(usage >> 20, budget >> 20, LightmapBake.PoolHeldMib);
         }
         LightmapBake.EndAreaEdge();

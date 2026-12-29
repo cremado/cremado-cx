@@ -145,6 +145,7 @@ internal static partial class TexSeam
     /// Called from <c>ObjectSlots.ReleaseRecord</c>, beside the other per-record frees.</summary>
     internal static void ObjectDied(DbId obj)
     {
+        Db.CloakWatch.ObjectDied(obj);   // fork #410: first, while its model name and its ride still read
         PltColors.Free(obj);
         MaterialParams.Forget(obj);
         if ((uint)obj.Index < SceneDb.MaxObjects) SceneDb.ObjEnvMap[obj.Index] = null;
@@ -547,7 +548,7 @@ internal static class MaterialParams
         if (had) TouchParts(obj);
     }
 
-    private static void TouchParts(DbId obj)
+    internal static void TouchParts(DbId obj)
     {
         int first = SceneDb.ObjPartFirst[obj.Index], count = SceneDb.ObjPartCount[obj.Index];
         for (int p = first; p < first + count; p++) SceneDb.TouchPart(p, Dirty.Material);

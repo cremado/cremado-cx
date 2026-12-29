@@ -471,6 +471,10 @@ internal static unsafe partial class TexRegistry
         graded = _graded[i] * (1f / 255f);
         return true;
     }
+
+    /// <summary>The share of the slot's texels the 0.2 cutout drops (<see cref="MaskStats"/>), -1 while its own picture is not
+    /// here: a preview's averaged alpha is no answer. What tells a card from ground with stray alpha.</summary>
+    internal static float Holes(TexId id) => Valid(id) && !_preview[id.Index] && MaskStats(id, out float holes, out _) ? holes : -1f;
     /// <summary>Did this texture's <c>.txi</c> name a <c>bumpyshinytexture</c>? False until the decode has run,
     /// re-asked at arrival through the same dependent edge as <see cref="Coverage"/>. This is the engine's own
     /// water term: <c>Scene::AddPartsTreeToDrawBuckets</c> @0x460880 tests <c>Material::HasBumpyShinyMap</c>

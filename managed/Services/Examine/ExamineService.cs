@@ -78,7 +78,12 @@ public sealed unsafe class ExamineService : IExtenderService
         {
             lock (_s.Gate)
             {
-                if (!ex.Open || !Visible) return false;
+                if (!ex.Open || !Visible)
+                {
+                    // The HUD went in the middle of a drag, and this release is its end: kept from the window, the grab outlives the button.
+                    if (!down && button == 1) ex.PointerLost();
+                    return false;
+                }
                 if (down) return ex.Down(button, x, y, UiHost.Clicks, EngineFn.SdlGetModState != null ? EngineFn.SdlGetModState() : 0);
                 if (button != 1) return w.Contains(x, y);
                 uint oid = ex.Doc!.Oid;
@@ -218,6 +223,7 @@ public sealed unsafe class ExamineService : IExtenderService
                 if (w.Index != at && IsItem(w) == item && !w.Pinned) w.Close(sound: false);
         ExamineWindow win = _s.Wins[at];
         bool fresh = !win.Open;
+        if (fresh || win.Subject != subject) win.Size = (ExamineKnobs.Width.V, ExamineKnobs.Height.V);
         win.Show(doc, subject, ++_s.Stamp);
         if (fresh) Place(win);
         Recompare();
@@ -291,8 +297,17 @@ public sealed unsafe class ExamineService : IExtenderService
         r.Y = Window.ClampAxis(y + step, r.H, vh);
     }
 
-    private static void Save(ExamineWindow w)
-        => PlacementOf(w).SavePosition(w.Win.X, w.Win.Y, w.Win.W, w.Win.H, TextRig.ViewportW, TextRig.ViewportH);
+    /// <summary>Where the player left a window is where it opens next; the size they left one at is what every examine
+    /// after it opens with, whatever it shows.</summary>
+    private static void Save(ExamineWindow w, bool resized)
+    {
+        if (resized)
+        {
+            ExamineKnobs.Width.Set(w.Size.W);
+            ExamineKnobs.Height.Set(w.Size.H);
+        }
+        PlacementOf(w).SavePosition(w.Win.X, w.Win.Y, w.Win.W, w.Win.H, TextRig.ViewportW, TextRig.ViewportH);
+    }
 
     internal static void ResetPositions()
     {
@@ -300,8 +315,14 @@ public sealed unsafe class ExamineService : IExtenderService
         {
             foreach (WindowPlacement p in ExamineKnobs.Items) p.Reset();
             ExamineKnobs.Other.Reset();
+            ExamineKnobs.Width.Reset();
+            ExamineKnobs.Height.Reset();
             foreach (ExamineWindow w in _s.Wins)
-                if (w is { Open: true }) Place(w);
+                if (w is { Open: true })
+                {
+                    w.Size = (ExamineKnobs.Width.V, ExamineKnobs.Height.V);
+                    Place(w);
+                }
         }
     }
 

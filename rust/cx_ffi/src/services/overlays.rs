@@ -31,7 +31,9 @@ use cx_host::runtime::frame::FrameHost;
 use cx_host::runtime::hooks::HookManager;
 use cx_host::services::hud::combat_text::{self, NoteFloatyCb};
 use cx_host::services::hud::dialog::{self, DialogCallbacks};
-use cx_host::services::hud::nameplate::{self, DismissBubblesCb, NoteBubbleCb, NotePlateCb};
+use cx_host::services::hud::nameplate::{
+    self, DismissBubblesCb, IgnoredSpeakerCb, NoteBubbleCb, NotePlateCb,
+};
 
 use crate::host::services::{slice_or_empty, with_ffi_host_ctx};
 
@@ -106,6 +108,16 @@ pub unsafe extern "C" fn cxrs_nameplate_init(
     }
     .map(u8::from)
     .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_nameplate_ignore_check(cb: usize) {
+    nameplate::set_ignore_check(unsafe { opt_fn::<IgnoredSpeakerCb>(cb) });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_nameplate_ignore_any(on: u8) {
+    nameplate::set_ignore_any(on != 0);
 }
 
 #[unsafe(no_mangle)]

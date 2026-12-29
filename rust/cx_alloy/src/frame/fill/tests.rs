@@ -24,6 +24,7 @@ fn every() -> Vec<(String, i32, bool)> {
         ("uVFogVp", 16), ("uKeyholeDia", 3), ("targetShapeSizeX", 1), ("targetShapeSizeY", 1), ("targetShapeSpellRange", 1),
         ("targetShapeColour", 4), ("targetWorldCoords", 3), ("uAreaWind", 3), ("uCamPos", 3), ("uCamFocus", 3),
         ("uPlayerPos", 3), ("uKeyholeCam", 2), ("cxInvVp", 16), ("cxPrevVp", 16), ("cxEye", 3),
+        ("uSnowEnergy", 1), ("uTrackFar", 1), ("uHeadSkin", 1),
     ];
     let ints = [
         "uViz", "uSsaoHalf", "uLightRecOn", "uLightVolLive", "uDisplayBlend", "uFbBound", "uOit", "uCapture", "uLocalCubes",
@@ -127,7 +128,7 @@ fn every_term_reaches_the_block() {
     for bit in [has::RUNTIME, has::KEYHOLE, has::TARGET, has::SCRIPT] {
         assert!(moved(&|a| a.feat.has ^= bit), "presence bit {bit} gates nothing");
     }
-    for i in (0..size_of::<LitTerms>() / 4).filter(|&i| i < word(core::mem::offset_of!(LitTerms, _pad))) {
+    for i in 0..size_of::<LitTerms>() / 4 {
         assert!(moved(&|a| words_of(&mut a.lit)[i] ^= 1), "word {i} of LitTerms is written nowhere");
     }
     for i in 0..size_of::<NativeTerms>() / 4 {

@@ -78,11 +78,12 @@ internal sealed unsafe partial class VkBackend
     /// window's format; false when the device refused it. The old image dies after the frames in flight.</summary>
     internal bool Resize(int w, int h) => OnThread("Resize") && Ok(cxrs_vk_swap_resize(_dev, w, h));
 
-    /// <summary>The window is being destroyed: the swapchain and the surface over it go now, while its display is still
-    /// open. A later present makes them again.</summary>
+    /// <summary>The window is being destroyed: NGX shuts down (DLSS stays off after it), and the swapchain and the surface over
+    /// it go now, while its display is still open. A later present makes the swapchain again.</summary>
     internal void ReleaseWindow()
     {
         if (!OnThread("releasing the window")) return;
+        DlssQuit();   // the quit: every DLSS feature released with the GPU idle, before the driver's exit handler runs
         cxrs_vk_swap_release_window(_dev);
         DrainWhenDone();
     }

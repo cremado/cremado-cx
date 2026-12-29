@@ -57,19 +57,53 @@ internal static class Renderer
     internal static readonly Knob<float> Lod;
     /// <summary>How many layers of itself a see-through creature draws as, under the list resolve that composites it once.</summary>
     internal static readonly Knob<float> Ghost;
+    /// <summary>Off, a creature the game draws half see-through draws solid: <see cref="SeeThroughSolid"/>.</summary>
+    internal static readonly Knob<bool> SeeThrough;
     internal static readonly Knob<string> Highlight, DrawHooks, DumpTex;
     /// <summary>Smooth context-aware recession on area border tiles (default) versus vanilla's flat darkening.</summary>
     internal static readonly Knob<bool> BorderFade;
+    /// <summary>Our fork: upstream's border ring darkening on (default) or off (mode 0), for a content fog library that shades the ring itself.</summary>
+    internal static readonly Knob<bool> BorderDark;
     /// <summary>Reduce input-to-display latency via <c>VK_NV_low_latency2</c> or <c>VK_AMD_anti_lag</c> when the GPU driver offers it.</summary>
     internal static readonly Knob<bool> LowLatency;
+    /// <summary>Fork (12-12): whether the driver's low-latency pacing runs. It stands aside while CX's own frame cap
+    /// (<c>general.fpscap</c>) is set: <see cref="FramePacer"/> then holds every frame to its grid, and NVIDIA's sleep on
+    /// top of that held the game 13-21 ms about every five seconds (a camera hitch in play on the v0.17.3 port).</summary>
+    internal static bool LowLatencyWanted(bool knob, int fpsCap) => knob && fpsCap <= 0;
+    internal static bool LowLatencyLive => LowLatencyWanted(LowLatency.V, General.FpsCap.V);
     /// <summary>The alpha-to-coverage layer's sample count (<see cref="CoverageLayer"/>), and whether it
     /// shapes the mask itself (per-primitive rotation, so stacked equal-alpha cards both show).</summary>
     internal static readonly Knob<int> A2c;
     internal static readonly Knob<bool> A2cMask;
     internal static readonly Knob<bool> ModelMaterials, ModelTrace, PltVerify;
+    /// <summary>Fork: head PLTs keep their eye layers in every mip (<see cref="Db.PltImage.KeepLayersFor"/>).</summary>
+    internal static readonly Knob<bool> PltEyes;
+
+    /// <summary><c>alloy.wholemaps</c>: relief and gloss maps load at the size their files hold. Off, one with mips starts at its first
+    /// level within 1024 pixels, which is v0.19.0's rule.</summary>
+    internal static readonly Knob<bool> WholeMaps;
+    /// <summary>Fork: a kilt's stage is told whether its wearer has a cloak on (<see cref="Db.CloakWatch"/>).</summary>
+    internal static readonly Knob<bool> KiltCloak;
+    /// <summary>Fork: washes lying on one another draw at distinct pulls (<see cref="AlloyRenderer.WashPull"/>).</summary>
+    internal static readonly Knob<bool> WashTie;
+    /// <summary>Fork: a PLT whose <c>.txi</c> says <c>blending punchthrough</c> cuts in a graded colour
+    /// (<see cref="AlloyRenderer.PltClass"/>).</summary>
+    internal static readonly Knob<bool> PltPunch;
+    /// <summary>Fork: the game's own overhead bubbles ease between the places the engine puts them
+    /// (<see cref="Db.BubbleGlide"/>).</summary>
+    internal static readonly Knob<bool> BubbleGlide;
+    /// <summary>Fork: the glow layer's stock programs shade once per this many pixels square, coverage and depth per
+    /// pixel (<see cref="AlloyRenderer.VkGlowRate"/>); 1 shades every pixel, as v0.17.3 does.</summary>
+    internal static readonly Knob<int> GlowRate;
+    /// <summary>Fork: a part its content pair may move or cut sits out while the pair is built
+    /// (<see cref="AlloyRenderer.PairWaits"/>); off, it draws the stock stages meanwhile, as upstream has it.</summary>
+    internal static readonly Knob<bool> AsyncPairs;
     /// <summary>Content stages' native versions (<c>cx_&lt;stage&gt;</c>) and the images and passes they declare.</summary>
     internal static readonly Knob<bool> Native;
     internal static readonly Knob<bool> TexPreview;
+    /// <summary>A hak's, NWSync's or the module's copy of a <c>cx_*</c> shader counts too (<see cref="ShaderResource"/>); off,
+    /// CX takes its own shaders only from the player's development and override folders.</summary>
+    internal static readonly Knob<bool> ContentShaders;
     internal static readonly Knob<bool> Bcn, Hdr, OwnedTex, TexSingle, DdsRead, HandleDrop,
                                         Spirv, VanillaBridge, HostFs, OwnSkin, DumpShaders, GpuDebug, EngineZones,
                                         Gui, Movie, OneQueue, DynBlend, Gpl;
@@ -81,6 +115,8 @@ internal static class Renderer
                                         BlendDepth, VisList, WashTest, DepthEqual;
     // ---- CX-103/104/105: the scene pipeline's dials ----
     internal static readonly Knob<bool> CullWatch;
+    /// <summary>The seat census reuses its tables from one period line to the next, read per use; off allocates fresh ones.</summary>
+    internal static readonly Knob<bool> AllocPool;
     internal static readonly Knob<float> LodHyst;
     /// <summary>Metres from the camera past which a character's pose is advanced every second pass, and past
     /// twice that every fourth, with its swaying parts held at rest. 0 poses everything every frame.</summary>
@@ -94,6 +130,16 @@ internal static class Renderer
     internal static bool OnVulkan => On;
     /// <summary>Arm <see cref="CX.Alloy.Db.HitProbe"/>, the live hit-test instrument.</summary>
     internal static readonly Knob<bool> HitCheck;
+    /// <summary>One <c>[click]</c> line per press in play (<see cref="CX.Alloy.Seam.ClickLog"/>), read at each press.</summary>
+    internal static readonly Knob<bool> ClickLog;
+    /// <summary>A GUI-scale attach (the icon a drag hangs on the pointer) divides its x and y by the GUI scale, as the
+    /// engine's own behaviour does; off composes it as a plain attach.</summary>
+    internal static readonly Knob<bool> DragScale;
+    // P12 (Issues Log #415).
+    /// <summary>A texture replace refreshes a part that already shows the new texture only once the part has matched, as
+    /// the stock <c>Gob::ReplaceTexture</c> does; off refreshes first (v0.14.0), which put two layers of a three-part item
+    /// icon whose part pictures are missing back on the opaque <c>gui_replace0N</c>.</summary>
+    internal static readonly Knob<bool> IconLayers;
 
     /// <summary>Mixed mode also runs the mask pass, but only for placeable roots.</summary>
     internal static bool OutlineHighlight => Outlines(Highlight.V);
@@ -146,7 +192,8 @@ internal static class Renderer
 
         LowLatency = G.Toggle("lowlatency", "Low-latency pacing", true, Tier.User, Effect.Live,
                               help: "Keeps the CPU from queueing frames ahead of the GPU to lower input lag "
-                                  + "(uses NVIDIA low-latency or AMD Anti-Lag when supported; has no effect on other GPUs).");
+                                  + "(uses NVIDIA low-latency or AMD Anti-Lag when supported; has no effect on other GPUs). "
+                                  + "Stands aside while CX's own frame cap (/general fpscap) is set, which paces the frames then.");
 
         TexPreview = G.Toggle("texpreview", "Texture streaming previews", true, Tier.Advanced, Effect.Live,
                               help: "Show quick blurry previews while area textures finish loading. Off shows blank white until ready.").AllowServer();
@@ -165,14 +212,30 @@ internal static class Renderer
                                changed: AlloyRenderer.InvalidateRecords).AllowServer();
         BorderFade = G.Toggle("borderfade", "Smooth area border fade", true,
                               help: "Gently blend edge tiles beyond the playable area into darkness or horizon haze. Off uses flat darkening.").AllowServer();
+        // Our fork (2026-12-12): a player's own cx_fog.shd can draw a grey-and-dim ring; with this darkening on top the
+        // ring doubles (about x0.33 on screen against P57c's x0.53). Off writes mode 0, cx_border.glsl's own "off".
+        BorderDark = G.Toggle("borderdark", "Upstream border ring darkening", true, Tier.ChatOnly,
+                              help: "On, tiles past the playable area darken, flat or smooth as alloy.borderfade picks. Off leaves the ring to the content's own fog library, for a cx_fog override that shades the ring itself.");
         Ghost = G.Slider("ghost", "See-through creature visibility", 1f, 3f, 0.1f, 1.2f, "×", Tier.Advanced,
                          help: "Controls how solid translucent creatures such as invisible allies appear so their shape stays readable. Higher looks denser; 1 uses default transparency.").AllowServer();
+        SeeThrough = G.Toggle("seethrough", "See-through creatures", false,
+                              help: "On, a creature the game draws half see-through, such as one your character hears but "
+                                  + "cannot see, draws that way. Off, it draws solid like any other, except your own character, "
+                                  + "so hiding still shows on you. A creature fading in or out still fades.");
         G.Place();
 
         G.Section("");
         Gui = G.Toggle("gui", "Draw the interface with Alloy", true, Tier.ChatOnly,
                        help: "Menus, panels, text, the minimap and the cursor are drawn by CX's renderer from what the game "
                            + "lays out. Off, the game's own renderer draws them again.").AllowServer();
+        DragScale = G.Toggle("dragscale", "Drag icon on the pointer", true, Tier.ChatOnly,
+                             help: "The icon the game hangs on the pointer while you drag (an item from a stock panel, the quickbar, "
+                                 + "a store or the ground) sits on the pointer at any UI scale, as in the stock game. Off, at a UI "
+                                 + "scale above 1 it is drawn that many times as far from the bottom-left corner of the screen.");
+        IconLayers = G.Toggle("iconlayers", "Three-part item icons", true, Tier.ChatOnly,
+                              help: "An item icon built from three part pictures (a key, many weapons and ammo) whose part pictures "
+                                  + "are missing shows its default icon, as in the stock game. Off, two of its three layers draw as "
+                                  + "the base game's black placeholder squares behind it. Applies to icons drawn after the change.");
         Border = G.Slider("border", "Neighbouring-area ring", 0, AreaBorder.EngineRing, 1, AreaBorder.EngineRing, "tiles", Tier.ChatOnly, Effect.Restart,
                           help: "Tiles drawn past the area edge (capped at the stock game's 5).");
         Oit = G.Dropdown("oit", "Transparency", new[] { 0, 1 }, 1, new[] { "sorted", "weighted" }, tier: Tier.ChatOnly,
@@ -184,6 +247,11 @@ internal static class Renderer
                               + "stage the engine runs.").AllowServer();
         Bcn = G.Toggle("bcn", "Compress textures on load", true, Tier.ChatOnly, Effect.Restart,
                        help: "Re-encodes uncompressed textures as BC1/BC3: 3–4× less VRAM, a little load-time CPU.");
+        // The kilt's and the hats' relief is 2048, and a hair's outline is the alpha of its normal map: halved, both are soft close up.
+        WholeMaps = G.Toggle("wholemaps", "wholemaps", true, Tier.ChatOnly, Effect.Restart,
+                             help: "Relief and gloss maps (normal, specular, roughness, height) load at the size their files "
+                                 + "hold, so worked cloth, metal and the edges of hair stay sharp up close. Off = none larger than "
+                                 + "1024, as v0.19.0 loads them: softer, and less video memory.");
 
         Hdr = G.Toggle("hdr", "hdr", true, Tier.ChatOnly, Effect.Restart);
         DrawHooks = G.Dropdown("drawhooks", "drawhooks", new[] { DrawFunnelService.DrawModeBatch, DrawFunnelService.DrawModeStats },
@@ -202,6 +270,50 @@ internal static class Renderer
         ModelMaterials = G.Toggle("modelmaterials", "Model view materials", true, Tier.ChatOnly, Effect.Restart);
         ModelTrace = G.Toggle("modeltrace", "Log model material routes", false, Tier.ChatOnly, Effect.Live);
         PltVerify = G.Toggle("pltverify", "pltverify", false, Tier.ChatOnly, Effect.Restart);
+        PltEyes = G.Toggle("plteyes", "plteyes", true, Tier.ChatOnly, Effect.Restart,
+                           help: "Heads keep their eyes when the game shows them smaller: in a head's PLT texture, each smaller "
+                               + "copy keeps the tattoo layers (where heads paint the irises) wherever they fall, so the eyes stay "
+                               + "dark at every zoom instead of thinning to a bar with white chunks. Off = every PLT keeps the "
+                               + "majority layer, as v0.17.3 does. Read when a head's texture loads, so a restart applies it to all.");
+        KiltCloak = G.Toggle("kiltcloak", "kiltcloak", true, Tier.ChatOnly, Effect.Restart,
+                             help: "Tells a kilt whether its wearer has a cloak on, so it tucks behind a cloak only when there is "
+                                 + "one: a material that declares 'parameter int kiltCloak 0' reads the cloak's model number when "
+                                 + "its wearer wears one and -1 when not. Off = every such material reads its own value, as a "
+                                 + "client without CX does. Read as parts stage, so a restart applies it to all.");
+        // #477: read at every batch build, and a sheet whose level moves is staged again, so a set applies at once
+        WashTie = G.Toggle("washtie", "washtie", true, Tier.ChatOnly, Effect.Live,
+                           help: "Flat sheets lying on one another (a dirt sheet over a snow sheet on the ground) keep one order "
+                               + "instead of swapping which shows on top from frame to frame: each sheet that overlaps another "
+                               + "draws a hair nearer the eye than the one under it in a fixed order. Off = every sheet at one "
+                               + "pull, as v0.17.3 draws them. Live.");
+        PltPunch = G.Toggle("pltpunch", "pltpunch", true, Tier.ChatOnly, Effect.Restart,
+                            help: "A palette-dyed piece whose texture says 'blending punchthrough' in its .txi (a feather hat, a "
+                                + "pirate hat) stays solid in a see-through dye colour, as the game draws it. Off = such a piece "
+                                + "blends wherever its colour has a soft alpha, as v0.17.3 draws it. Read as parts stage, so a "
+                                + "restart applies it to all.");
+        // #497: a speech bubble looks blurred while the camera turns.
+        BubbleGlide = G.Toggle("bubbleglide", "bubbleglide", true, Tier.ChatOnly, Effect.Live,
+                               help: "The game's own overhead text (speech with or without its bubble, floating numbers, and the hover and name plates) slides "
+                                   + "smoothly while the camera turns: the game moves it a few pixels at a time (2 to 3 at "
+                                   + "UI scale 2.4) and only every few frames, and each jump is spread over the frames the "
+                                   + "old place was held, at most four, in whole pixels so the letters stay sharp. At rest "
+                                   + "it sits exactly where the game puts it. Off = it jumps as v0.17.3 draws it. Live.");
+        // #512: the frame rate fell from 119 to 71 under one cave's light shafts, each 191 additive sheets (550 m2) that
+        // re-walked a hundred lamps per layer, about 18 layers a pixel, in the glow pass.
+        GlowRate = G.Dropdown("glowrate", "glowrate", new[] { 1, 2, 4 }, 4, tier: Tier.ChatOnly, effect: Effect.Live,
+                              help: "Additive glow surfaces lit by lamps (light shafts, glowing sheets) shade once per 4x4 "
+                                  + "(or 2x2) pixels instead of every pixel, where the GPU can: their edges, depth and blending "
+                                  + "stay per pixel, and their textures keep their own detail. A light shaft is a stack of "
+                                  + "many lit sheets, so this cuts its cost by about 13 times at 4. 1 = every pixel, as "
+                                  + "v0.17.3 draws them. Live.");
+        // P30, P60c: the kilt drawn as its model stands, over the cloak, for as long as its own stage is compiled.
+        AsyncPairs = G.Toggle("asyncpairs", "asyncpairs", true, Tier.ChatOnly, Effect.Live,
+                              help: "A part whose material brings its own shader to move it or cut it (kilts, hair, plumes) is "
+                                  + "not drawn, and casts no shadow, while that shader is being built in the background: drawn "
+                                  + "the plain way meanwhile, a kilt would lie over the cloak and hair would be solid. That is a "
+                                  + "moment on the first start after an update and a few frames later on, and no part in view stays "
+                                  + "out longer than 60 seconds. A part its shader only colours draws plain meanwhile. Off = every "
+                                  + "part draws plain until its shader is ready, as v0.19.0 does. Live.");
         BcnDrip = G.Slider("bcndrip", "bcndrip", 1, 64, 1, 1, tier: Tier.ChatOnly, effect: Effect.Restart);
         TexSingle = G.Toggle("texsingle", "texsingle", true, Tier.ChatOnly, Effect.Restart);
         // CX-52 step 1: off until a live session reads zero MISMATCHED on the dds: note (the ticket's acceptance).
@@ -213,6 +325,11 @@ internal static class Renderer
         HandleDrop = G.Toggle("handledrop", "handledrop", true, Tier.ChatOnly, Effect.Restart);
         MaxElements = G.Slider("maxelements", "maxelements", 0, 1 << 24, 1, EnginePools.MaxElementsDefault, tier: Tier.ChatOnly, effect: Effect.Restart);
         Spirv = G.Toggle("spirv", "spirv", false, Tier.ChatOnly, Effect.Restart);
+        ContentShaders = G.Toggle("contentshaders", "Content CX shaders", false, Tier.ChatOnly, Effect.Restart,
+                                  help: "CX takes its own shaders (cx_*.shd) only from your development and override folders (where "
+                                      + "nwn.ini puts them), read once at launch. A server's copy, a silhouette look or a content "
+                                      + "environment among them, is ignored. On, every copy a hak, NWSync or the module carries counts "
+                                      + "too, as before. Takes effect at the next launch.");
         VanillaBridge = G.Toggle("vanillabridge", "vanillabridge", true, Tier.ChatOnly, Effect.Restart);
         HostFs = G.Toggle("hostfs", "hostfs", true, Tier.ChatOnly, Effect.Restart);
         OwnSkin = G.Toggle("ownskin", "ownskin", true, Tier.ChatOnly, Effect.Restart);
@@ -262,6 +379,9 @@ internal static class Renderer
         // The flicker hunt's GPU half: every colour dispatch's kept total, read back fenced and never waited
         // on. Off by default -- a per-frame read of a GPU-written buffer is a real wait on Mesa.
         CullWatch = G.Toggle("cullwatch", "cullwatch", false, Tier.ChatOnly);
+        AllocPool = G.Toggle("allocpool", "Reused buffers", true, Tier.ChatOnly,
+                             help: "The log's seat census reuses its tables, so it leaves no garbage for the collector. No pixel "
+                                 + "changes. Off allocates fresh ones.");
         LodHyst = G.Slider("lodhyst", "lodhyst", 0f, 1f, 0.01f, 0.1f, tier: Tier.ChatOnly).AllowServer();
         AnimDist = G.Slider("animdist", "animdist", 0f, 160f, 5f, 30f, "m", tier: Tier.ChatOnly,
                             help: "Characters farther away than this move their limbs every second frame, and "
@@ -282,6 +402,12 @@ internal static class Renderer
         // the records it fills -- the live cross-check on the CHitInfo layout rows and the only number the
         // CX cast's own benchmark can honestly be compared against.
         HitCheck = G.Toggle("hitcheck", "hitcheck", false, Tier.ChatOnly, Effect.Restart);
+        ClickLog = G.Toggle("clicklog", "clicklog", true, Tier.ChatOnly,
+                            help: "One [click] line per left or right press in play on the world or a CX window, in cx.log and in "
+                                + "clicks.log beside it (kept across launches): what the world pick answered at its pixel (the object and its kind, a static "
+                                + "record by model, the ground plane, or nothing), the box-pick margin and the cursor shown, or the CX "
+                                + "window that took the press; and a line when a CX window takes a release whose press went to the "
+                                + "game. At most four lines a second of each kind, 10,000 press lines and 2,000 window lines a session.");
         // CX-118: re-run the pick benchmark on demand. The boot-time run is measured against a CPU still
         // loading an area, so it reads pessimistically; this is the settled number. It REFUSES while the
         // scene database holds records, because its fixture writes to the real tables.

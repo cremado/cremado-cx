@@ -7,13 +7,14 @@
 
 use alloc::format;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU8, Ordering};
 
 use cx_core::services::hotkey_code::key_of;
 use cx_core::ui::arbiter::{
     KeysDownSet, NO_CURSOR, cursor_for, effective_app_focused, keys_down_new, should_turn_off_modal,
     window_focus_transition,
 };
+use cx_core::ui::caps_hold::CapsHold;
 use cx_core::ui::modifiers::{KeyModsState, current_mods, key_mods_new};
 
 use crate::engine::engine_gen::fns::{
@@ -40,6 +41,9 @@ pub type CursorProbeCb = unsafe extern "C" fn(i32, i32) -> u8;
 pub type CursorPickInputsCb = unsafe extern "C" fn(*mut u8, *mut i32);
 pub type FocusChangedCb = unsafe extern "C" fn(u8, isize);
 pub type KeyDiagProbeCb = unsafe extern "C" fn(u32, i32, u8, u8, u8, u8);
+/// `UiInputService.KeptPress(btn, x, y, mods)`: a press an outer layer kept from this pump (the top-down
+/// mouse-look's middle press) still does what an unclaimed world press does here -- focus, then its chords.
+pub type KeptPressCb = unsafe extern "C" fn(u8, i32, i32, i32);
 pub type SnapModChangedCb = unsafe extern "C" fn(i32, i32);
 
 #[repr(C)]
@@ -81,6 +85,7 @@ static CB_CURSOR_PROBE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut()
 static CB_CURSOR_PICK: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CB_FOCUS_CHANGED: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CB_KEYDIAG_PROBE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static CB_KEPT_PRESS: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CB_SNAP_MOD_CHANGED: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 static FOCUSED: AtomicBool = AtomicBool::new(true);
@@ -95,6 +100,23 @@ static WIN_MSG_HOOKED: AtomicBool = AtomicBool::new(false);
 static KEY_DIAG_KNOB: KnobRef = KnobRef::new(b"hotkeys.keydiag");
 static KEYS_DOWN: LazyGlobal<SpinMutex<KeysDownSet>> = LazyGlobal::new();
 static MODS_STATE: LazyGlobal<SpinMutex<KeyModsState>> = LazyGlobal::new();
+
+/// CapsLock as the quickbar's modifier. `mode`: 0 not at all (its events pass as if this file knew nothing of them),
+/// 1 while nothing takes typing, 2 even then, for the bar's own bind mode, which owns the keyboard.
+struct CapsState {
+    mode: AtomicU8,
+    hold: SpinMutex<CapsHold>,
+}
+
+static CAPS: CapsState = CapsState { mode: AtomicU8::new(0), hold: SpinMutex::new(CapsHold::new()) };
+
+/// The engine's own cursor updates in flight: a world pick made inside one is the hover's, which the click log must
+/// not take for an armed press (`ClickLog.Answer`).
+struct CursorUpdateState {
+    depth: AtomicI32,
+}
+
+static CURSOR_UPDATE: CursorUpdateState = CursorUpdateState { depth: AtomicI32::new(0) };
 
 struct SnapOverrideState {
     /// `-1` = read live SDL modifiers, `0` = force unsuppressed, `1` = force suppressed.
@@ -111,6 +133,51 @@ fn keys_down() -> &'static SpinMutex<KeysDownSet> {
 #[inline]
 fn mods_state() -> &'static SpinMutex<KeyModsState> {
     MODS_STATE.get_or_init(|| SpinMutex::new(key_mods_new()))
+}
+
+/// Set `CAPS.mode`; stopping forgets a hold in progress.
+pub fn set_caps_mode(mode: u8) {
+    if CAPS.mode.swap(mode, Ordering::AcqRel) != 0 && mode == 0 {
+        CAPS.hold.lock().forget();
+    }
+}
+
+/// CapsLock is held for the quickbar, as of the event being handled.
+#[inline]
+pub fn caps_held() -> bool {
+    CAPS.mode.load(Ordering::Acquire) != 0 && CAPS.hold.lock().held()
+}
+
+/// A quickbar chord fired with CapsLock held, so capitals are put back after it.
+pub fn caps_chord() {
+    CAPS.hold.lock().chord();
+}
+
+/// CapsLock has served as a modifier, and [`caps_frame`] has not looked at capitals yet.
+#[inline]
+pub fn caps_served() -> bool {
+    CAPS.hold.lock().served()
+}
+
+/// Once a frame, what [`CapsHold::frame`] takes. The caller that is told true must tap CapsLock.
+pub fn caps_frame(busy: bool, on: bool) -> bool {
+    CAPS.hold.lock().frame(crate::platform::clock::monotonic_ms(), busy, on)
+}
+
+/// CapsLock's own down or up edge, in event order. A press while something takes typing stays the plain key.
+fn on_caps_edge(down: bool, kb_mode: bool) {
+    let mode = CAPS.mode.load(Ordering::Acquire);
+    if mode == 0 {
+        return;
+    }
+    let now = crate::platform::clock::monotonic_ms();
+    if down {
+        let typing = kb_mode || sdl::nui_edit_focused() || sdl::native_dialog_open();
+        let takes = app_focused() && (mode == 2 || !typing);
+        CAPS.hold.lock().press(now, takes);
+    } else {
+        CAPS.hold.lock().release(now);
+    }
 }
 
 #[inline]
@@ -163,6 +230,37 @@ fn notify_shift_snap_change() {
     }
 }
 
+/// Register (or clear with 0) `UiInputService.KeptPress`.
+///
+/// # Safety
+/// A non-zero `addr` must be a function with the [`KeptPressCb`] signature that stays valid for the session.
+pub unsafe fn set_kept_press_cb(addr: usize) {
+    unsafe { store_cb(&CB_KEPT_PRESS, addr) };
+}
+
+/// Hand a press an outer layer kept from this pump to `UiInputService.KeptPress`; false when none is registered.
+pub fn kept_press(btn: u8, mx: i32, my: i32, mods: i32) -> bool {
+    match unsafe { crate::services::read_trampoline::<KeptPressCb>(&CB_KEPT_PRESS) } {
+        Some(cb) => {
+            unsafe { cb(btn, mx, my, mods) };
+            true
+        }
+        None => false,
+    }
+}
+
+/// The engine's cursor-update calls in flight on any thread (0 outside one).
+#[inline]
+pub fn cursor_update_depth() -> i32 {
+    CURSOR_UPDATE.depth.load(Ordering::Acquire)
+}
+
+/// Whether the engine's cursor update is hooked, so its hover pick can be told apart from a press's own.
+#[inline]
+pub fn cursor_update_hooked() -> bool {
+    !ORIG_UPDATE_CURSOR.load(Ordering::Acquire).is_null()
+}
+
 #[inline]
 pub fn app_focused() -> bool {
     let tracked = FOCUSED.load(Ordering::Acquire);
@@ -191,6 +289,7 @@ fn apply_window_focus_event(kind: u8) {
         -1 => {
             FOCUSED.store(false, Ordering::Release);
             keys_down().lock().clear();
+            CAPS.hold.lock().forget();
             mod_on_focus_lost();
             crate::services::ui::native_panels::on_focus_lost();
             if let Some(cb) = unsafe { crate::services::read_trampoline::<FocusChangedCb>(&CB_FOCUS_CHANGED) }
@@ -407,6 +506,9 @@ unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
             }
             sdl::SDL_KEYDOWN => {
                 mod_on_key(unsafe { raw.key_mod() }, kb_mode);
+                if unsafe { raw.sym_u() } == sdl::SDL_CAPSLOCK && unsafe { raw.repeat() } == 0 {
+                    on_caps_edge(true, kb_mode);
+                }
                 if unsafe { raw.repeat() } == 0
                     && matches!(unsafe { raw.scancode() }, sdl::SC_LSHIFT | sdl::SC_RSHIFT)
                 {
@@ -425,6 +527,14 @@ unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
                 let sym = unsafe { raw.sym_u() };
                 // the engine makes the keypad's Enter an Enter when it goes down, but not when it comes up
                 keys_down().lock().release(key_of(sym));
+                if sym == sdl::SDL_CAPSLOCK {
+                    on_caps_edge(false, kb_mode);
+                }
+                // hotkeys.keydiag's up edge, as P57c's C# pump logged it: a stuck key shows as a down with no up.
+                if key_diag() {
+                    let focused = if app_focused() { "True" } else { "False" };
+                    crate::runtime::log::global_info(&format!("[keydiag] key up={sym} focused={focused}"));
+                }
                 window_keys::note_key_up(sym);
                 if matches!(unsafe { raw.scancode() }, sdl::SC_LSHIFT | sdl::SC_RSHIFT) {
                     notify_shift_snap_change();
@@ -526,6 +636,7 @@ unsafe extern "C" fn on_gain_focus(this: isize) {
 unsafe extern "C" fn on_lost_focus(this: isize) {
     FOCUSED.store(false, Ordering::Release);
     keys_down().lock().clear();
+    CAPS.hold.lock().forget();
     mod_on_focus_lost();
     crate::services::ui::native_panels::on_focus_lost();
     if let Some(cb) = unsafe { crate::services::read_trampoline::<FocusChangedCb>(&CB_FOCUS_CHANGED) } {
@@ -536,6 +647,17 @@ unsafe extern "C" fn on_lost_focus(this: isize) {
     }
 }
 
+/// The engine's own cursor update, bracketed for the click log: the world pick it makes is the hover's, so an armed
+/// press never takes it for its own.
+#[inline]
+unsafe fn update_cursor_orig(this: isize, param1: i32) {
+    if let Some(orig) = unsafe { crate::services::read_trampoline::<UpdateMouseCursorAppearanceFn>(&ORIG_UPDATE_CURSOR) } {
+        CURSOR_UPDATE.depth.fetch_add(1, Ordering::AcqRel);
+        unsafe { orig(this, param1) };
+        CURSOR_UPDATE.depth.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 unsafe extern "C" fn on_update_cursor(this: isize, mut param1: i32) {
     // told the pointer is taken, the engine looks for nothing under it and lets go of what it had highlighted; it does
     // this every tick, so a pointer outside the window finds nothing either
@@ -543,9 +665,7 @@ unsafe extern "C" fn on_update_cursor(this: isize, mut param1: i32) {
         param1 = 1;
     }
     if !CURSOR_FOLD_ACTIVE.load(Ordering::Acquire) {
-        if let Some(orig) = unsafe { crate::services::read_trampoline::<UpdateMouseCursorAppearanceFn>(&ORIG_UPDATE_CURSOR) } {
-            unsafe { orig(this, param1) };
-        }
+        unsafe { update_cursor_orig(this, param1) };
         return;
     }
     let (mx, my) = sdl::mouse_state().unwrap_or((0, 0));
@@ -560,9 +680,7 @@ unsafe extern "C" fn on_update_cursor(this: isize, mut param1: i32) {
         param1 = 1;
     }
     FORCE_DEFAULT.store(over_ui, Ordering::Release);
-    if let Some(orig) = unsafe { crate::services::read_trampoline::<UpdateMouseCursorAppearanceFn>(&ORIG_UPDATE_CURSOR) } {
-        unsafe { orig(this, param1) };
-    }
+    unsafe { update_cursor_orig(this, param1) };
 }
 
 unsafe extern "C" fn on_set_mouse_cursor(
@@ -651,9 +769,12 @@ mod tests {
     use cx_core::ui::arbiter::{
         SDL_WIN_FOCUS_GAINED, SDL_WIN_FOCUS_LOST, SDL_WIN_HIDDEN, SDL_WIN_MINIMIZED,
     };
+    use std::string::String;
+    use std::sync::Mutex;
 
     #[test]
     fn sdl_window_events_drive_focus_and_clear_keys_down() {
+        let _guard = crate::services::INPUT_TEST_LOCK.lock();
         let prev = FOCUSED.load(Ordering::Acquire);
         set_app_focused(true);
         assert!(keys_down().lock().press(0x0D));
@@ -691,5 +812,126 @@ mod tests {
         assert!(!snap_suppressed());
         assert_eq!(set_snap_suppressed_override(-1), 0);
         assert!(!snap_suppressed());
+    }
+
+    static LINES: Mutex<String> = Mutex::new(String::new());
+    static DEPTH_SEEN: AtomicI32 = AtomicI32::new(-1);
+    static KEPT_SEEN: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "C" fn fake_log(_ctx: usize, _always: u8, msg: *const u8, len: usize) {
+        let text = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(msg, len)) };
+        if text.starts_with("[keydiag]") {
+            let mut lines = LINES.lock().unwrap();
+            lines.push_str(text);
+            lines.push('\n');
+        }
+    }
+
+    unsafe extern "C" fn fake_update_cursor(_this: isize, _param1: i32) {
+        DEPTH_SEEN.store(cursor_update_depth(), Ordering::Release);
+    }
+
+    unsafe extern "C" fn fake_kept(btn: u8, x: i32, y: i32, mods: i32) {
+        KEPT_SEEN.store(i32::from(btn) * 1000 + x + y + mods, Ordering::Release);
+    }
+
+    fn key_up(sym: u32) -> i32 {
+        let mut ev = [0u64; sdl::SDL_EVENT_SIZE / 8];
+        let bytes = ev.as_mut_ptr().cast::<u8>();
+        unsafe {
+            core::ptr::write_unaligned(bytes.cast::<u32>(), sdl::SDL_KEYUP);
+            core::ptr::write_unaligned(bytes.add(0x14).cast::<u32>(), sym);
+            on_win_message(bytes as isize)
+        }
+    }
+
+    fn caps_event(ev_type: u32, repeat: u8) {
+        let mut ev = [0u64; sdl::SDL_EVENT_SIZE / 8];
+        let bytes = ev.as_mut_ptr().cast::<u8>();
+        unsafe {
+            core::ptr::write_unaligned(bytes.cast::<u32>(), ev_type);
+            *bytes.add(0x0D) = repeat;
+            core::ptr::write_unaligned(bytes.add(0x14).cast::<u32>(), sdl::SDL_CAPSLOCK);
+            on_win_message(bytes as isize);
+        }
+    }
+
+    #[test]
+    fn capslock_is_a_modifier_only_while_armed_and_asks_for_its_tap_once() {
+        let _guard = crate::services::INPUT_TEST_LOCK.lock();
+        let was = focused();
+        set_app_focused(true);
+
+        // Off, the key means nothing here.
+        set_caps_mode(0);
+        assert!(!caps_frame(false, false));
+        caps_event(sdl::SDL_KEYDOWN, 0);
+        assert!(!caps_held());
+        caps_event(sdl::SDL_KEYUP, 0);
+        assert!(!caps_served() && !caps_frame(false, false));
+
+        // Armed: held between its two edges, a repeat changing nothing; after a chord the next frame asks for a tap, once.
+        set_caps_mode(1);
+        caps_event(sdl::SDL_KEYDOWN, 0);
+        assert!(caps_held() && !caps_frame(true, true));
+        caps_chord();
+        caps_event(sdl::SDL_KEYDOWN, 1);
+        assert!(caps_held());
+        caps_event(sdl::SDL_KEYUP, 0);
+        assert!(!caps_held() && caps_served());
+        assert!(caps_frame(false, true) && !caps_served());
+        // The tap's own events ask for no second one.
+        caps_event(sdl::SDL_KEYDOWN, 0);
+        caps_event(sdl::SDL_KEYUP, 0);
+        assert!(!caps_served() && !caps_frame(false, false));
+
+        // Disarmed mid-hold (the set went away): nothing held, and capitals are still put back.
+        caps_event(sdl::SDL_KEYDOWN, 0);
+        assert!(caps_held());
+        set_caps_mode(0);
+        assert!(!caps_held() && caps_served());
+        caps_event(sdl::SDL_KEYUP, 0);
+        assert!(caps_frame(false, true) && !caps_served());
+
+        *CAPS.hold.lock() = CapsHold::new();
+        set_app_focused(was);
+    }
+
+    #[test]
+    fn keydiag_logs_the_key_up_edge() {
+        let _guard = crate::services::INPUT_TEST_LOCK.lock();
+        LINES.lock().unwrap().clear();
+        crate::runtime::log::set_global_log(Some(fake_log), 0);
+        set_key_diag(false);
+        assert_eq!(key_up(0x61), 0);
+        assert!(LINES.lock().unwrap().is_empty(), "keydiag off: no line");
+        set_key_diag(true);
+        key_up(0x61);
+        set_key_diag(false);
+        crate::runtime::log::set_global_log(None, 0);
+        let expected = if focused() { "[keydiag] key up=97 focused=True\n" } else { "[keydiag] key up=97 focused=False\n" };
+        assert_eq!(*LINES.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn the_cursor_update_is_bracketed_and_kept_presses_reach_the_pump() {
+        let _guard = crate::services::INPUT_TEST_LOCK.lock();
+        assert!(!cursor_update_hooked());
+        ORIG_UPDATE_CURSOR.store(
+            core::ptr::with_exposed_provenance_mut(fake_update_cursor as *const () as usize),
+            Ordering::Release,
+        );
+        assert!(cursor_update_hooked());
+        unsafe { update_cursor_orig(0, 0) };
+        assert_eq!(DEPTH_SEEN.load(Ordering::Acquire), 1, "the engine's update runs inside the bracket");
+        assert_eq!(cursor_update_depth(), 0, "and the bracket closes after it");
+        ORIG_UPDATE_CURSOR.store(core::ptr::null_mut(), Ordering::Release);
+
+        assert!(!kept_press(2, 1, 2, 3), "nothing registered");
+        unsafe { set_kept_press_cb(fake_kept as *const () as usize) };
+        assert!(kept_press(2, 10, 20, 0x40));
+        assert_eq!(KEPT_SEEN.load(Ordering::Acquire), 2000 + 10 + 20 + 0x40);
+        unsafe { set_kept_press_cb(0) };
+        assert!(!kept_press(2, 10, 20, 0x40));
     }
 }

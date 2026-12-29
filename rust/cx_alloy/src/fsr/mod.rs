@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 use cx_core::alloy::pass::fsr::{exposure_due, frame_ms, pixel_jitter, resets};
 use cx_host::platform::sync::SpinMutex;
 use cx_host::runtime::knobs::KnobRef;
-use cx_vk::types::{Format, ImageDescFfi, ImageId, ImageKind, ImageUse, UpscaleCmd};
+use cx_vk::types::{Format, ImageDescFfi, ImageId, ImageKind, ImageUse, UPSCALE_FSR, UpscaleCmd};
 
 use crate::device::{Made, PassDevice};
 use crate::{encoded, status};
@@ -124,7 +124,8 @@ pub fn command(
         far,
         fov_y,
         reset: reset as u8,
-        _pad: [0; 3],
+        with: UPSCALE_FSR,
+        _pad: [0; 2],
     }
 }
 
@@ -145,6 +146,17 @@ impl FsrState {
         if self.key == key {
             self.adopt(0);
         }
+    }
+
+    /// The shim's device freed FSR's context, long unasked while DLSS draws: the images go with it, and the next
+    /// [`FsrState::begin`] makes them again.
+    pub fn release(&mut self, dev: &impl PassDevice) {
+        if self.key != dev.key() {
+            return;
+        }
+        dev.drop_image(self.out);
+        dev.drop_image(self.exposure);
+        *self = Self { taken: self.taken, ..Self::fresh(self.key) };
     }
 
     /// World edge, a camera cut or context loss: the next dispatch starts FSR's history over.

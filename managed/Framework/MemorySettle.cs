@@ -9,9 +9,10 @@ using System.Threading;
 
 namespace CX.Framework;
 
-/// <summary>Hands back what a load leaves behind once it goes quiet and bounds managed/native heap growth during
-/// active play. Uses a two-tier in-play defense (non-blocking background Gen2 GC first, blocking compaction only at
-/// the hard ceiling) plus glibc <c>malloc_trim</c> on Linux; Windows only compacts and runs background Gen2.</summary>
+/// <summary>Hands back what a load leaves behind once it goes quiet, and bounds heap growth in play. With
+/// <see cref="General.BgGc"/> on, every collection asked for in play runs beside the game, a background gen2 under play's
+/// own latency, and compaction waits for a hold or a menu; off, v0.19.0's two tiers, that collection first and a blocking
+/// compaction at the hard ceiling. glibc's <c>malloc_trim</c> on Linux; Windows' heap has no such call.</summary>
 internal static class MemorySettle
 {
     private const long MiB = 1L << 20;
@@ -25,7 +26,8 @@ internal static class MemorySettle
     /// <summary>Managed growth since the last collection that collects mid-load, the bound on a load's garbage: a load
     /// stalls frames, so this is watched off the frame.</summary>
     private const long LoadGrowthBytes = 768 * MiB;
-    /// <summary>Tier 1 in-play managed growth past <c>softFloor</c> that triggers a non-blocking background Gen2 GC.</summary>
+    /// <summary>Tier 1 in-play managed growth past <c>softFloor</c> that triggers a non-blocking background Gen2 GC. In
+    /// background mode the bound of a load too: two short pauses rather than one long one, so it can come sooner.</summary>
     private const long SoftGrowthBytes = 256 * MiB;
     /// <summary>Tier 2 in-play hard ceiling past <c>hardFloor</c> that falls back to a blocking compaction.
     /// Matches <see cref="LoadGrowthBytes"/> so rapid post-load asset streaming gives Tier 1 non-blocking background
@@ -66,11 +68,15 @@ internal static class MemorySettle
     {
         /// <summary>Managed heap growth is within bounds.</summary>
         None,
-        /// <summary>Tier 1: relax latency to Interactive and run a non-blocking background Gen2 GC.</summary>
+        /// <summary>Tier 1: run a non-blocking background Gen2 GC (off background mode, with latency relaxed to Interactive).</summary>
         SoftBgGc,
         /// <summary>Tier 2: managed growth exceeded the hard ceiling; run a blocking Gen2 + LOH compaction.</summary>
         HardCompact,
     }
+
+    /// <summary>The moment a settle runs at. <see cref="Play"/> is no quiet moment (in play, or with
+    /// <see cref="General.SettleQuiet"/> off); <see cref="Bound"/> is the growth bound taking a held one.</summary>
+    internal enum At { Play, FocusLost, LoadScreen, Menu, Bound, Count }
 
     /// <summary>Host and process memory signals sampled for <see cref="HasMemoryPressure"/>.</summary>
     internal readonly record struct PressureSample(
@@ -86,18 +92,45 @@ internal static class MemorySettle
         long TotalHeldAtRssPeakBytes);
 
     /// <summary>The books between periods: allocation totals at the last compaction and period end, malloc's free
-    /// bytes at the last trim, and the thread-safe handshake flags between <see cref="Frame"/> and <see cref="Watch"/>.</summary>
+    /// bytes at the last trim, the thread-safe handshake flags between <see cref="Frame"/> and <see cref="Watch"/>, the
+    /// collection mode, and the settle held for a quiet moment.</summary>
     internal sealed class SettleState
     {
         public long Next, SettledAt, PeriodAt, TrimmedSlack;
         public Thread? Watcher;
-        public volatile bool CanCompact = true, CompactPending, TrimPending, DropCachesPending;
+        /// <summary>Whether a blocking collection may run now (the frame's word, for the watcher), a trim the watcher owes, off
+        /// the render thread, and the load caches the frame owes letting go of after a collection of the watcher's.</summary>
+        public volatile bool CanCompact = true, TrimPending, DropCachesPending;
         /// <summary>Set by <see cref="Watch"/> to ask <see cref="Frame"/> for temporary <see cref="GCLatencyMode.Interactive"/>.</summary>
         public volatile bool RelaxLatency;
         /// <summary>Set by <see cref="Frame"/> once <see cref="GCSettings.LatencyMode"/> is <see cref="GCLatencyMode.Interactive"/>.</summary>
         public volatile bool LatencyRelaxed = true;
-        public bool ModeInit;
-        public GCLatencyMode Mode = GCLatencyMode.Interactive;
+        /// <summary>The latency the frame last put in force (<see cref="LatencyTarget"/>).</summary>
+        public bool LatencyInit;
+        public GCLatencyMode Latency = GCLatencyMode.Interactive;
+        /// <summary>The knob value the frame last applied: 1 on, 0 off, -1 not yet.</summary>
+        public int Asked = -1;
+        /// <summary>The mode in force: 1 background, 0 v0.19.0's own. Background only when the runtime took the latency.</summary>
+        public volatile int Mode;
+        /// <summary>Set by the frame's settle in background mode and taken by the watcher, which runs the collection.</summary>
+        public volatile bool SettleAsked;
+        /// <summary>The settle held for a quiet moment (main thread only), whether one is held (for the
+        /// watcher), and the moment the next asked settle runs at. Each hold's generation, and the
+        /// generation of the hold the growth bound's last collection took, so a collection outliving its hold takes no other.</summary>
+        public Verdict Held;
+        public volatile bool Holding;
+        public volatile int HoldGen, BoundGen;
+        public volatile int AskedAt;
+        /// <summary>The collection that took a held settle compacted, so no compaction is owed for it.</summary>
+        public volatile bool BoundCompacted;
+        /// <summary>Settles run so far, by the moment they ran at (<see cref="At"/>).</summary>
+        public readonly int[] Ran = new int[(int)At.Count];
+        /// <summary>Background mode: a collection that ran beside the game owes the compaction, which runs at the next frame
+        /// the game is held (<see cref="CanCompact"/>). Main thread only.</summary>
+        public bool CompactOwed;
+        /// <summary>A collection asked for here is running, or ended since the frame last looked.</summary>
+        public volatile bool Collecting;
+        public int Collected;
     }
 
     private static readonly SettleState _state = new();
@@ -149,58 +182,230 @@ internal static class MemorySettle
     internal static GCLatencyMode LatencyTarget(bool canCompact, bool relaxLatency)
         => (canCompact || relaxLatency) ? GCLatencyMode.Interactive : GCLatencyMode.SustainedLowLatency;
 
-    /// <summary>The per-present check, from the main thread: a timestamp compare until a period ends.
-    /// <paramref name="dropCaches"/> lets go of what a load kept for itself, just before the compaction;
-    /// when <paramref name="canCompact"/> is false (active gameplay), latency is held at
-    /// <see cref="GCLatencyMode.SustainedLowLatency"/> except during a watcher-requested background Gen2 window.</summary>
+    /// <summary>The per-present check, from the main thread: a few field compares and a timestamp compare until a period
+    /// ends. <paramref name="dropCaches"/> lets go of what a load kept for itself, just before a collection;
+    /// <paramref name="canCompact"/> false (active gameplay) holds latency at SustainedLowLatency, and a blocking
+    /// collection waits for a hold or a menu (<see cref="General.SettleQuiet"/> on: for any quiet moment).</summary>
     internal static void Frame(long now, ExtenderLog? log, Action dropCaches, bool canCompact = true)
     {
         SettleState s = _state;
         s.CanCompact = canCompact;
         if (s.Watcher == null) { s.Watcher = new Thread(() => Watch(log)) { IsBackground = true, Name = "cx-memwatch" }; s.Watcher.Start(); }
-        // Frame is the sole writer of GCSettings.LatencyMode; Watch coordinates via RelaxLatency / LatencyRelaxed.
-        GCLatencyMode want = LatencyTarget(canCompact, s.RelaxLatency);
-        if (!s.ModeInit || s.Mode != want)
-        {
-            s.ModeInit = true;
-            try
-            {
-                if (GCSettings.LatencyMode != want) GCSettings.LatencyMode = want;
-                s.Mode = GCSettings.LatencyMode;
-            }
-            catch (Exception) { s.Mode = want; }
-        }
-        s.LatencyRelaxed = s.Mode == GCLatencyMode.Interactive;
+        int asked = General.BgGc.V ? 1 : 0;
+        if (s.Asked != asked) Apply(s, asked == 1, log);
+        Latency(s, canCompact);
         if (s.DropCachesPending)
         {
             s.DropCachesPending = false;
             dropCaches();
         }
-        bool pending = canCompact && s.CompactPending;
-        if (now < s.Next)
+        bool quiet = General.SettleQuiet.V, holds = HoldRule(quiet, s.Mode == 1);
+        // P57 (DESIGN_hitch F3): a held settle runs at the first quiet moment, or goes with the growth bound's collection
+        if (s.Holding && Unhold(s, holds, MomentNow(quiet, canCompact), out Verdict held) is At at)
         {
-            if (!pending) return;
-            s.CompactPending = false;
-            long t0p = Stopwatch.GetTimestamp(), beforep = Environment.WorkingSet;
-            dropCaches();
-            Compact();
-            s.TrimPending = true;
-            log?.Info($"MemorySettle: compacted (deferred), rss {beforep / MiB} -> {Environment.WorkingSet / MiB} MiB in {(Stopwatch.GetTimestamp() - t0p) * 1000 / Stopwatch.Frequency} ms");
-            return;
+            if (at != At.Bound) Settle(s, held, at, log, dropCaches);
+            else
+            {
+                s.Ran[(int)At.Bound]++;
+                dropCaches();   // the bound's collection took the garbage; what the caches held goes with the next one
+                if (held.Trim) s.TrimPending = true;
+                // a collection beside the game did not compact: that is owed to the next hold
+                if (s.Mode == 1 && !s.BoundCompacted) s.CompactOwed = true;
+                log?.Info("MemorySettle: the held settle went with the growth bound's collection, in play" + Tally(s));
+            }
         }
+        if (OwedRuns(s.Mode == 1, s.CompactOwed, canCompact, s.Holding)) CompactOwedNow(s, MomentNow(quiet, canCompact), log, dropCaches);
+        if (now < s.Next) return;
         s.Next = now + PeriodSeconds * Stopwatch.Frequency;
         Malloc(out _, out _, out long slack);
         Verdict v = Step(s, GC.GetTotalAllocatedBytes(), slack);
-        if (!v.Compact && !v.Trim && !pending) return;
-        bool doCompact = canCompact && (pending || v.Compact);
-        if (v.Compact && !canCompact) s.CompactPending = true;
-        if (v.Trim || doCompact) s.TrimPending = true;
-        if (!doCompact) return;
-        s.CompactPending = false;
+        if (!v.Compact && !v.Trim) return;
+        At moment = MomentNow(quiet, canCompact);
+        if (Holds(holds, v, moment))
+        {
+            Hold(s, v);
+            return;
+        }
+        Settle(s, v, moment, log, dropCaches);
+    }
+
+    /// <summary>The latency of this frame (<see cref="LatencyTarget"/>), whatever the collection mode: a set only when it
+    /// changes. The main thread alone writes <see cref="GCSettings.LatencyMode"/>; <see cref="Watch"/> asks through
+    /// <see cref="SettleState.RelaxLatency"/> and waits for <see cref="SettleState.LatencyRelaxed"/>.</summary>
+    private static void Latency(SettleState s, bool canCompact)
+    {
+        GCLatencyMode want = LatencyTarget(canCompact, s.RelaxLatency);
+        if (!s.LatencyInit || s.Latency != want)
+        {
+            s.LatencyInit = true;
+            try
+            {
+                if (GCSettings.LatencyMode != want) GCSettings.LatencyMode = want;
+                s.Latency = GCSettings.LatencyMode;
+            }
+            catch (Exception) { s.Latency = want; }
+        }
+        s.LatencyRelaxed = s.Latency == GCLatencyMode.Interactive;
+    }
+
+    /// <summary>The frame holds <paramref name="v"/> for a quiet moment, under a new hold generation: a growth-bound
+    /// collection that started before it cannot take it. Main thread.</summary>
+    internal static void Hold(SettleState s, Verdict v)
+    {
+        s.Held = new Verdict(true, v.Trim || s.Held.Trim);
+        s.HoldGen++;
+        s.Holding = true;
+    }
+
+    /// <summary>The frame's look at a held settle: where it goes this frame (<see cref="Release"/>), the bound counting
+    /// only when its collection took this very hold; the hold cleared when it goes, null while it stays. Main thread.</summary>
+    internal static At? Unhold(SettleState s, bool knob, At moment, out Verdict held)
+    {
+        held = s.Held;
+        if (!s.Holding || Release(knob, s.BoundGen == s.HoldGen, moment) is not At at) return null;
+        s.Held = default;
+        s.Holding = false;
+        return at;
+    }
+
+    /// <summary>The watcher's collection starts: the generation of the hold it may take with it, 0 for none (a settle's
+    /// own collection takes none).</summary>
+    internal static int BoundStarts(SettleState s, bool settle)
+    {
+        int gen = s.HoldGen;
+        return !settle && s.Holding ? gen : 0;
+    }
+
+    /// <summary>The watcher's collection ended, <paramref name="compacted"/> or beside the game: the hold of generation
+    /// <paramref name="gen"/> went with it (0: none). A hold the frame let go meanwhile, or one held after it started, has
+    /// another generation and is not taken.</summary>
+    internal static void BoundEnds(SettleState s, int gen, bool compacted)
+    {
+        if (gen == 0) return;
+        s.BoundCompacted = compacted;
+        s.BoundGen = gen;
+    }
+
+    /// <summary>The settle itself, at <paramref name="at"/>: in background mode in play the watcher runs the collection
+    /// beside the game and logs what it cost, owing the compaction to the next hold; held, or in blocking mode, the
+    /// compaction runs here. A trim goes to the watcher, off the render thread; a trim alone has no moment.</summary>
+    private static void Settle(SettleState s, Verdict v, At at, ExtenderLog? log, Action dropCaches)
+    {
+        if (v.Trim) s.TrimPending = true;
+        if (!v.Compact) return;
+        s.Ran[(int)at]++;
+        dropCaches();
+        // background mode keeps its collection beside the game in play, and where the game is held (the bake's
+        // loading-screen hold, or no module: canCompact) compacts as upstream does
+        if (!SettleCompacts(s.Mode == 1, s.CanCompact))
+        {
+            s.CompactOwed = true;
+            s.AskedAt = (int)at;
+            s.SettleAsked = true;   // the watcher runs it beside the game and logs what it cost
+            return;
+        }
+        s.CompactOwed = false;
+        long t0 = Stopwatch.GetTimestamp(), before = Environment.WorkingSet;
+        CompactHere(s);
+        log?.Info($"MemorySettle: compacted at {Name(at)}, rss {before / MiB} -> {Environment.WorkingSet / MiB} MiB in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms"
+                  + Tally(s));
+    }
+
+    /// <summary>Pure: whether a settle's collection compacts on the frame: always in blocking mode, and in background mode
+    /// only where the game is held (<see cref="SettleState.CanCompact"/>); otherwise it runs beside the game and owes the compaction.</summary>
+    internal static bool SettleCompacts(bool background, bool canCompact) => !background || canCompact;
+
+    /// <summary>Pure: whether an owed compaction runs this frame: background mode, the game held, and no settle held for a
+    /// quiet moment (that one compacts as it goes).</summary>
+    internal static bool OwedRuns(bool background, bool owed, bool canCompact, bool holding) => background && owed && canCompact && !holding;
+
+    /// <summary>Background mode, the game held: the compaction a collection beside the game owed (the load's caches dropped
+    /// first, a trim queued after). Main thread.</summary>
+    private static void CompactOwedNow(SettleState s, At at, ExtenderLog? log, Action dropCaches)
+    {
+        s.CompactOwed = false;
         long t0 = Stopwatch.GetTimestamp(), before = Environment.WorkingSet;
         dropCaches();
+        CompactHere(s);
+        s.TrimPending = true;
+        log?.Info($"MemorySettle: compacted at {Name(at)} (owed since a collection beside the game), rss {before / MiB} -> "
+                  + $"{Environment.WorkingSet / MiB} MiB in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms" + Tally(s));
+    }
+
+    /// <summary>The compaction on the calling thread, marked for <see cref="TakeCollected"/>.</summary>
+    private static void CompactHere(SettleState s)
+    {
+        s.Collecting = true;
         Compact();
-        log?.Info($"MemorySettle: compacted, rss {before / MiB} -> {Environment.WorkingSet / MiB} MiB in {(Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency} ms");
+        Ended(s);
+    }
+
+    /// <summary>A collection asked for here ended: the frame that looks next carries it.</summary>
+    private static void Ended(SettleState s)
+    {
+        s.Collecting = false;
+        Volatile.Write(ref s.Collected, 1);
+    }
+
+    /// <summary>The settle line's word for a moment.</summary>
+    private static string Name(At at) => at switch
+    {
+        At.FocusLost => "focus-lost", At.LoadScreen => "loadscreen", At.Menu => "menu", At.Bound => "bound", _ => "play",
+    };
+
+    /// <summary>The settles run so far, by moment: in play the bound count stays 0 on a normal session.</summary>
+    private static string Tally(SettleState s)
+        => $" (settles at focus-lost {s.Ran[(int)At.FocusLost]}, loadscreen {s.Ran[(int)At.LoadScreen]}, menu {s.Ran[(int)At.Menu]}, "
+           + $"bound {s.Ran[(int)At.Bound]}, play {s.Ran[(int)At.Play]})";
+
+    /// <summary>Pure: the moment it is. The window having lost the focus first, then the engine's loading screen, then a
+    /// menu (no module, or the in-game Options panel); otherwise play.</summary>
+    internal static At MomentOf(bool focusLost, bool loadScreen, bool inModule, bool options)
+        => focusLost ? At.FocusLost : loadScreen ? At.LoadScreen : !inModule || options ? At.Menu : At.Play;
+
+    /// <summary>Pure: the moment as the hold sees it. With <see cref="General.SettleQuiet"/> on, every quiet moment, the
+    /// bake's loading-screen hold (<paramref name="canCompact"/> in a module) a loading screen; off, upstream's own:
+    /// <paramref name="canCompact"/> alone, a loading screen in a module and a menu outside one.</summary>
+    internal static At MomentFor(bool quiet, bool canCompact, bool focusLost, bool loadScreen, bool inModule, bool options)
+        => quiet ? MomentOf(focusLost, loadScreen || canCompact && inModule, inModule, options)
+                 : canCompact ? (inModule ? At.LoadScreen : At.Menu) : At.Play;
+
+    private static At MomentNow(bool quiet, bool canCompact)
+        => MomentFor(quiet, canCompact, FrameZones.FocusLost, CX.Ui.LoadScreen.PanelUp, GameGate.InModule, GameGate.OptionsOpen);
+
+    /// <summary>Pure: whether a collection asked in play waits at all. With <see cref="General.SettleQuiet"/> on, always; off,
+    /// a blocking one still does (upstream keeps its compaction for a hold or menu), a background one runs at once.</summary>
+    internal static bool HoldRule(bool quiet, bool background) => quiet || !background;
+
+    /// <summary>Pure: whether the frame holds the settle a period asked for: with the knob on, a collection (a trim alone
+    /// runs), in play.</summary>
+    internal static bool Holds(bool knob, Verdict v, At moment) => knob && v.Compact && moment == At.Play;
+
+    /// <summary>Pure: where a held settle goes this frame: with the growth bound's collection when that ran, at a quiet
+    /// moment when there is one, at once when the knob went off; null while it stays held.</summary>
+    internal static At? Release(bool knob, bool boundTook, At moment)
+        => boundTook ? At.Bound : moment != At.Play ? moment : !knob ? At.Play : null;
+
+    /// <summary>Whether a collection asked for here is running or ended since the last call, for the
+    /// spike ledger's settle flag. Called once a frame, by the frame boundary.</summary>
+    internal static bool TakeCollected() => _state.Collecting | Interlocked.Exchange(ref _state.Collected, 0) != 0;
+
+    /// <summary>Take the mode the knob asks for. Background only where the runtime can run a gen2 beside the game, which
+    /// SustainedLowLatency taking shows (a build without concurrent GC refuses it); off, v0.19.0's own two tiers. The
+    /// frame's <see cref="Latency"/> then puts its own latency back.</summary>
+    private static void Apply(SettleState s, bool on, ExtenderLog? log)
+    {
+        s.Asked = on ? 1 : 0;
+        GCLatencyMode took = GCSettings.LatencyMode;
+        if (on)
+        {
+            GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
+            took = GCSettings.LatencyMode;
+        }
+        s.Mode = on && took == GCLatencyMode.SustainedLowLatency ? 1 : 0;
+        s.LatencyInit = false;
+        log?.Info($"MemorySettle: {(s.Mode == 1 ? "background collections in play, compaction where the game is held" : "a background collection first, a blocking one at the ceiling")}, "
+                  + $"GC latency {took}" + (on && s.Mode == 0 ? " (background asked for, but this build has no concurrent GC)" : ""));
     }
 
     private static void Compact()
@@ -234,6 +439,14 @@ internal static class MemorySettle
         if (pressure && !softOnCooldown && softGrowth >= PressureGrowthBytes) return InPlayAction.SoftBgGc;
         return InPlayAction.None;
     }
+
+    /// <summary>Pure: background mode's verdict (<see cref="General.BgGc"/>): <see cref="InPlayVerdict"/>, but a game in play is
+    /// never stopped for the ceiling alone. It takes the soft rules instead, and a blocking compaction only where the game
+    /// is held (<paramref name="canCompact"/>) or the PC is running out of memory (<paramref name="pressure"/>).</summary>
+    internal static InPlayAction BackgroundVerdict(
+        long softFloor, long hardFloor, long now, bool canCompact,
+        bool pressure, bool softInFlight, bool softOnCooldown)
+        => InPlayVerdict(softFloor, canCompact || pressure ? hardFloor : now, now, pressure, softInFlight, softOnCooldown);
 
     /// <summary>Pure: evaluates whether host or process telemetry indicates active memory pressure or swap-out.</summary>
     internal static bool HasMemoryPressure(in PressureSample p, out string reason)
@@ -369,9 +582,10 @@ internal static class MemorySettle
         totalHeldAtRssPeak = managed + mallocHeld;
     }
 
-    /// <summary>Off-thread watcher: handles glibc trims, mid-load compaction, and the two-tier in-play defense
-    /// (Tier 1 non-blocking background Gen2 GC with temporary Interactive latency; Tier 2 blocking compaction at the
-    /// hard ceiling) so gameplay never accumulates multi-gigabyte managed bloat into an OS swap storm.</summary>
+    /// <summary>Off-thread watcher: glibc trims, mid-load collections, a settle's collection in background mode, and the
+    /// two-tier in-play defense (Tier 1 non-blocking background Gen2 GC; Tier 2 blocking compaction at the hard ceiling,
+    /// which background mode keeps for a held game and for memory pressure) so gameplay never accumulates multi-gigabyte
+    /// managed bloat into an OS swap storm.</summary>
     private static void Watch(ExtenderLog? log)
     {
         Affinity.ClearThis();
@@ -388,8 +602,10 @@ internal static class MemorySettle
         bool hasPressure = false;
         string pressureReason = "";
 
-        bool softActive = false, softRequested = false;
+        bool softActive = false, softRequested = false, softSettle = false;
         long softStartTick = 0, softBeforeBytes = 0, softBgIdx = 0, softFullIdx = 0, lastSoftDoneTick = 0;
+        int softTook = 0;
+        TimeSpan softPaused = default;
         string softReason = "";
 
         for (;;)
@@ -405,14 +621,15 @@ internal static class MemorySettle
             }
 
             long now = GC.GetTotalMemory(false);
-            bool can = s.CanCompact;
-            if (can)
+            bool can = s.CanCompact, bg = s.Mode == 1;
+            if (can && !bg)
             {
                 if (softActive)
                 {
                     softActive = false;
                     softRequested = false;
                     s.RelaxLatency = false;
+                    Ended(s);
                 }
                 wasCan = true;
                 hasPressure = false;
@@ -423,19 +640,21 @@ internal static class MemorySettle
                     softFloor = Math.Min(softFloor, now);
                     continue;
                 }
+                int took = BoundStarts(s, settle: false);
                 long t0 = Stopwatch.GetTimestamp();
-                Compact();
+                CompactHere(s);
+                BoundEnds(s, took, compacted: true);
                 long after = GC.GetTotalMemory(false);
                 hardFloor = softFloor = after;
                 s.DropCachesPending = true;
                 ResetRssPeak(Environment.WorkingSet, ref rssPeak, ref managedAtRssPeak, ref totalHeldAtRssPeak);
-                log?.Info($"MemorySettle: mid-load collection, managed {now / MiB} -> {after / MiB} MiB in {(Stopwatch.GetTimestamp() - t0) * 1000 / freq} ms");
+                log?.Info($"MemorySettle: mid-load collection{Took(took)}, managed {now / MiB} -> {after / MiB} MiB in {(Stopwatch.GetTimestamp() - t0) * 1000 / freq} ms");
                 continue;
             }
 
-            if (wasCan)
+            if (wasCan != can)
             {
-                wasCan = false;
+                wasCan = can;
                 hasPressure = false;
                 prevPsiUs = -1;
                 lastSampleTick = 0;
@@ -488,7 +707,9 @@ internal static class MemorySettle
                 long curBgIdx = GC.GetGCMemoryInfo(GCKind.Background).Index;
                 long curFullIdx = GC.GetGCMemoryInfo(GCKind.FullBlocking).Index;
                 bool finished = curBgIdx != softBgIdx || curFullIdx != softFullIdx;
-                if (!finished && !softRequested && s.LatencyRelaxed)
+                // background mode asks under the latency in force (play's own SustainedLowLatency lets a background gen2
+                // run and keeps the runtime from choosing a blocking one); off, once the frame has relaxed it
+                if (!finished && !softRequested && (bg || s.LatencyRelaxed))
                 {
                     GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
                     softRequested = true;
@@ -509,21 +730,35 @@ internal static class MemorySettle
                     hardFloor = NextHardFloor(hardFloor, after, finished);
                     if (finished) s.DropCachesPending = true;
                     ResetRssPeak(Environment.WorkingSet, ref rssPeak, ref managedAtRssPeak, ref totalHeldAtRssPeak);
+                    Ended(s);
+                    if (finished) BoundEnds(s, softTook, compacted: false);
                     long elapsedMs = (tickNow - softStartTick) * 1000 / freq;
-                    log?.Info($"MemorySettle: soft bg-gc ({softReason}{(timedOut && !finished ? ", timeout" : "")}), managed {softBeforeBytes / MiB} -> {after / MiB} MiB in {elapsedMs} ms");
+                    double paused = (GC.GetTotalPauseDuration() - softPaused).TotalMilliseconds;
+                    string how = !finished ? ", timeout" : curBgIdx == softBgIdx ? ", blocking" : "";
+                    log?.Info($"MemorySettle: soft bg-gc ({softReason}{how}{Took(softTook)}), managed {softBeforeBytes / MiB} -> {after / MiB} MiB in {elapsedMs} ms, the game paused {paused:F1} ms"
+                              + (softSettle ? Tally(s) : ""));
                     now = after;
                 }
             }
 
             bool softOnCooldown = lastSoftDoneTick != 0 && tickNow - lastSoftDoneTick < SoftCooldownSeconds * freq;
-            InPlayAction action = InPlayVerdict(softFloor, hardFloor, now, hasPressure, softActive, softOnCooldown);
+            // the frame that found the game held ran the compaction an asked settle owes, so there is nothing left to ask for
+            if (can) s.SettleAsked = false;
+            bool settle = bg && !softActive && s.SettleAsked;
+            InPlayAction action = bg
+                ? BackgroundVerdict(softFloor, hardFloor, now, can, hasPressure, softActive, softOnCooldown)
+                : InPlayVerdict(softFloor, hardFloor, now, hasPressure, softActive, softOnCooldown);
+            if (settle && action == InPlayAction.None) action = InPlayAction.SoftBgGc;
             if (action == InPlayAction.HardCompact)
             {
                 s.RelaxLatency = false;
                 softActive = false;
                 softRequested = false;
+                int took = BoundStarts(s, settle);
+                s.SettleAsked = false;
                 long t0 = Stopwatch.GetTimestamp();
-                Compact();
+                CompactHere(s);
+                BoundEnds(s, took, compacted: true);
                 long after = GC.GetTotalMemory(false);
                 hardFloor = softFloor = after;
                 s.DropCachesPending = true;
@@ -532,7 +767,7 @@ internal static class MemorySettle
                 if (OperatingSystem.IsLinux())
                     RunMallocTrim(log, "ceiling", ref watchTrimmedSlack, ref lastTrimTick, doneTick, out _);
                 ResetRssPeak(Environment.WorkingSet, ref rssPeak, ref managedAtRssPeak, ref totalHeldAtRssPeak);
-                log?.Info($"MemorySettle: ceiling collection{(hasPressure ? $" ({pressureReason})" : "")}, managed {now / MiB} -> {after / MiB} MiB in {(doneTick - t0) * 1000 / freq} ms");
+                log?.Info($"MemorySettle: {(can ? "mid-load" : "ceiling")} collection{Took(took)}{(hasPressure ? $" ({pressureReason})" : "")}, managed {now / MiB} -> {after / MiB} MiB in {(doneTick - t0) * 1000 / freq} ms");
             }
             else if (action == InPlayAction.SoftBgGc)
             {
@@ -542,10 +777,17 @@ internal static class MemorySettle
                 softBeforeBytes = now;
                 softBgIdx = GC.GetGCMemoryInfo(GCKind.Background).Index;
                 softFullIdx = GC.GetGCMemoryInfo(GCKind.FullBlocking).Index;
-                softReason = now - softFloor >= SoftGrowthBytes
-                    ? $"growth +{(now - softFloor) / MiB} MiB"
+                softPaused = GC.GetTotalPauseDuration();
+                softSettle = settle;
+                // P57 (DESIGN_hitch F3): the bound collecting while a settle is held takes that settle's garbage with it, and
+                // that hold alone, by its generation; off background mode the held compaction stays the frame's to run
+                softTook = bg ? BoundStarts(s, settle) : 0;
+                softReason = settle ? "settle at " + Name((At)s.AskedAt)
+                    : now - softFloor >= SoftGrowthBytes ? $"growth +{(now - softFloor) / MiB} MiB"
                     : $"pressure: {pressureReason}, +{(now - softFloor) / MiB} MiB";
-                s.RelaxLatency = true;
+                s.SettleAsked = false;
+                s.Collecting = true;
+                if (!bg) s.RelaxLatency = true;
             }
             else if (!softActive)
             {
@@ -558,6 +800,9 @@ internal static class MemorySettle
             }
         }
     }
+
+    /// <summary>The collection line's word for a held settle it takes with it.</summary>
+    private static string Took(int gen) => gen != 0 ? ", a settle held" : "";
 
     /// <summary>Off-device: period settle, mid-load growth, two-tier in-play verdicts, pressure detection, trim
     /// thresholds, latency target, and Linux <c>/proc</c> parsers. Oracle: hand-written MiB/µs totals.</summary>
@@ -664,6 +909,95 @@ internal static class MemorySettle
         check.Expect(NextHardFloor(1455 * MiB, 1200 * MiB, softFinished: false) == 1200 * MiB,
             "timed-out soft bg-gc with shrinking heap should lower hardFloor");
 
+        // background mode (general.bggc): the same soft rules, but in play the ceiling alone never blocks; it does where
+        // the game is held and under memory pressure
+        check.Expect(BackgroundVerdict(f, f, f + 255 * MiB, false, false, false, false) == InPlayAction.None
+                     && BackgroundVerdict(f, f, f + 256 * MiB, false, false, false, false) == InPlayAction.SoftBgGc
+                     && BackgroundVerdict(f, f, f + 256 * MiB, true, false, false, false) == InPlayAction.SoftBgGc,
+            "background mode did not collect beside the game at 256 MiB of growth, in play or held");
+        check.Expect(BackgroundVerdict(f, f, f + 2000 * MiB, false, false, false, true) == InPlayAction.SoftBgGc
+                     && BackgroundVerdict(f, f, f + 2000 * MiB, false, false, true, false) == InPlayAction.None,
+            "background mode blocked a game in play for the ceiling alone, or started a second collection beside the first");
+        check.Expect(BackgroundVerdict(f, f, f + 768 * MiB, true, false, true, false) == InPlayAction.HardCompact
+                     && BackgroundVerdict(f, f, f + 640 * MiB, false, true, false, false) == InPlayAction.HardCompact
+                     && BackgroundVerdict(f, f, f + 639 * MiB, false, true, false, false) == InPlayAction.SoftBgGc,
+            "background mode did not compact past the ceiling where the game is held or the PC is short of memory");
+        // it compacts at a settle where the game is held, the compaction it left in play owed to the next hold; blocking
+        // mode compacts at its settle wherever the hold rule lets that run
+        check.Expect(!SettleCompacts(true, false) && SettleCompacts(true, true) && SettleCompacts(false, false) && SettleCompacts(false, true),
+                     "a settle in background mode compacted in play, or one did not compact where it must");
+        check.Expect(OwedRuns(true, true, true, false) && !OwedRuns(true, true, false, false) && !OwedRuns(true, false, true, false)
+                     && !OwedRuns(false, true, true, false) && !OwedRuns(true, true, true, true),
+                     "an owed compaction ran in play, unowed, in blocking mode or under a held settle, or did not run where the game is held");
+
         log.Info(check.Ok ? "MemorySettle.SelfCheck: passed" : "MemorySettle.SelfCheck: FAILED");
+    }
+
+    /// <summary>Off-device. Oracle: the design's three quiet moments, by hand. With the knob off only a
+    /// blocking collection is held, for upstream's hold; on, a collection asked in play waits for a quiet moment or the growth
+    /// bound, and nothing else.</summary>
+    [SelfCheckSuite(SuitePhase.BeforeServices)]
+    internal static void SettleQuietSelfCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "MemorySettle.SettleQuietSelfCheck");
+        Verdict collect = new(true, true), collectOnly = new(true, false), trim = new(false, true);
+        check.Expect(MomentOf(false, false, true, false) == At.Play, "a frame in play read as a quiet moment");
+        check.Expect(MomentOf(true, true, true, false) == At.FocusLost && MomentOf(false, true, true, false) == At.LoadScreen,
+                     "focus lost or the loading screen not read as quiet moments");
+        check.Expect(MomentOf(false, false, false, false) == At.Menu && MomentOf(false, false, true, true) == At.Menu,
+                     "a menu (no module, or the Options panel) not read as a quiet moment");
+        check.Expect(!Holds(false, collect, At.Play) && Release(false, false, At.Play) == At.Play,
+                     "with general.settlequiet off a settle in play was held");
+        check.Expect(Holds(true, collect, At.Play) && Holds(true, collectOnly, At.Play), "a collection asked in play was not held");
+        check.Expect(!Holds(true, trim, At.Play), "a trim alone was held");
+        foreach (At q in new[] { At.FocusLost, At.LoadScreen, At.Menu })
+            check.Expect(!Holds(true, collect, q) && Release(true, false, q) == q, $"a settle at {Name(q)} was held, or a held one did not run there");
+        check.Expect(Release(true, false, At.Play) == null, "a held settle ran in play");
+        check.Expect(Release(true, true, At.Play) == At.Bound && Release(true, true, At.Menu) == At.Bound,
+                     "the growth bound's collection did not take the held settle");
+        // upstream's own hold (the bake's loading-screen hold, or no module) is a quiet moment either way; with the knob off
+        // it is the only one, and only a blocking collection waits for it
+        check.Expect(MomentFor(true, true, false, false, true, false) == At.LoadScreen && MomentFor(true, false, true, false, true, false) == At.FocusLost,
+                     "with general.settlequiet on the bake's hold or a focus loss not read as a quiet moment");
+        check.Expect(MomentFor(false, false, true, true, true, true) == At.Play && MomentFor(false, true, false, false, true, false) == At.LoadScreen
+                     && MomentFor(false, true, false, false, false, false) == At.Menu,
+                     "with general.settlequiet off a moment other than upstream's hold or menu read as quiet");
+        check.Expect(HoldRule(true, true) && HoldRule(false, false) && !HoldRule(false, true),
+                     "with general.settlequiet off a blocking collection did not wait for a hold or menu, or a background one did");
+        HoldStepsByHand(check);
+        log.Info(check.Ok
+            ? "MemorySettle.SettleQuietSelfCheck: passed (a settle asked in play waits for focus-lost, loadscreen or menu, or "
+              + "goes with the growth bound; general.settlequiet off holds only a blocking one, for upstream's hold; through the "
+              + "frame's and the watcher's own hold "
+              + "steps, a collection takes the hold that stood when it started and no later one)"
+            : "MemorySettle.SettleQuietSelfCheck: FAILED -- general.settlequiet may hold a collection where it must not");
+    }
+
+    /// <summary>The hold state the frame and the watcher share, through the steps
+    /// <see cref="Frame"/> and the watcher take. Oracle: the review's interleaving and its fix, by hand.</summary>
+    private static void HoldStepsByHand(Checker check)
+    {
+        Verdict collect = new(true, true);
+        var s = new SettleState();
+        // Given a settle held in play, and the growth bound's collection starting while it is
+        // When the held settle runs at focus-lost before that collection ends, and a later settle is held in play
+        // Then the later settle stays held: the collection that outlived the first hold does not take it
+        Hold(s, collect);
+        int first = BoundStarts(s, settle: false);
+        check.Expect(first != 0 && Unhold(s, true, At.Play, out _) == null && s.Holding, "a held settle ran in play before any collection");
+        check.Expect(Unhold(s, true, At.FocusLost, out Verdict ran) == At.FocusLost && ran.Compact && !s.Holding,
+                     "the held settle did not run at focus-lost");
+        BoundEnds(s, first, compacted: false);
+        Hold(s, collect);
+        check.Expect(Unhold(s, true, At.Play, out _) == null && s.Holding,
+                     "a collection that ended after its hold had run took the next hold with it (the P57 review's c3)");
+        // Given that later settle held, When a collection starts and ends while it is, Then it goes with that collection
+        check.Expect(BoundStarts(s, settle: true) == 0, "a settle's own collection took the held settle");
+        BoundEnds(s, BoundStarts(s, settle: false), compacted: false);
+        check.Expect(Unhold(s, true, At.Play, out _) == At.Bound && !s.Holding, "the growth bound's collection during a hold did not take it");
+        check.Expect(BoundStarts(s, settle: false) == 0, "a collection with nothing held took a hold");
+        // Given a settle held when general.settlequiet goes off, Then it runs at once
+        Hold(s, collect);
+        check.Expect(Unhold(s, false, At.Play, out _) == At.Play && !s.Holding, "with general.settlequiet off a held settle stayed held");
     }
 }

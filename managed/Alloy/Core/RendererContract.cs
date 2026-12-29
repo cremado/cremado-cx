@@ -99,9 +99,11 @@ internal static class RendererContract
             ("uBounds", AlloyRenderer.PbBounds), ("uShBudget", AlloyRenderer.PbShBudget),
             ("uLightFloor", AlloyRenderer.PbLightFloor), ("uFullModel", AlloyRenderer.PbFullModel),
             ("uSunPenum", AlloyRenderer.PbSunPenum), ("uSearchTaps", AlloyRenderer.PbSearchTaps),
+            ("uSunKeep", AlloyRenderer.PbSunKeep), ("uSunDynBias", AlloyRenderer.PbSunDynBias),
             ("uBorderBox", AlloyRenderer.PbBorderBox), ("uBorderColor", AlloyRenderer.PbBorderColor),
             ("uCloudMap", AlloyRenderer.PbShadeMap), ("uCloudSlope", AlloyRenderer.PbShadeSlope), ("uCloudShade", AlloyRenderer.PbShade),
-            ("uLocalDynNear", AlloyRenderer.PbDynNear) };
+            ("uLocalDynNear", AlloyRenderer.PbDynNear), ("uCarry", AlloyRenderer.PbCarry),
+            ("uMoverSoft", AlloyRenderer.PbMoverSoft), ("uMoverLift", AlloyRenderer.PbMoverLift) };
         int end = PinnedEnd(members, pinned, bad);
         if (end > AlloyRenderer.PassBytes || members.Split(';').Length - 1 != pinned.Length) bad.Add($"the block is {end}B / has a member C# does not stage");
         foreach (string res in ShaderSource.Files)
@@ -132,9 +134,9 @@ internal static class RendererContract
         bool pass = PassCheck(log);
         bool slotSafe = SlotSafeSelfCheck(log);
         bool eng = AlloyRenderer.EngineBlockSelfCheck(log);
-        // the record's field list, counted by field size: the 288-byte stride staged above
+        // the record's field list, counted by field size: the 304-byte stride staged above (the fork's occ lane ends it)
         bool ok = slots && ssbo && ubo && pass && slotSafe && eng && DrawBufDecl.Contains($"binding = {BindDraw})")
-                  && RustHost.P17AcRecordSafe(DrawBufDecl, "CxDraw", DrawFloats) && DrawBufDecl.Contains("vec4 feat; mat4 prev; vec4 ext0; vec4 ext1; vec4 ext2; }")
+                  && RustHost.P17AcRecordSafe(DrawBufDecl, "CxDraw", DrawFloats) && DrawBufDecl.Contains("vec4 feat; mat4 prev; vec4 ext0; vec4 ext1; vec4 ext2; vec4 occ; }")
                   && DrawBufDecl.Contains("vec4 emi") && DrawBufDecl.Contains("vec4 spc")
                   && DrawBufDecl.Contains("vec4 feat")
                   // the feature ids are a contract between the ShaderFeature enum (staged into d.feat.x) and the
@@ -356,6 +358,10 @@ internal static class RendererContract
                   // soft cube taps just renders harder -- nothing about either fails to compile or shows in
                   // the log.
                   && AlloyLights.FragmentLib.Contains("float s = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y")
+                  // ...and the one light it leaves out: a carried light (its record's bit) takes no sphere wrap while
+                  // light.carrywrap is off, and its curve goes under light.carrycap's ceiling whatever carrywrap says
+                  && AlloyLights.FragmentLib.Contains("if (carried && uCarry.y <= 0.0) s = 0.0;")
+                  && AlloyLights.FragmentLib.Contains("if (carried) att = CxCarryCeil(att, uCarry.x);")
                   // #140: the engine's own range-normalised curve. A stage that kept the old absolute
                   // 1/d^n plateau still renders -- blinding at a metre, black at five -- and says nothing,
                   // so the shape is asserted rather than trusted to stay put.
@@ -382,7 +388,17 @@ internal static class RendererContract
                   && !ShaderSource.Get("cx_deferred_cs.glsl").Contains("CxGbufRead(texelFetch")
                   && ShaderSource.Get("cx_deferred_cs.glsl").Contains($"const uint CX_TILE_LIGHTS = {DeferredLights.TileLights}u;")
                   && AlloyLights.FragmentLib.Contains("CX_LIGHT_STATIC = 256.0;") && AlloyLights.LightStatic == 256f
-                  && LightmapBake.BakeFs.Contains("CxPointLight(uBakeLight, uBakeColor, vWorld, N, c, L, att, f2, ndlRaw, ndl)")
+                  // the carried bit over every other field, C# encoding it and two GLSL decoders taking it off: a skew bins it as static
+                  && AlloyLights.FragmentLib.Contains($"const int CX_LIGHT_CARRIED = {(int)AlloyLights.LightCarried};")
+                  && AlloyLights.FragmentLib.Contains("bool CxLightCarried(int w) { return w >= CX_LIGHT_CARRIED / 2; }")
+                  && AlloyLights.FragmentLib.Contains("int CxLightFields(int w) { return CxLightCarried(w) ? w - CX_LIGHT_CARRIED : w; }")
+                  // each of the three decoders strips the bit first: one that did not would index a carried light's cube at about 8.4M
+                  && AlloyLights.FragmentLib.Contains("bool CxLightIsStatic(int w)\n{\n    w = CxLightFields(w);\n    return w >= 128;\n}")
+                  && AlloyLights.FragmentLib.Contains("int CxLightSet(int w) { w = CxLightFields(w); return CxLightIsStatic(w) ?")
+                  && AlloyLights.FragmentLib.Contains("int CxLightSlot(int w) { w = CxLightFields(w); return CxLightIsStatic(w) ?")
+                  && ShaderSource.Get("cx_lightbuild.glsl").Contains($"const int CX_LIGHT_CARRIED = {(int)AlloyLights.LightCarried};")
+                  && ShaderSource.Get("cx_lightbuild.glsl").Contains("if (w >= CX_LIGHT_CARRIED / 2) w -= CX_LIGHT_CARRIED;")
+                  && LightmapBake.BakeFs.Contains("CxPointLight(uBakeLight, uBakeColor, vWorld, N, false, c, L, att, f2, ndlRaw, ndl)")
                   && LightmapBake.BakeFs.Contains("vec3 unsh = CxPointDiffuse(c, att, ndlRaw, ndl);") && LightmapBake.BakeFs.Contains("vec3 lit = unsh * mix(uLocalFloor, 1.0, sh);")
                   && OwnedLitFsMain.Contains("bool baked = CxLightmap(chart.rec, vChart, lmIrr, lmDir, lmDirLen);")
                   && OwnedLitFsMain.Contains("lm *= (1.0 - min(lmSub.x / max(dot(lm, vec3(0.2126, 0.7152, 0.0722)), 1e-5) + lmSub.y, 1.0)) * uDayDim;")

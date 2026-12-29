@@ -8,8 +8,8 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use cx_core::services::quickbar::{
-    ALIGN_CENTER, BUTTONS, TYPE_COMMAND_LINE, aligned_gui_x, button_index_from_offset,
-    command_sig_hash, movable_slot_type, snapshot_slot_type,
+    ALIGN_CENTER, ALL_BUTTONS, BUTTONS, TYPE_COMMAND_LINE, aligned_gui_x,
+    button_index_from_offset, command_sig_hash, movable_slot_type, snapshot_slot_type,
 };
 
 use crate::engine::builds;
@@ -40,12 +40,22 @@ const WHEEL_MASK: i32 = 8;
 /// Sentinel return code from [`QuickbarHitCb`] meaning "slot drag is over the CX bar -> return null".
 pub const HIT_SUPPRESS: i32 = -2;
 
+/// Sentinel return code from [`QuickbarHitCb`] meaning "on CX's compass -> return the game's compass panel", which that one
+/// stands in for: a click, the tooltip and a drop there are what they are on the game's, and nothing falls to the ground.
+pub const HIT_COMPASS: i32 = -3;
+
+/// Sentinel return code from [`QuickbarHitCb`] meaning "an item is being dragged over a CX window -> keep the game's own panel if
+/// one is there, else answer as on the compass". Without it an item let go there falls through CX's window to the world,
+/// which drops, trades or drinks it.
+pub const HIT_KEPT: i32 = -4;
+
 /// Managed callback returning live `Metrics.GameUiScale`.
 pub type QuickbarScaleCb = unsafe extern "C" fn() -> f32;
 
 /// Managed callback resolving SDL screen point `(x, sy)` against the CX quickbar.
-/// Returns `0..35` for a button slot, `HIT_SUPPRESS (-2)` to return null (slot drag over bar),
-/// or `-1` to keep the engine's hit.
+/// Returns `0..35` for a button slot, `36..59` for one of the extra sets', `HIT_SUPPRESS (-2)` to return null (slot drag
+/// over bar), `HIT_COMPASS (-3)` for the game's compass panel, `HIT_KEPT (-4)` for a dragged item over a CX window, or `-1` to
+/// keep the engine's hit.
 pub type QuickbarHitCb = unsafe extern "C" fn(x: i32, sy: i32) -> i32;
 
 /// Managed callback receiving `CExoString*` text when CX is catching a quick button's tooltip.
@@ -68,6 +78,10 @@ static SHOW_TIP_SLOT: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static SCALE_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static HIT_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CATCH_TIP_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+
+/// The extra sets' own `CPanelQuickBar*`, whose first twenty-four buttons are CX buttons 36..59, CapsLock's twelve and then
+/// Alt's; null while there is none. `ExtraPanel` (C#) builds it and takes it back before it is destroyed. Game thread.
+static EXTRA_PANEL: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 static VP_W: AtomicI32 = AtomicI32::new(0);
 static VP_H: AtomicI32 = AtomicI32::new(0);
@@ -258,6 +272,16 @@ pub unsafe fn live_panel() -> isize {
     unsafe { gui.quickbar() }
 }
 
+/// The game's `CGuiCompassPanel*` by the same walk, or `0`: the server may have the compass switched off.
+unsafe fn live_compass() -> isize {
+    let intern = unsafe { live_internal(&APP_MGR_SYM) };
+    if intern.is_null() || builds::offset(LayoutId::GuiInGameCompass) <= 0 {
+        return 0;
+    }
+    let gui = unsafe { intern.in_game_gui() };
+    if gui.is_null() { 0 } else { unsafe { gui.compass() } }
+}
+
 /// Pointer to engine button `b` (`0..36`) inside `panel`, or `0`.
 #[inline]
 pub fn button_ptr(panel: isize, b: i32) -> isize {
@@ -287,6 +311,42 @@ pub fn button_index(panel: isize, button: isize) -> i32 {
         (button as i64) - (panel as i64) - (base as i64),
         stride as i32,
     )
+}
+
+/// Hand over the extra sets' panel (0 takes it back).
+#[inline]
+pub fn set_extra_panel(panel: isize) {
+    EXTRA_PANEL.store(core::ptr::with_exposed_provenance_mut(panel as usize), Ordering::Release);
+}
+
+#[inline]
+fn extra_panel() -> isize {
+    EXTRA_PANEL.load(Ordering::Acquire).expose_provenance() as isize
+}
+
+/// The panel CX button `b` is in, and its slot there: `0..36` in the game's own `panel`, `36..60` in the extra sets', which
+/// is 0 while there is none.
+#[inline]
+fn home(panel: isize, b: i32) -> (isize, i32) {
+    if (BUTTONS..ALL_BUTTONS).contains(&b) { (extra_panel(), b - BUTTONS) } else { (panel, b) }
+}
+
+/// Pointer to CX button `b` (`0..60`), or `0`.
+#[inline]
+pub fn any_button_ptr(panel: isize, b: i32) -> isize {
+    let (panel, slot) = home(panel, b);
+    button_ptr(panel, slot)
+}
+
+/// CX button index (`0..59`) of `button` in the game's own `panel` or the extra sets', or `-1`.
+#[inline]
+pub fn any_button_index(panel: isize, button: isize) -> i32 {
+    let own = button_index(panel, button);
+    if own >= 0 {
+        return own;
+    }
+    let extra = button_index(extra_panel(), button);
+    if (0..ALL_BUTTONS - BUTTONS).contains(&extra) { BUTTONS + extra } else { -1 }
 }
 
 /// Apply the single position rule to `qbar` via `CGuiPanel::SetPositionScreen`.
@@ -364,7 +424,8 @@ unsafe extern "C" fn on_gui_object_hit_check(
     } else {
         0
     };
-    if !cx_showing() || self_ptr == 0 || mask == WHEEL_MASK {
+    // Asked with the bar hidden too: a dragged item is kept off the world over any CX window.
+    if self_ptr == 0 || mask == WHEEL_MASK || !game_gate::in_game() {
         return hit;
     }
     let Some(cb) = (unsafe { read_trampoline::<QuickbarHitCb>(&HIT_CB) }) else {
@@ -375,8 +436,20 @@ unsafe extern "C" fn on_gui_object_hit_check(
     if res == HIT_SUPPRESS {
         return 0;
     }
-    if (0..BUTTONS).contains(&res) {
-        let btn = button_ptr(unsafe { live_panel() }, res);
+    if res == HIT_KEPT && hit != 0 {
+        return hit;
+    }
+    if res == HIT_COMPASS || res == HIT_KEPT {
+        let compass = unsafe { live_compass() };
+        if compass != 0 {
+            return compass;
+        }
+        // The server may have the compass off: the game's quickbar panel takes no item either.
+        let bar = unsafe { live_panel() };
+        return if bar != 0 { bar } else { hit };
+    }
+    if (0..ALL_BUTTONS).contains(&res) {
+        let btn = any_button_ptr(unsafe { live_panel() }, res);
         if btn != 0 {
             return btn;
         }
@@ -393,7 +466,7 @@ unsafe extern "C" fn on_show_tooltip_text(self_ptr: isize, text: isize, instant:
     }
     if cx_showing() && self_ptr != 0 {
         let tip_obj = unsafe { CGuiMan::new(self_ptr).tooltip_object() };
-        if button_index(unsafe { live_panel() }, tip_obj) >= 0 {
+        if any_button_index(unsafe { live_panel() }, tip_obj) >= 0 {
             return;
         }
     }
@@ -699,9 +772,10 @@ unsafe fn swap_slots_with(
     lay: &ButtonLayout,
     ops: &SwapOps,
 ) -> QuickbarSwapResult {
-    let pa = lay.button_ptr(panel, a);
-    let pb = lay.button_ptr(panel, b);
-    if pa == 0 || pb == 0 || a == b {
+    let ((home_a, slot_a), (home_b, slot_b)) = (home(panel, a), home(panel, b));
+    let pa = lay.button_ptr(home_a, slot_a);
+    let pb = lay.button_ptr(home_b, slot_b);
+    if panel == 0 || pa == 0 || pb == 0 || a == b {
         return QuickbarSwapResult::default();
     }
     let ca = unsafe { take_button_with(pa, lay) };
@@ -713,8 +787,8 @@ unsafe fn swap_slots_with(
     let gate = unsafe { core::ptr::read_unaligned(gate_ptr) };
     unsafe { core::ptr::write_unaligned(gate_ptr, 0) };
     unsafe {
-        put_button_with(panel, a as u8, pa, &cb, ops);
-        put_button_with(panel, b as u8, pb, &ca, ops);
+        put_button_with(home_a, slot_a as u8, pa, &cb, ops);
+        put_button_with(home_b, slot_b as u8, pb, &ca, ops);
         core::ptr::write_unaligned(gate_ptr, gate);
         (ops.send_button)(panel, pa);
         (ops.send_button)(panel, pb);
@@ -738,8 +812,9 @@ unsafe fn swap_slots_with(
     }
 }
 
-/// Swap engine quickbar slots `a` and `b` on `panel` (handling command-line macros by copying both owned
-/// `CExoString`s before resetting) with `SendGate` suppressed around the setters and one server sync each.
+/// Swap CX buttons `a` and `b` (`0..36` in the game's own `panel`, `36..60` in the extra sets') by copying both owned
+/// `CExoString`s of a command-line macro before resetting, with the game panel's `SendGate` suppressed around the setters
+/// and one server sync each, which the engine drops for a button that is none of its panel's 36.
 pub unsafe fn swap_slots(panel: isize, a: i32, b: i32) -> QuickbarSwapResult {
     let Some(lay) = ButtonLayout::live() else {
         return QuickbarSwapResult::default();
@@ -788,6 +863,11 @@ pub unsafe fn put_snapshot_slot(
 mod tests {
     use super::*;
     use core::sync::atomic::AtomicUsize;
+
+    use crate::platform::sync::SpinMutex;
+
+    /// The swap tests count sends in one place, and there is one extra panel for the process.
+    static TEST_LOCK: SpinMutex<()> = SpinMutex::new(());
 
     const TEST_BUTTONS_OFF: isize = 0x10;
     const TEST_STRIDE: isize = 0x80;
@@ -981,6 +1061,7 @@ mod tests {
 
     #[test]
     fn swap_command_line_macros_preserves_bytes_and_gates_sync() {
+        let _one = TEST_LOCK.lock();
         let mut mem = alloc::vec![0u8; (TEST_SEND_GATE as usize) + 16];
         let panel = mem.as_mut_ptr().expose_provenance() as isize;
         let ops = test_ops();
@@ -1065,7 +1146,50 @@ mod tests {
     }
 
     #[test]
+    fn swap_reaches_the_extra_sets() {
+        let _one = TEST_LOCK.lock();
+        let mut own_mem = alloc::vec![0u8; (TEST_SEND_GATE as usize) + 16];
+        let mut extra_mem = alloc::vec![0u8; (TEST_SEND_GATE as usize) + 16];
+        let panel = own_mem.as_mut_ptr().expose_provenance() as isize;
+        let extra = extra_mem.as_mut_ptr().expose_provenance() as isize;
+        let ops = test_ops();
+        let gate_of = |p: isize| core::ptr::with_exposed_provenance_mut::<i32>((p + TEST_LAYOUT.send_gate) as usize);
+        let taken = |p: isize, slot: i32| unsafe { take_button_with(TEST_LAYOUT.button_ptr(p, slot), &TEST_LAYOUT) };
+        // The game's own panel sends; the extra one never does.
+        unsafe { core::ptr::write_unaligned(gate_of(panel), 1) };
+
+        // Without an extra panel its buttons are nowhere, and nothing is touched.
+        unsafe { fake_set_feat(panel, 3, 42) };
+        assert_eq!(unsafe { swap_slots_with(panel, 3, BUTTONS + 5, &TEST_LAYOUT, &ops) }.status, 0);
+        assert_eq!((taken(panel, 3).slot_type, taken(panel, 3).param), (4, 42));
+
+        // A feat from the game's bar to the extra sets' sixth button: each set in its own panel, one sync each, the gate back.
+        set_extra_panel(extra);
+        SEND_COUNT.store(0, Ordering::Relaxed);
+        let across = unsafe { swap_slots_with(panel, 3, BUTTONS + 5, &TEST_LAYOUT, &ops) };
+        assert_eq!(across, QuickbarSwapResult { status: 1, got_a: 0, got_b: 4, want_a: 0, want_b: 4 });
+        assert_eq!((taken(panel, 3).slot_type, taken(extra, 5).slot_type, taken(extra, 5).param), (0, 4, 42));
+        assert_eq!(taken(panel, 5).slot_type, 0, "the slot of the same number in the game's panel is left alone");
+        assert_eq!(SEND_COUNT.load(Ordering::Relaxed), 2);
+        assert_eq!(unsafe { (core::ptr::read_unaligned(gate_of(panel)), core::ptr::read_unaligned(gate_of(extra))) }, (1, 0));
+
+        // A macro from the CapsLock set to the Alt one.
+        seed_command(extra, 0, b"Sit", b"/e sits");
+        let within = unsafe { swap_slots_with(panel, BUTTONS, BUTTONS + 12, &TEST_LAYOUT, &ops) };
+        assert_eq!((within.status, taken(extra, 0).slot_type), (1, 0));
+        let moved = taken(extra, 12);
+        assert_eq!((moved.label.as_slice(), moved.command.as_slice()), (&b"Sit"[..], &b"/e sits"[..]));
+
+        // With the game's own panel gone there is no gate to shut.
+        assert_eq!(unsafe { swap_slots_with(0, BUTTONS, BUTTONS + 12, &TEST_LAYOUT, &ops) }.status, 0);
+        set_extra_panel(0);
+        cleanup_panel_exos(extra);
+        assert_eq!(LIVE_EXO_ALLOCS.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn quickbar_atomics_and_null_safety() {
+        let _one = TEST_LOCK.lock();
         set_cx_armed(false);
         assert!(!cx_active());
         assert!(!cx_showing());
@@ -1084,7 +1208,27 @@ mod tests {
         assert_eq!(button_index(0, 0x1000), -1);
         assert_eq!(button_index(0x1000, 0), -1);
 
+        // The extra sets' twenty-four follow the game's 36, each looked up in its own panel; without one they are nowhere.
+        assert_eq!(any_button_ptr(0x1000, BUTTONS), 0);
+        assert_eq!(any_button_ptr(0x1000, 5), button_ptr(0x1000, 5));
+        set_extra_panel(0x90_0000);
+        for slot in [0, 11, 12, 23] {
+            let b = any_button_ptr(0x1000, BUTTONS + slot);
+            assert_eq!(b, button_ptr(0x90_0000, slot));
+            if b != 0 {
+                assert_eq!(any_button_index(0x1000, b), BUTTONS + slot);
+            }
+        }
+        assert_eq!(any_button_ptr(0x1000, ALL_BUTTONS), 0);
+        let past = button_ptr(0x90_0000, 24);
+        if past != 0 {
+            assert_eq!(any_button_index(0x1000, past), -1, "only the first twenty-four of the extra panel are buttons");
+        }
+        set_extra_panel(0);
+        assert_eq!(any_button_ptr(0x1000, BUTTONS), 0);
+
         unsafe {
+            assert_eq!(live_compass(), 0);
             assert_eq!(live_panel(), 0);
             place_panel(0, 1920, 1.0);
             reposition_live(1.0);

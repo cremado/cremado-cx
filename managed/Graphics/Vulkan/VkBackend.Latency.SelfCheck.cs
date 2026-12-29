@@ -89,6 +89,10 @@ internal sealed unsafe partial class VkBackend
         Knob<bool> k = CX.Alloy.Renderer.LowLatency;
         check.Expect(k.Default && k.Tier == Tier.User && k.Effect == Effect.Live,
             $"alloy.lowlatency defaults on as a live User toggle (got default={k.Default}, tier={k.Tier}, effect={k.Effect})");
+        // Fork (12-12): the driver's pacing stands aside while CX's own frame cap is set.
+        check.Expect(CX.Alloy.Renderer.LowLatencyWanted(true, 0) && !CX.Alloy.Renderer.LowLatencyWanted(true, 120)
+                     && !CX.Alloy.Renderer.LowLatencyWanted(false, 0) && !CX.Alloy.Renderer.LowLatencyWanted(false, 120),
+            "alloy.lowlatency paces only while general.fpscap is off (0)");
         log.Info(check.Ok ? "VkBackend.LatencyKnobSelfCheck: passed" : "VkBackend.LatencyKnobSelfCheck: FAILED");
     }
 

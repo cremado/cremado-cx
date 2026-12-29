@@ -25,6 +25,23 @@ public static partial class General
     /// <summary>Debug: log the player's position and the step guard's refusal count once a second, the lines the
     /// live step-guard examples read.</summary>
     public static readonly Knob<bool> StepLog;
+    /// <summary>On by default: a collection <see cref="MemorySettle"/> asks for in play runs beside the game, a background
+    /// gen2, and compaction waits for the game to be held. Off, v0.19.0's own two tiers: that collection first, and past its
+    /// ceiling a blocking, compacting one, which stops the game about a quarter of a second.</summary>
+    public static readonly Knob<bool> BgGc;
+    /// <summary>Off by default: on, <see cref="MainThreadCores"/> holds the main thread on the cores Windows ranks fastest.</summary>
+    public static readonly Knob<bool> FastCores;
+    /// <summary>0 (off) by default: N holds every present to an even 1/N s through <see cref="FramePacer"/>.</summary>
+    public static readonly Knob<int> FpsCap;
+    /// <summary>On by default: CX runs render-group knob sets and reads from <c>cx_cmd.txt</c> beside cx.cfg (<c>CommandFileService</c>).
+    /// Off leaves the file alone; what it finds there when it comes back on is set aside unrun.</summary>
+    public static readonly Knob<bool> CmdFile;
+    /// <summary>On by default: the period line also names every frame past 16.7 ms, with its zones, events and flags, and the
+    /// slow engine loads (<see cref="FrameZones.SpikeLine"/>). Diagnostics only.</summary>
+    public static readonly Knob<bool> SpikeLedger;
+    /// <summary>On by default: <see cref="MemorySettle"/> holds the collection after a load for a quiet moment (focus lost,
+    /// a loading screen, a menu); its growth bound still collects in play.</summary>
+    public static readonly Knob<bool> SettleQuiet;
 
     public static readonly KnobGroup About;
 
@@ -45,6 +62,42 @@ public static partial class General
                 + "SDL and the engine's own panel re-layout. 0 = off.");
         StepLog = G.Toggle("steplog", "steplog", false, Tier.ChatOnly,
             help: "Debug: log the step guard's refusals and the player's position once a second.");
+        BgGc = G.Toggle("bggc", "bggc", true, Tier.ChatOnly,
+            help: "Collect a load's garbage beside the game instead of stopping it. Where the game is held anyway (the lighting "
+                + "bake's loading screen, or no module loaded) the memory is also compacted; a collection beside the game "
+                + "leaves that compaction for the next such hold, and only a PC short of memory stops the game in play. Off, "
+                + "CX's stock rule: the garbage of a load is collected beside the game first, and past 768 MiB all the same by "
+                + "stopping it for about a quarter of a second.");
+        FastCores = G.Toggle("fastcores", "fastcores", false, Tier.ChatOnly,
+            help: "Hold the game's main thread on the cores Windows ranks fastest. Meant for hybrid Intel processors, where "
+                + "those are the favoured performance cores; leave it off on AMD. Off, Windows may run it on any core. "
+                + "Takes effect at the next frame.");
+        FpsCap = G.Slider("fpscap", "fpscap", 0, 1000, 1, 0, unit: "fps", tier: Tier.ChatOnly,
+            help: "CX's own frame cap: after each frame the game waits for the next point of an even 1/N s grid, a "
+                + "high-resolution timer then a short spin. A slow frame starts a new grid, so the next one is never rushed "
+                + "to catch up. 0 = off. Turn the game's own frame limiter off or set it above this, or the two fight. Load "
+                + "screens run free. Takes effect at the next frame.");
+        CmdFile = G.Toggle("cmdfile", "Commands from a file", true, Tier.ChatOnly,
+            help: "Runs CX render settings from cx_cmd.txt beside cx.cfg, one per line as typed in chat (/shadow floor 0.4), "
+                + "with an optional id first. Only number and on/off settings in the render groups (alloy, shadow, light, "
+                + "post, anim, emitsim, fog) are set or read, plus two diagnostics that only write to cx.log and change no pixel "
+                + "(/alloy consts, /shadow movers); every other group, text setting, button and reset is refused, and so are "
+                + "settings that act only at the next launch, settings that move others with them, render scale above 1, and the "
+                + "few that reach past the picture (the darkness test, the footstep sounds and the leg recorder with the switches "
+                + "that turn them on, the click log, anything that re-sends CX's capabilities). Nothing goes to chat or the server. "
+                + "Write cx_cmd.tmp, then rename it to cx_cmd.txt, and end every line with a line break; the file "
+                + "is taken once nobody holds it, so a line never runs twice. A file there at launch or written while this is "
+                + "off is set aside as cx_cmd.stale, unrun. Results go to cx_cmd.out and cx.log. Needs Enable chat commands on.");
+        SpikeLedger = G.Toggle("spikeledger", "spikeledger", true, Tier.ChatOnly,
+            help: "Diagnostics: every ten seconds cx.log also names each frame that took longer than 16.7 ms, with where its time "
+                + "went, what it carried (a window focus change, a collection, a slow engine load) and the slow loads by name. "
+                + "Changes no pixel. Off keeps nothing.");
+        SettleQuiet = G.Toggle("settlequiet", "settlequiet", true, Tier.ChatOnly,
+            help: "Holds the collection that follows a load for a quiet moment: the game window loses the focus, a loading "
+                + "screen is up, or the game is at a menu. A load that piles up more garbage than the usual bound is still "
+                + "collected at once, in play. Off, a background collection runs as soon as the load goes quiet, and a "
+                + "blocking one (bggc off) still waits for the lighting bake's loading screen or for no module to be loaded. "
+                + "Changes no pixel.");
         CommandRegistry.Global.Gate = () => Commands.V;
 
         About = KnobGroup.Declare("about", "General", "About", order: 110, title: "About",

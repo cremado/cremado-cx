@@ -49,6 +49,9 @@ internal static unsafe class ContentPrograms
         /// <summary>The pair as Rust read it (<see cref="RustHost.ContentRead"/>), its texts kept there; null before the read.
         /// This stage's to drop.</summary>
         public ContentPair? Pair;
+        /// <summary>A program of it did not build, so it is on the stages and libraries CX ships (<see cref="FallBack"/>) until the
+        /// module changes or the shaders reload; and that has still to be told, once one of these builds.</summary>
+        public bool Shipped, Untold;
         /// <summary>The pair could not translate or build against this module. A fact about the source, kept until the
         /// module changes.</summary>
         public bool Failed;
@@ -56,6 +59,9 @@ internal static unsafe class ContentPrograms
         /// is built for it.</summary>
         public bool Plain;
         public bool Cuts, Moves, WritesDepth, ReadsPlt, ForwardOnly, NoKeyhole, SetsAlpha;
+        /// <summary>The fragment half drops the material's alpha, an object's fade with it, as the engine runs it
+        /// (<see cref="ContentStage.Result.DropsFade"/>).</summary>
+        public bool DropsFade;
         /// <summary>The fragment half hands back a surface and an alpha alone: nothing it does after its lighting call
         /// lights, adds to or replaces the colour, so <see cref="DecalLayer"/> can take what it made.</summary>
         public bool SurfaceOnly;
@@ -213,6 +219,7 @@ internal static unsafe class ContentPrograms
                 if (s.NoKeyhole) traits |= RouteTable.Traits.Whole;
                 bool runs = !s.Failed && !s.Plain && (s.NatVs < 0 || StageResources.Live(s.NatVs)) && (s.NatFs < 0 || StageResources.Live(s.NatFs));
                 if (runs && MayAlterAlpha(feat)) traits |= RouteTable.Traits.Alpha;
+                if (runs && s.DropsFade) traits |= RouteTable.Traits.Unfaded;
             }
             _traits[feat] = traits;
         }
@@ -287,6 +294,13 @@ internal static unsafe class ContentPrograms
             _reg.Log?.Info($"{What(s)}: adds nothing to the stock pair -- Alloy's own lit stage is its shading");
             return false;
         }
+        Take(s, pair);
+        return true;
+    }
+
+    /// <summary><paramref name="pair"/> as <paramref name="s"/>'s own, with the facts its translation gives.</summary>
+    private static void Take(Stage s, ContentPair pair)
+    {
         (ContentStage.Result? v, ContentStage.Result? f) = (pair.Vertex, pair.Fragment);
         s.Pair = pair;
         s.VsStock = v == null;
@@ -294,12 +308,32 @@ internal static unsafe class ContentPrograms
         s.Cuts = f?.Cuts ?? false;
         s.WritesDepth = f?.WritesDepth ?? false;
         s.SetsAlpha = f?.SetsAlpha ?? false;
+        s.DropsFade = f?.DropsFade ?? false;
         s.ReadsPlt = (f?.ReadsPlt ?? false) || (v?.ReadsPlt ?? false);
         s.ForwardOnly = f?.ForwardOnly ?? false;
         s.NoKeyhole = f?.NoKeyhole ?? false;
         s.SurfaceOnly = f == null || (!f.Post || f.AlphaPost) && !f.SelfIllum && !f.ReadsLights;
         s.Params = f?.Params ?? v!.Params;
         s.FactsRead = true;
+    }
+
+    /// <summary>A program of the pair did not build, for <paramref name="why"/>. With an override of CX's own stages or libraries in
+    /// its text the pair starts again on the shipped ones, every program of it and its own halves as they are: one broken file of
+    /// the player's would else cost him every pair. False when none was in it, so that its halves are at fault.</summary>
+    private static bool FallBack(int feat, Stage s, string why)
+    {
+        if (s.Shipped || s.Pair is not { } had) return false;
+        s.Shipped = true;
+        // a half's own name, not its stage id, says whether it is a native stage: a lost context forgets the ids alone
+        var names = new PairNames(s.HostVs, s.HostFs, s.HostVs != s.Vs, s.HostFs != s.Fs);
+        if (RustHost.ContentShipped(had.Handle, feat, in names) is not { } own) return false;
+        if (why.Length > 0) _reg.Log?.Always(why);
+        _reg.Log?.Always($"{What(s)}: did not build with an override of CX's own shaders in it (logged above) -- it starts again from "
+                       + "the shipped ones, its own stages as they are");
+        DropPair(s);
+        Take(s, own);
+        s.Untold = true;
+        StartVk(feat, s);
         return true;
     }
 
@@ -326,6 +360,9 @@ internal static unsafe class ContentPrograms
     /// <summary>Has this pair's build happened -- its programs are up, or it is the plain path, or it was refused?
     /// Until then its pipeline keys are not knowable: the twins come off its translation.</summary>
     internal static bool Settled(int feat) => VerdictOf(feat).Settled != 0;
+
+    /// <summary>Does <paramref name="feat"/> name a registered pair, settled or not?</summary>
+    internal static bool Known(int feat) => Of(feat) != null;
 
     /// <summary>Has this content pair settled onto the plain stock path (both halves stock-shaped, or refused/failed
     /// to build for this module)? Non-content ids also read plain; an unsettled or running pair reads false.</summary>
@@ -357,8 +394,19 @@ internal static unsafe class ContentPrograms
         if (Of(feat) is not { Pair: { } pair } s || ProgramOf(feat, v) == 0) return ContentPoll.Unasked;
         // the images are read when it is queued: a batch asks every frame until the worker is done
         ContentPoll at = SlotPrograms.Content(vk, pair.Handle, v, "", peek: true, out handle, out why);
-        return at != ContentPoll.Unasked ? at
-             : SlotPrograms.Content(vk, pair.Handle, v, StageResources.VkImageList(s.NatVs, s.NatFs), peek: false, out handle, out why);
+        if (at == ContentPoll.Unasked)
+            at = SlotPrograms.Content(vk, pair.Handle, v, StageResources.VkImageList(s.NatVs, s.NatFs), peek: false, out handle, out why);
+        if (at == ContentPoll.Refused && FallBack(feat, s, why))
+        {
+            why = "";
+            return ContentPoll.Waiting;
+        }
+        if (at == ContentPoll.Ready && s.Untold)
+        {
+            s.Untold = false;
+            SlotPrograms.NoteLost($"content pair {s.Vs}/{s.Fs}");
+        }
+        return at;
     }
 
     /// <summary>Has the worker nothing left to do for the pair's <paramref name="v"/> program -- compiled, refused, or not
@@ -383,6 +431,10 @@ internal static unsafe class ContentPrograms
     /// the engine to blend it does? Only once it runs, as <see cref="Cuts"/>; the build's edge re-asks the recipes.</summary>
     internal static bool SetsAlpha(int feat) => Of(feat) is { P.Fwd: not 0, SetsAlpha: true };
 
+    /// <summary>Does this pair's fragment half set its colour's alpha outright after the stock opener, dropping the material's
+    /// alpha and with it the object's fade, as the engine runs it? Haze's hair stage does: the normal game keeps a hiding
+    /// character's hair and face solid. Only once it runs, as <see cref="SetsAlpha"/>.</summary>
+    internal static bool DropsFade(int feat) => Of(feat) is { P.Fwd: not 0, DropsFade: true };
 
     /// <summary>May this pair move its vertices -- a vertex half not known to be stock? Asked when a record's cull sphere
     /// is written, which may be before the pair builds: such a part is never frustum-culled, as a posed skin is not.</summary>
@@ -399,7 +451,7 @@ internal static unsafe class ContentPrograms
 
     /// <summary>Off-device only: settle a registered content pair with explicit facts for self-checks.</summary>
     internal static void SelfCheckSettle(int feat, bool vsStock, bool cuts, bool setsAlpha, bool plain = false, bool failed = false,
-                                         bool writesDepth = false, bool forwardOnly = false, bool surfaceOnly = false)
+                                         bool writesDepth = false, bool forwardOnly = false, bool surfaceOnly = false, bool dropsFade = false)
     {
         if (Of(feat) is not { } s) return;
         bool wasSetsAlpha = s.SetsAlpha;
@@ -413,6 +465,7 @@ internal static unsafe class ContentPrograms
         s.WritesDepth = writesDepth;
         s.SetsAlpha = setsAlpha;
         s.SurfaceOnly = surfaceOnly;
+        s.DropsFade = dropsFade;
         s.ForwardOnly = plan.NoDef != 0;
         s.P = new ProgramSet
         {
@@ -568,7 +621,8 @@ internal static unsafe class ContentPrograms
         bool hadSetsAlpha = s.SetsAlpha;
         s.P = new ProgramSet();
         s.Failed = false; s.Plain = false; s.Cuts = false; s.Moves = false; s.WritesDepth = false; s.Wanted = false; s.WaterWanted = false; s.BlendWanted = false; s.CoverWanted = false; s.FactsRead = false;
-        s.ReadsPlt = false; s.SetsAlpha = false; s.NoKeyhole = false; s.ForwardOnly = false; s.SurfaceOnly = false;
+        s.ReadsPlt = false; s.SetsAlpha = false; s.DropsFade = false; s.NoKeyhole = false; s.ForwardOnly = false; s.SurfaceOnly = false;
+        s.Shipped = false; s.Untold = false;
         DropPair(s);
         s.VsStock = Stock(MtrFeed.ShaderText(s.Vs), false);
         s.HostVs = ""; s.HostFs = "";
@@ -708,6 +762,30 @@ internal static unsafe class ContentPrograms
             check.Expect(Settled(a) && !MayAlterAlpha(a) && !OwnDepth(a) && HasDeferred(a) && !IsForwardOnly(a)
                          && Issue.HostedBody(true, a) && !Issue.ForwardOnlyHost(true, a),
                          "a settled deferred content pair that alters neither alpha nor coverage nor depth stops blocking DecalLayer/prepass");
+            // #484 (2026-12-15): the #410 kilt (vs_p410c_* over stock fslit_nm) on a hiding character
+            SelfCheckSettle(a, vsStock: false, cuts: false, setsAlpha: false);
+            bool kiltHosted = Issue.FadedMoverHost(true, true, a, false);
+            check.Expect(kiltHosted && !Issue.BlendedAlphaHost(true, a) && Issue.HostedBody(true, a) && MayMove(a),
+                         "a faded part of a pair that places its own vertices is hosted, though it alters no alpha");
+            check.Expect(Issue.SitsOitOut(kiltHosted, Issue.AuroraSrcAlpha, Issue.AuroraOneMinusSrcAlpha)
+                         && Issue.WorldContentVariant(false, true, blendForward: true, altersAlpha: kiltHosted) == ContentVariant.Forward
+                         && !Issue.SkipPlainBlendedFallback(true, kiltHosted, true, splitRan: false),
+                         "...so it sits the accumulation out and its whole body draws through its lean forward program after the resolve");
+            check.Expect(!Issue.FadedMoverHost(false, true, a, false) && !Issue.FadedMoverHost(true, true, a, true)
+                         && !Issue.FadedMoverHost(true, false, a, false),
+                         "an unfaded part, a decal and an unlit part of it keep their paths");
+            check.Expect(Issue.SkipPlainBlendedFallback(true, false, true, splitRan: true),
+                         "unfaded, its rest still never draws through the plain stages once the interiors drew its body");
+            SelfCheckSettle(a, vsStock: true, cuts: false, setsAlpha: false);
+            check.Expect(!Issue.FadedMoverHost(true, true, a, false), "a faded part of a pair with a stock vertex half is no mover");
+            // #484 v2 (2026-12-15): Haze's hair stage (its CX main sets the strand mask as the alpha after the opener)
+            check.Expect(!DropsFade(a), "a pair settled without the fact keeps the fade");
+            SelfCheckSettle(a, vsStock: true, cuts: true, setsAlpha: false, dropsFade: true);
+            check.Expect(DropsFade(a) && MayAlterAlpha(a) && PairTraits(out _)[a] == (RouteTable.Traits.Alpha | RouteTable.Traits.Unfaded),
+                         "a cutting pair that sets its alpha after the opener drops the fade, and the route is told");
+            SelfCheckSettle(a, vsStock: true, cuts: true, setsAlpha: false, failed: true, dropsFade: true);
+            check.Expect(!DropsFade(a) && PairTraits(out _)[a] == RouteTable.Traits.None,
+                         "...only while its program runs: a pair that failed draws as the plain stages fade it");
             SelfCheckSettle(a, vsStock: true, cuts: true, setsAlpha: true, surfaceOnly: true);
             check.Expect(WritesDecal(a) && MayAlterAlpha(a) && ProgramOf(a, ContentVariant.Decal) != 0,
                          "a pair that only sets its alpha has no ground-decal writer, so its roads are lit twice");

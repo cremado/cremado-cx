@@ -59,6 +59,9 @@ internal static partial class ContentStage
         /// <summary>Does the post body write the fragment's alpha (whether alpha-only or alongside colour edits), so a
         /// <c>Transparency 1</c> material blends off what the stage writes?</summary>
         public bool SetsAlpha;
+        /// <summary>Does the fragment half's <c>main</c> set the colour's alpha outright between the stock opener and its
+        /// lighting call? In the engine that drops the material's alpha, an object's fade with it.</summary>
+        public bool DropsFade;
         /// <summary>Does the fragment half write <c>gl_FragDepth</c> (in OpenGL <c>[0, 1]</c> window depth)?</summary>
         public bool WritesDepth;
         /// <summary>Does the pair have to draw forward, with no deferred twin?</summary>

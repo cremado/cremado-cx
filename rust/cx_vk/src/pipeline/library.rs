@@ -35,10 +35,10 @@ use crate::Refusal;
 pub enum PartKey {
     /// Vertex input: the vertex layout and topology.
     Vi { layout: u32, topo: u8 },
-    /// Pre-raster: the vertex-side stages and depth clamp (cull, winding and bias are dynamic).
-    Pr { vs: u32, gs: u32, ts: u32, ms: u32, clamp: u8 },
-    /// Fragment: the fragment stage and the sample state (depth is dynamic).
-    Fs { fs: u32, samples: i32, a2c: u8 },
+    /// Pre-raster: the vertex-side stages, depth clamp and the shading rate (cull, winding and bias are dynamic).
+    Pr { vs: u32, gs: u32, ts: u32, ms: u32, clamp: u8, rate: u8 },
+    /// Fragment: the fragment stage, the sample state and the shading rate (depth is dynamic).
+    Fs { fs: u32, samples: i32, a2c: u8, rate: u8 },
     /// Output: the targets, the sample state, and the blend unless blend is dynamic.
     Fo { colors: [u8; MAX_COLORS], count: i32, depth: u8, samples: i32, a2c: u8, dyn_blend: bool, blend: [AttachmentBlend; MAX_COLORS] },
 }
@@ -77,8 +77,8 @@ pub fn pipe_key(d: &PipelineDescFfi, dyn_blend: bool) -> PipeKey {
     }
     PipeKey {
         vi: PartKey::Vi { layout: d.layout.0, topo: d.topo },
-        pr: PartKey::Pr { vs: d.vs.0, gs: d.gs.0, ts: d.ts.0, ms: d.ms.0, clamp: d.raster.depth_clamp },
-        fs: PartKey::Fs { fs: d.fs.0, samples, a2c: d.alpha_to_coverage },
+        pr: PartKey::Pr { vs: d.vs.0, gs: d.gs.0, ts: d.ts.0, ms: d.ms.0, clamp: d.raster.depth_clamp, rate: d.rate() },
+        fs: PartKey::Fs { fs: d.fs.0, samples, a2c: d.alpha_to_coverage, rate: d.rate() },
         fo: PartKey::Fo {
             colors,
             count: n as i32,
@@ -642,5 +642,19 @@ mod tests {
         let mut c = a;
         c.targets.color_count = -4;
         assert!(matches!(pipe_key(&c, false).fo, PartKey::Fo { count: 0, .. }));
+    }
+
+    #[test]
+    fn a_coarse_rate_splits_the_two_stage_parts_alone() {
+        let a = desc();
+        let (mut one, mut four) = (a, a);
+        one.fragment_size = 1;
+        four.fragment_size = 4;
+        let (ka, kf) = (pipe_key(&a, true), pipe_key(&four, true));
+        assert_eq!(ka, pipe_key(&one, true), "a pipeline asking 1 is the one asking nothing");
+        assert_eq!(ka.part(PART_VI), kf.part(PART_VI));
+        assert_eq!(ka.part(PART_FO), kf.part(PART_FO));
+        assert_ne!(ka.part(PART_PR), kf.part(PART_PR));
+        assert_ne!(ka.part(PART_FS), kf.part(PART_FS));
     }
 }

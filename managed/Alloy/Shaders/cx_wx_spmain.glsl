@@ -234,16 +234,17 @@ void main()
     else if (uLit != 0 && alive)
     {
         float ndl = clamp(dot(N, uAreaDir), 0.0, 1.0);
+        // shadow.nightfill: the ring's diffuse takes the fill's share (CxSunFill); the beads' vSunVis above stays raw
         if (uSplashPre != 0)
         {
-            vec3 sun = uAreaDiffuse * (ndl * preSunVis);
+            vec3 sun = uAreaDiffuse * (ndl * CxSunFill(preSunVis));
             vLight = CxLitFloor(uAreaAmbient * mix(CX_SPLASH_AMB, 1.0, ndl) + sun + preLamps * clamp(dot(N, preLampDir), 0.0, 1.0));
         }
         else
         {
             vec4 cc = uProj * cv;
             cxClusterXY = (cc.xy / max(cc.w, 1e-3) * 0.5 + 0.5) * vec2(uGrid.xy);
-            vec3 sun = uAreaDiffuse * (ndl * CxSunShadow(P, N, ndl, ndl));
+            vec3 sun = uAreaDiffuse * (ndl * CxSunFill(CxSunShadow(P, N, ndl, ndl)));
             vLight = CxLitFloor(uAreaAmbient * mix(CX_SPLASH_AMB, 1.0, ndl) + sun + CxClusteredDiffuse(P, N, max(-cv.z, 1e-3)));
         }
     }

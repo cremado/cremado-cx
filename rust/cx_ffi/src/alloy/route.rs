@@ -122,6 +122,8 @@ mod tests {
         let (held, mut cast_ok) = ([5isize; 3], [1u8; 3]);
         let mut columns: cx_core::alloy::db::stage::Columns = zeros();
         columns.cast_ok = cast_ok.as_mut_ptr();
+        let cast_only = [0u8; 3];
+        columns.cast_only = cast_only.as_ptr();
         let mut pass: Pass = zeros();
         (pass.columns, pass.held) = (&raw const columns, held.as_ptr());
         pass.flags = flags::PREPARE | flags::POLL;

@@ -139,6 +139,7 @@ pub enum LayoutId {
     CreatureGold,
     CreatureIsAssociate,
     CreatureMasterId,
+    CreaturePolymorphed,
     QuickbarButtons,
     QuickbarButtonStride,
     QuickButtonType,
@@ -152,6 +153,9 @@ pub enum LayoutId {
     QuickButtonCommand,
     QuickButtonCommandLabel,
     QuickbarSendGate,
+    GuiInGameCompass,
+    CompassPanelView,
+    SizeOfQuickbarPanel,
     GuiObjectFlags,
     GuiObjTypeSlot,
     MultiInvboxCols,
@@ -176,9 +180,11 @@ pub enum LayoutId {
     ItemIdentified,
     ItemActivePropertyCount,
     ItemActiveProperties,
+    ItemPropertyUses,
     ItemPropertyStride,
     ItemPropertyType,
     ItemPropertySubType,
+    ItemPropertyCost,
     BaseItemEquipSlots,
     BaseItemInvSlotWidth,
     BaseItemInvSlotHeight,
@@ -1232,7 +1238,7 @@ pub enum LayoutId {
     MdlcModelAnimScale,
 }
 
-pub const LAYOUT_META: [LayoutMeta; 1204] = [
+pub const LAYOUT_META: [LayoutMeta; 1210] = [
     LayoutMeta { row: "ModulePredictYawImpulse", class_name: "CNWCModule", field_name: "predictYawImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ModulePredictPitchImpulse", class_name: "CNWCModule", field_name: "predictPitchImpulse", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "RtModuleMinutesPerHour", class_name: "ShaderExposedRuntimeData", field_name: "moduleMinutesPerHour", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1346,6 +1352,7 @@ pub const LAYOUT_META: [LayoutMeta; 1204] = [
     LayoutMeta { row: "CreatureGold", class_name: "CNWCCreature", field_name: "gold", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureIsAssociate", class_name: "CNWCCreature", field_name: "isAssociate", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "CreatureMasterId", class_name: "CNWCCreature", field_name: "masterId", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "CreaturePolymorphed", class_name: "CNWCCreature", field_name: "polymorphed", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickbarButtons", class_name: "CPanelQuickBar", field_name: "buttons", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickbarButtonStride", class_name: "CPanelQuickBar", field_name: "buttonStride", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickButtonType", class_name: "CGuiQuickButton", field_name: "type", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1359,6 +1366,9 @@ pub const LAYOUT_META: [LayoutMeta; 1204] = [
     LayoutMeta { row: "QuickButtonCommand", class_name: "CGuiQuickButton", field_name: "command", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickButtonCommandLabel", class_name: "CGuiQuickButton", field_name: "commandLabel", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "QuickbarSendGate", class_name: "CPanelQuickBar", field_name: "sendGate", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "GuiInGameCompass", class_name: "CGuiInGame", field_name: "compass", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "CompassPanelView", class_name: "CGuiCompassPanel", field_name: "viewport", probe: ProbeKind::None, embedded: true, count: 0 },
+    LayoutMeta { row: "SizeOfQuickbarPanel", class_name: "CPanelQuickBar", field_name: "sizeof", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiObjectFlags", class_name: "CGuiObject", field_name: "flags", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "GuiObjTypeSlot", class_name: "CGuiObject", field_name: "vtbl.GetGuiObjType", probe: ProbeKind::VtblSlot, embedded: false, count: 0 },
     LayoutMeta { row: "MultiInvboxCols", class_name: "CGuiMultiInvbox", field_name: "cols", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -1383,9 +1393,11 @@ pub const LAYOUT_META: [LayoutMeta; 1204] = [
     LayoutMeta { row: "ItemIdentified", class_name: "CNWCItem", field_name: "identified", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemActivePropertyCount", class_name: "CNWCItem", field_name: "activePropertyCount", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemActiveProperties", class_name: "CNWCItem", field_name: "activeProperties", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "ItemPropertyUses", class_name: "CNWCItem", field_name: "propertyUses", probe: ProbeKind::None, embedded: false, count: 8 },
     LayoutMeta { row: "ItemPropertyStride", class_name: "CNWItemProperty", field_name: "stride", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemPropertyType", class_name: "CNWItemProperty", field_name: "propertyName", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "ItemPropertySubType", class_name: "CNWItemProperty", field_name: "subType", probe: ProbeKind::None, embedded: false, count: 0 },
+    LayoutMeta { row: "ItemPropertyCost", class_name: "CNWItemProperty", field_name: "costValue", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemEquipSlots", class_name: "CNWBaseItem", field_name: "equipSlots", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemInvSlotWidth", class_name: "CNWBaseItem", field_name: "invSlotWidth", probe: ProbeKind::None, embedded: false, count: 0 },
     LayoutMeta { row: "BaseItemInvSlotHeight", class_name: "CNWBaseItem", field_name: "invSlotHeight", probe: ProbeKind::None, embedded: false, count: 0 },
@@ -2440,7 +2452,7 @@ pub const LAYOUT_META: [LayoutMeta; 1204] = [
 ];
 
 impl LayoutId {
-    pub const COUNT: usize = 1204;
+    pub const COUNT: usize = 1210;
     #[inline]
     pub const fn meta(self) -> &'static LayoutMeta {
         &LAYOUT_META[self as usize]
@@ -2560,6 +2572,7 @@ impl LayoutId {
             "CreatureGold" => Some(Self::CreatureGold),
             "CreatureIsAssociate" => Some(Self::CreatureIsAssociate),
             "CreatureMasterId" => Some(Self::CreatureMasterId),
+            "CreaturePolymorphed" => Some(Self::CreaturePolymorphed),
             "QuickbarButtons" => Some(Self::QuickbarButtons),
             "QuickbarButtonStride" => Some(Self::QuickbarButtonStride),
             "QuickButtonType" => Some(Self::QuickButtonType),
@@ -2573,6 +2586,9 @@ impl LayoutId {
             "QuickButtonCommand" => Some(Self::QuickButtonCommand),
             "QuickButtonCommandLabel" => Some(Self::QuickButtonCommandLabel),
             "QuickbarSendGate" => Some(Self::QuickbarSendGate),
+            "GuiInGameCompass" => Some(Self::GuiInGameCompass),
+            "CompassPanelView" => Some(Self::CompassPanelView),
+            "SizeOfQuickbarPanel" => Some(Self::SizeOfQuickbarPanel),
             "GuiObjectFlags" => Some(Self::GuiObjectFlags),
             "GuiObjTypeSlot" => Some(Self::GuiObjTypeSlot),
             "MultiInvboxCols" => Some(Self::MultiInvboxCols),
@@ -2597,9 +2613,11 @@ impl LayoutId {
             "ItemIdentified" => Some(Self::ItemIdentified),
             "ItemActivePropertyCount" => Some(Self::ItemActivePropertyCount),
             "ItemActiveProperties" => Some(Self::ItemActiveProperties),
+            "ItemPropertyUses" => Some(Self::ItemPropertyUses),
             "ItemPropertyStride" => Some(Self::ItemPropertyStride),
             "ItemPropertyType" => Some(Self::ItemPropertyType),
             "ItemPropertySubType" => Some(Self::ItemPropertySubType),
+            "ItemPropertyCost" => Some(Self::ItemPropertyCost),
             "BaseItemEquipSlots" => Some(Self::BaseItemEquipSlots),
             "BaseItemInvSlotWidth" => Some(Self::BaseItemInvSlotWidth),
             "BaseItemInvSlotHeight" => Some(Self::BaseItemInvSlotHeight),
@@ -3774,6 +3792,7 @@ pub enum SymId {
     FeedbackHitCheckNonHostile,
     SetHitcheckIgnoreList,
     SdlGetModState,
+    SdlSetHint,
     SdlGetKeyboardFocus,
     SdlShowSimpleMessageBox,
     SdlGetMouseState,
@@ -4298,6 +4317,7 @@ pub enum SymId {
     ExoSoundStreamThread,
     InvSetInventoryVisible,
     InvToggleDisplay,
+    InvClearInventory,
     InvHandleInvButton,
     InvCloseForLevelup,
     SendPossessFamiliar,
@@ -4335,6 +4355,22 @@ pub enum SymId {
     QuickButtonSetSla,
     QuickButtonSetCommand,
     QuickButtonHandleLeftButton,
+    QuickbarCtor,
+    QuickbarDelete,
+    QuickbarSetCommand,
+    QuickbarUpdateItems,
+    QuickbarRemoveItem,
+    QuickbarUpdateItemCount,
+    QuickbarUpdateFeats,
+    QuickbarUpdateModes,
+    QuickbarUpdatePolymorph,
+    QuickbarUpdateSpells,
+    QuickbarUpdateSla,
+    QuickbarUpdateSpontaneous,
+    QuickbarUpdateSummon,
+    QuickbarUpdateEmotes,
+    QuickbarUpdateAssociates,
+    QuickbarUpdateAttacks,
     DragSourceMoveCaptured,
     ItemPlayDropSound,
     GetInventoryPanel,
@@ -4502,7 +4538,7 @@ pub enum SymId {
     FeedbackHitCheck,
 }
 
-pub const SYM_META: [SymMeta; 824] = [
+pub const SYM_META: [SymMeta; 842] = [
     SymMeta { const_name: "HandleWMKeyDown", linux_name: "_Z22HandleWMKeyDownMessagejj", win: WinSpec::Nm("?HandleWMKeyDownMessage@@YAHII@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "WinMessageHandler", linux_name: "_Z17WinMessageHandlerP9SDL_Event", win: WinSpec::Nm("?WinMessageHandler@@YAHPEATSDL_Event@@@Z"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SwapBuffers", linux_name: "_ZN8GLRender11SwapBuffersEP10SDL_Window", win: WinSpec::Nm("?SwapBuffers@GLRender@@CAXPEAUSDL_Window@@@Z"), linux_anchored: false, unique_key: true },
@@ -4601,6 +4637,7 @@ pub const SYM_META: [SymMeta; 824] = [
     SymMeta { const_name: "FeedbackHitCheckNonHostile", linux_name: "_ZN21CClientExoAppInternal26FeedbackHitCheckNonHostileEPP10CNWCObjectP6VectorPii", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SetHitcheckIgnoreList", linux_name: "_ZN21CClientExoAppInternal21SetHitcheckIgnoreListEP4ListIP10CAurObjectE", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlGetModState", linux_name: "SDL_GetModState", win: WinSpec::Nm("SDL_GetModState"), linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "SdlSetHint", linux_name: "SDL_SetHint", win: WinSpec::Nm("SDL_SetHint"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlGetKeyboardFocus", linux_name: "SDL_GetKeyboardFocus", win: WinSpec::Nm("SDL_GetKeyboardFocus"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlShowSimpleMessageBox", linux_name: "SDL_ShowSimpleMessageBox", win: WinSpec::Nm("SDL_ShowSimpleMessageBox"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SdlGetMouseState", linux_name: "SDL_GetMouseState", win: WinSpec::Nm("SDL_GetMouseState"), linux_anchored: false, unique_key: true },
@@ -5125,6 +5162,7 @@ pub const SYM_META: [SymMeta; 824] = [
     SymMeta { const_name: "ExoSoundStreamThread", linux_name: "g_ExoSoundStreamThread", win: WinSpec::Nm("?g_ExoSoundStreamThread@@3VCExoSoundStreamThread@@A"), linux_anchored: false, unique_key: true },
     SymMeta { const_name: "InvSetInventoryVisible", linux_name: "_ZN15CPanelInventory19SetInventoryVisibleEiij", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "InvToggleDisplay", linux_name: "_ZN15CPanelInventory13ToggleDisplayEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "InvClearInventory", linux_name: "_ZN15CPanelInventory14ClearInventoryEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "InvHandleInvButton", linux_name: "_ZN10CGuiInGame15HandleInvButtonEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "InvCloseForLevelup", linux_name: "_ZN10CGuiInGame19CloseGUIsForLevelupEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "SendPossessFamiliar", linux_name: "_ZN11CNWCMessage39SendPlayerToServerInput_PossessFamiliarEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -5162,6 +5200,22 @@ pub const SYM_META: [SymMeta; 824] = [
     SymMeta { const_name: "QuickButtonSetSla", linux_name: "_ZN15CGuiQuickButton25SetButtonSpellLikeAbilityEl", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "QuickButtonSetCommand", linux_name: "_ZN15CGuiQuickButton21SetButtonCommandFinalERK10CExoStringS2_", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "QuickButtonHandleLeftButton", linux_name: "_ZN15CGuiQuickButton16HandleLeftButtonEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarCtor", linux_name: "_ZN14CPanelQuickBarC1Ev", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarDelete", linux_name: "_ZN14CPanelQuickBarD0Ev", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarSetCommand", linux_name: "_ZN14CPanelQuickBar17SetButton_CommandEhRK10CExoStringS2_", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateItems", linux_name: "_ZN14CPanelQuickBar17UpdateItemButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarRemoveItem", linux_name: "_ZN14CPanelQuickBar10RemoveItemEP8CNWCItem", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateItemCount", linux_name: "_ZN14CPanelQuickBar22UpdateItemUseCountTextEj", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateFeats", linux_name: "_ZN14CPanelQuickBar17UpdateFeatButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateModes", linux_name: "_ZN14CPanelQuickBar17UpdateModeButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdatePolymorph", linux_name: "_ZN14CPanelQuickBar22UpdatePolymorphButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateSpells", linux_name: "_ZN14CPanelQuickBar18UpdateSpellButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateSla", linux_name: "_ZN14CPanelQuickBar29UpdateSpellLikeAbilityButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateSpontaneous", linux_name: "_ZN14CPanelQuickBar33UpdateSpontaneouslyCastingEnabledEh", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateSummon", linux_name: "_ZN14CPanelQuickBar26UpdateSummonPossessButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateEmotes", linux_name: "_ZN14CPanelQuickBar18UpdateEmoteButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateAssociates", linux_name: "_ZN14CPanelQuickBar22UpdateAssociateButtonsEji", win: WinSpec::At, linux_anchored: false, unique_key: true },
+    SymMeta { const_name: "QuickbarUpdateAttacks", linux_name: "_ZN14CPanelQuickBar19UpdateAttackButtonsEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "DragSourceMoveCaptured", linux_name: "_ZN14CGuiDragSource23HandleMouseMoveCapturedEii", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "ItemPlayDropSound", linux_name: "_ZN8CNWCItem13PlayDropSoundEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
     SymMeta { const_name: "GetInventoryPanel", linux_name: "_ZN13CClientExoApp17GetInventoryPanelEv", win: WinSpec::At, linux_anchored: false, unique_key: true },
@@ -5330,7 +5384,7 @@ pub const SYM_META: [SymMeta; 824] = [
 ];
 
 impl SymId {
-    pub const COUNT: usize = 824;
+    pub const COUNT: usize = 842;
     #[inline]
     pub const fn meta(self) -> &'static SymMeta {
         &SYM_META[self as usize]
@@ -5435,6 +5489,7 @@ impl SymId {
             "_ZN21CClientExoAppInternal26FeedbackHitCheckNonHostileEPP10CNWCObjectP6VectorPii" => Some(Self::FeedbackHitCheckNonHostile),
             "_ZN21CClientExoAppInternal21SetHitcheckIgnoreListEP4ListIP10CAurObjectE" => Some(Self::SetHitcheckIgnoreList),
             "SDL_GetModState" => Some(Self::SdlGetModState),
+            "SDL_SetHint" => Some(Self::SdlSetHint),
             "SDL_GetKeyboardFocus" => Some(Self::SdlGetKeyboardFocus),
             "SDL_ShowSimpleMessageBox" => Some(Self::SdlShowSimpleMessageBox),
             "SDL_GetMouseState" => Some(Self::SdlGetMouseState),
@@ -5958,6 +6013,7 @@ impl SymId {
             "g_ExoSoundStreamThread" => Some(Self::ExoSoundStreamThread),
             "_ZN15CPanelInventory19SetInventoryVisibleEiij" => Some(Self::InvSetInventoryVisible),
             "_ZN15CPanelInventory13ToggleDisplayEv" => Some(Self::InvToggleDisplay),
+            "_ZN15CPanelInventory14ClearInventoryEv" => Some(Self::InvClearInventory),
             "_ZN10CGuiInGame15HandleInvButtonEv" => Some(Self::InvHandleInvButton),
             "_ZN10CGuiInGame19CloseGUIsForLevelupEv" => Some(Self::InvCloseForLevelup),
             "_ZN11CNWCMessage39SendPlayerToServerInput_PossessFamiliarEv" => Some(Self::SendPossessFamiliar),
@@ -5995,6 +6051,22 @@ impl SymId {
             "_ZN15CGuiQuickButton25SetButtonSpellLikeAbilityEl" => Some(Self::QuickButtonSetSla),
             "_ZN15CGuiQuickButton21SetButtonCommandFinalERK10CExoStringS2_" => Some(Self::QuickButtonSetCommand),
             "_ZN15CGuiQuickButton16HandleLeftButtonEv" => Some(Self::QuickButtonHandleLeftButton),
+            "_ZN14CPanelQuickBarC1Ev" => Some(Self::QuickbarCtor),
+            "_ZN14CPanelQuickBarD0Ev" => Some(Self::QuickbarDelete),
+            "_ZN14CPanelQuickBar17SetButton_CommandEhRK10CExoStringS2_" => Some(Self::QuickbarSetCommand),
+            "_ZN14CPanelQuickBar17UpdateItemButtonsEv" => Some(Self::QuickbarUpdateItems),
+            "_ZN14CPanelQuickBar10RemoveItemEP8CNWCItem" => Some(Self::QuickbarRemoveItem),
+            "_ZN14CPanelQuickBar22UpdateItemUseCountTextEj" => Some(Self::QuickbarUpdateItemCount),
+            "_ZN14CPanelQuickBar17UpdateFeatButtonsEv" => Some(Self::QuickbarUpdateFeats),
+            "_ZN14CPanelQuickBar17UpdateModeButtonsEv" => Some(Self::QuickbarUpdateModes),
+            "_ZN14CPanelQuickBar22UpdatePolymorphButtonsEv" => Some(Self::QuickbarUpdatePolymorph),
+            "_ZN14CPanelQuickBar18UpdateSpellButtonsEv" => Some(Self::QuickbarUpdateSpells),
+            "_ZN14CPanelQuickBar29UpdateSpellLikeAbilityButtonsEv" => Some(Self::QuickbarUpdateSla),
+            "_ZN14CPanelQuickBar33UpdateSpontaneouslyCastingEnabledEh" => Some(Self::QuickbarUpdateSpontaneous),
+            "_ZN14CPanelQuickBar26UpdateSummonPossessButtonsEv" => Some(Self::QuickbarUpdateSummon),
+            "_ZN14CPanelQuickBar18UpdateEmoteButtonsEv" => Some(Self::QuickbarUpdateEmotes),
+            "_ZN14CPanelQuickBar22UpdateAssociateButtonsEji" => Some(Self::QuickbarUpdateAssociates),
+            "_ZN14CPanelQuickBar19UpdateAttackButtonsEv" => Some(Self::QuickbarUpdateAttacks),
             "_ZN14CGuiDragSource23HandleMouseMoveCapturedEii" => Some(Self::DragSourceMoveCaptured),
             "_ZN8CNWCItem13PlayDropSoundEv" => Some(Self::ItemPlayDropSound),
             "_ZN13CClientExoApp17GetInventoryPanelEv" => Some(Self::GetInventoryPanel),
@@ -6262,6 +6334,7 @@ impl SymId {
             "FeedbackHitCheckNonHostile" => Some(Self::FeedbackHitCheckNonHostile),
             "SetHitcheckIgnoreList" => Some(Self::SetHitcheckIgnoreList),
             "SdlGetModState" => Some(Self::SdlGetModState),
+            "SdlSetHint" => Some(Self::SdlSetHint),
             "SdlGetKeyboardFocus" => Some(Self::SdlGetKeyboardFocus),
             "SdlShowSimpleMessageBox" => Some(Self::SdlShowSimpleMessageBox),
             "SdlGetMouseState" => Some(Self::SdlGetMouseState),
@@ -6786,6 +6859,7 @@ impl SymId {
             "ExoSoundStreamThread" => Some(Self::ExoSoundStreamThread),
             "InvSetInventoryVisible" => Some(Self::InvSetInventoryVisible),
             "InvToggleDisplay" => Some(Self::InvToggleDisplay),
+            "InvClearInventory" => Some(Self::InvClearInventory),
             "InvHandleInvButton" => Some(Self::InvHandleInvButton),
             "InvCloseForLevelup" => Some(Self::InvCloseForLevelup),
             "SendPossessFamiliar" => Some(Self::SendPossessFamiliar),
@@ -6823,6 +6897,22 @@ impl SymId {
             "QuickButtonSetSla" => Some(Self::QuickButtonSetSla),
             "QuickButtonSetCommand" => Some(Self::QuickButtonSetCommand),
             "QuickButtonHandleLeftButton" => Some(Self::QuickButtonHandleLeftButton),
+            "QuickbarCtor" => Some(Self::QuickbarCtor),
+            "QuickbarDelete" => Some(Self::QuickbarDelete),
+            "QuickbarSetCommand" => Some(Self::QuickbarSetCommand),
+            "QuickbarUpdateItems" => Some(Self::QuickbarUpdateItems),
+            "QuickbarRemoveItem" => Some(Self::QuickbarRemoveItem),
+            "QuickbarUpdateItemCount" => Some(Self::QuickbarUpdateItemCount),
+            "QuickbarUpdateFeats" => Some(Self::QuickbarUpdateFeats),
+            "QuickbarUpdateModes" => Some(Self::QuickbarUpdateModes),
+            "QuickbarUpdatePolymorph" => Some(Self::QuickbarUpdatePolymorph),
+            "QuickbarUpdateSpells" => Some(Self::QuickbarUpdateSpells),
+            "QuickbarUpdateSla" => Some(Self::QuickbarUpdateSla),
+            "QuickbarUpdateSpontaneous" => Some(Self::QuickbarUpdateSpontaneous),
+            "QuickbarUpdateSummon" => Some(Self::QuickbarUpdateSummon),
+            "QuickbarUpdateEmotes" => Some(Self::QuickbarUpdateEmotes),
+            "QuickbarUpdateAssociates" => Some(Self::QuickbarUpdateAssociates),
+            "QuickbarUpdateAttacks" => Some(Self::QuickbarUpdateAttacks),
             "DragSourceMoveCaptured" => Some(Self::DragSourceMoveCaptured),
             "ItemPlayDropSound" => Some(Self::ItemPlayDropSound),
             "GetInventoryPanel" => Some(Self::GetInventoryPanel),
@@ -10896,6 +10986,22 @@ pub mod views {
 
     #[repr(transparent)]
     #[derive(Copy, Clone)]
+    pub struct CGuiCompassPanel {
+        pub ptr: isize,
+    }
+    impl CGuiCompassPanel {
+        #[inline]
+        pub const fn new(ptr: isize) -> Self { Self { ptr } }
+        #[inline]
+        pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub fn viewport(&self) -> CGuiViewport {
+            CGuiViewport::new(self.ptr + crate::engine::builds::offset(super::LayoutId::CompassPanelView))
+        }
+    }
+
+    #[repr(transparent)]
+    #[derive(Copy, Clone)]
     pub struct CGuiContainer {
         pub ptr: isize,
     }
@@ -11229,6 +11335,18 @@ pub mod views {
         pub const fn new(ptr: isize) -> Self { Self { ptr } }
         #[inline]
         pub const fn is_null(self) -> bool { self.ptr == 0 }
+        #[inline]
+        pub unsafe fn compass(&self) -> isize {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::GuiInGameCompass)) as *const isize) }
+        }
+        #[inline]
+        pub fn compass_ptr(&self) -> *mut isize {
+            (self.ptr + crate::engine::builds::offset(super::LayoutId::GuiInGameCompass)) as *mut isize
+        }
+        #[inline]
+        pub unsafe fn set_compass(&self, val: isize) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::GuiInGameCompass)) as *mut isize, val) };
+        }
         #[inline]
         pub unsafe fn spellbook(&self) -> isize {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::InGameGuiSpellbook)) as *const isize) }
@@ -13482,6 +13600,18 @@ pub mod views {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::CreatureMasterId)) as *mut u32, val) };
         }
         #[inline]
+        pub unsafe fn polymorphed(&self) -> i32 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::CreaturePolymorphed)) as *const i32) }
+        }
+        #[inline]
+        pub fn polymorphed_ptr(&self) -> *mut i32 {
+            (self.ptr + crate::engine::builds::offset(super::LayoutId::CreaturePolymorphed)) as *mut i32
+        }
+        #[inline]
+        pub unsafe fn set_polymorphed(&self, val: i32) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::CreaturePolymorphed)) as *mut i32, val) };
+        }
+        #[inline]
         pub unsafe fn carried_weight(&self) -> i32 {
             unsafe { core::ptr::read_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::CreatureCarriedWeight)) as *const i32) }
         }
@@ -14561,6 +14691,11 @@ pub mod views {
         #[inline]
         pub unsafe fn set_cost(&self, val: u32) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::ItemCost)) as *mut u32, val) };
+        }
+        pub const PROPERTY_USES_COUNT: usize = 8;
+        #[inline]
+        pub fn property_uses_ptr(&self) -> *mut u16 {
+            (self.ptr + crate::engine::builds::offset(super::LayoutId::ItemPropertyUses)) as *mut u16
         }
         #[inline]
         pub unsafe fn equipped_by(&self) -> u32 {
@@ -16161,6 +16296,18 @@ pub mod views {
         pub unsafe fn set_sub_type(&self, val: u16) {
             unsafe { core::ptr::write_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::ItemPropertySubType)) as *mut u16, val) };
         }
+        #[inline]
+        pub unsafe fn cost_value(&self) -> u16 {
+            unsafe { core::ptr::read_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::ItemPropertyCost)) as *const u16) }
+        }
+        #[inline]
+        pub fn cost_value_ptr(&self) -> *mut u16 {
+            (self.ptr + crate::engine::builds::offset(super::LayoutId::ItemPropertyCost)) as *mut u16
+        }
+        #[inline]
+        pub unsafe fn set_cost_value(&self, val: u16) {
+            unsafe { core::ptr::write_unaligned((self.ptr + crate::engine::builds::offset(super::LayoutId::ItemPropertyCost)) as *mut u16, val) };
+        }
     }
 
     #[repr(transparent)]
@@ -17276,6 +17423,10 @@ pub mod views {
         #[inline]
         pub unsafe fn inv_toggle_display(&self) {
             if let Some(f) = super::fns::inv_toggle_display() { unsafe { f(self.ptr) } }
+        }
+        #[inline]
+        pub unsafe fn inv_clear_inventory(&self) {
+            if let Some(f) = super::fns::inv_clear_inventory() { unsafe { f(self.ptr) } }
         }
         #[inline]
         pub unsafe fn inv_set_character_data(&self, oid: u32) {
@@ -24073,6 +24224,12 @@ pub mod fns {
         let p = crate::engine::symbols::resolve_sym(super::SymId::SdlGetModState);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SdlGetModStateFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type SdlSetHintFn = unsafe extern "C" fn(*mut u8, *mut u8) -> i32;
+    #[inline]
+    pub fn sdl_set_hint() -> Option<SdlSetHintFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::SdlSetHint);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), SdlSetHintFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type SdlGetKeyboardFocusFn = unsafe extern "C" fn() -> isize;
     #[inline]
     pub fn sdl_get_keyboard_focus() -> Option<SdlGetKeyboardFocusFn> {
@@ -26435,6 +26592,12 @@ pub mod fns {
         let p = crate::engine::symbols::resolve_sym(super::SymId::InvToggleDisplay);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), InvToggleDisplayFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
+    pub type InvClearInventoryFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn inv_clear_inventory() -> Option<InvClearInventoryFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::InvClearInventory);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), InvClearInventoryFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
     pub type InvHandleInvButtonFn = unsafe extern "C" fn(isize) -> ();
     #[inline]
     pub fn inv_handle_inv_button() -> Option<InvHandleInvButtonFn> {
@@ -26656,6 +26819,102 @@ pub mod fns {
     pub fn quick_button_handle_left_button() -> Option<QuickButtonHandleLeftButtonFn> {
         let p = crate::engine::symbols::resolve_sym(super::SymId::QuickButtonHandleLeftButton);
         if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickButtonHandleLeftButtonFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarCtorFn = unsafe extern "C" fn(isize) -> isize;
+    #[inline]
+    pub fn quickbar_ctor() -> Option<QuickbarCtorFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarCtor);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarCtorFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarDeleteFn = unsafe extern "C" fn(isize, i32) -> isize;
+    #[inline]
+    pub fn quickbar_delete() -> Option<QuickbarDeleteFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarDelete);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarDeleteFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarSetCommandFn = unsafe extern "C" fn(isize, u8, isize, isize) -> ();
+    #[inline]
+    pub fn quickbar_set_command() -> Option<QuickbarSetCommandFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarSetCommand);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarSetCommandFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateItemsFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_items() -> Option<QuickbarUpdateItemsFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateItems);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateItemsFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarRemoveItemFn = unsafe extern "C" fn(isize, isize) -> ();
+    #[inline]
+    pub fn quickbar_remove_item() -> Option<QuickbarRemoveItemFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarRemoveItem);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarRemoveItemFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateItemCountFn = unsafe extern "C" fn(isize, u32) -> ();
+    #[inline]
+    pub fn quickbar_update_item_count() -> Option<QuickbarUpdateItemCountFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateItemCount);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateItemCountFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateFeatsFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_feats() -> Option<QuickbarUpdateFeatsFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateFeats);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateFeatsFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateModesFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_modes() -> Option<QuickbarUpdateModesFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateModes);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateModesFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdatePolymorphFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_polymorph() -> Option<QuickbarUpdatePolymorphFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdatePolymorph);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdatePolymorphFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateSpellsFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_spells() -> Option<QuickbarUpdateSpellsFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateSpells);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateSpellsFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateSlaFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_sla() -> Option<QuickbarUpdateSlaFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateSla);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateSlaFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateSpontaneousFn = unsafe extern "C" fn(isize, u8) -> ();
+    #[inline]
+    pub fn quickbar_update_spontaneous() -> Option<QuickbarUpdateSpontaneousFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateSpontaneous);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateSpontaneousFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateSummonFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_summon() -> Option<QuickbarUpdateSummonFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateSummon);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateSummonFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateEmotesFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_emotes() -> Option<QuickbarUpdateEmotesFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateEmotes);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateEmotesFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateAssociatesFn = unsafe extern "C" fn(isize, u32, i32) -> ();
+    #[inline]
+    pub fn quickbar_update_associates() -> Option<QuickbarUpdateAssociatesFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateAssociates);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateAssociatesFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
+    }
+    pub type QuickbarUpdateAttacksFn = unsafe extern "C" fn(isize) -> ();
+    #[inline]
+    pub fn quickbar_update_attacks() -> Option<QuickbarUpdateAttacksFn> {
+        let p = crate::engine::symbols::resolve_sym(super::SymId::QuickbarUpdateAttacks);
+        if p == 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), QuickbarUpdateAttacksFn>(core::ptr::with_exposed_provenance::<()>(p as usize)) }) }
     }
     pub type ItemPlayDropSoundFn = unsafe extern "C" fn(isize) -> ();
     #[inline]
@@ -28178,6 +28437,13 @@ impl crate::runtime::hooks::HookManager {
     }
     pub unsafe fn chain_sdl_get_mod_state(&mut self, handler: fns::SdlGetModStateFn, priority: i32) -> *mut fns::SdlGetModStateFn {
         self.chain_sym(SymId::SdlGetModState, handler as *const () as usize as isize, priority) as *mut fns::SdlGetModStateFn
+    }
+    pub unsafe fn install_sdl_set_hint(&mut self, handler: fns::SdlSetHintFn) -> Option<fns::SdlSetHintFn> {
+        let t = self.install_sym(SymId::SdlSetHint, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::SdlSetHintFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_sdl_set_hint(&mut self, handler: fns::SdlSetHintFn, priority: i32) -> *mut fns::SdlSetHintFn {
+        self.chain_sym(SymId::SdlSetHint, handler as *const () as usize as isize, priority) as *mut fns::SdlSetHintFn
     }
     pub unsafe fn install_sdl_get_keyboard_focus(&mut self, handler: fns::SdlGetKeyboardFocusFn) -> Option<fns::SdlGetKeyboardFocusFn> {
         let t = self.install_sym(SymId::SdlGetKeyboardFocus, handler as *const () as usize as isize);
@@ -30888,6 +31154,13 @@ impl crate::runtime::hooks::HookManager {
     pub unsafe fn chain_inv_toggle_display(&mut self, handler: fns::InvToggleDisplayFn, priority: i32) -> *mut fns::InvToggleDisplayFn {
         self.chain_sym(SymId::InvToggleDisplay, handler as *const () as usize as isize, priority) as *mut fns::InvToggleDisplayFn
     }
+    pub unsafe fn install_inv_clear_inventory(&mut self, handler: fns::InvClearInventoryFn) -> Option<fns::InvClearInventoryFn> {
+        let t = self.install_sym(SymId::InvClearInventory, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::InvClearInventoryFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_inv_clear_inventory(&mut self, handler: fns::InvClearInventoryFn, priority: i32) -> *mut fns::InvClearInventoryFn {
+        self.chain_sym(SymId::InvClearInventory, handler as *const () as usize as isize, priority) as *mut fns::InvClearInventoryFn
+    }
     pub unsafe fn install_inv_handle_inv_button(&mut self, handler: fns::InvHandleInvButtonFn) -> Option<fns::InvHandleInvButtonFn> {
         let t = self.install_sym(SymId::InvHandleInvButton, handler as *const () as usize as isize);
         if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::InvHandleInvButtonFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
@@ -31146,6 +31419,118 @@ impl crate::runtime::hooks::HookManager {
     }
     pub unsafe fn chain_quick_button_handle_left_button(&mut self, handler: fns::QuickButtonHandleLeftButtonFn, priority: i32) -> *mut fns::QuickButtonHandleLeftButtonFn {
         self.chain_sym(SymId::QuickButtonHandleLeftButton, handler as *const () as usize as isize, priority) as *mut fns::QuickButtonHandleLeftButtonFn
+    }
+    pub unsafe fn install_quickbar_ctor(&mut self, handler: fns::QuickbarCtorFn) -> Option<fns::QuickbarCtorFn> {
+        let t = self.install_sym(SymId::QuickbarCtor, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarCtorFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_ctor(&mut self, handler: fns::QuickbarCtorFn, priority: i32) -> *mut fns::QuickbarCtorFn {
+        self.chain_sym(SymId::QuickbarCtor, handler as *const () as usize as isize, priority) as *mut fns::QuickbarCtorFn
+    }
+    pub unsafe fn install_quickbar_delete(&mut self, handler: fns::QuickbarDeleteFn) -> Option<fns::QuickbarDeleteFn> {
+        let t = self.install_sym(SymId::QuickbarDelete, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarDeleteFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_delete(&mut self, handler: fns::QuickbarDeleteFn, priority: i32) -> *mut fns::QuickbarDeleteFn {
+        self.chain_sym(SymId::QuickbarDelete, handler as *const () as usize as isize, priority) as *mut fns::QuickbarDeleteFn
+    }
+    pub unsafe fn install_quickbar_set_command(&mut self, handler: fns::QuickbarSetCommandFn) -> Option<fns::QuickbarSetCommandFn> {
+        let t = self.install_sym(SymId::QuickbarSetCommand, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarSetCommandFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_set_command(&mut self, handler: fns::QuickbarSetCommandFn, priority: i32) -> *mut fns::QuickbarSetCommandFn {
+        self.chain_sym(SymId::QuickbarSetCommand, handler as *const () as usize as isize, priority) as *mut fns::QuickbarSetCommandFn
+    }
+    pub unsafe fn install_quickbar_update_items(&mut self, handler: fns::QuickbarUpdateItemsFn) -> Option<fns::QuickbarUpdateItemsFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateItems, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateItemsFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_items(&mut self, handler: fns::QuickbarUpdateItemsFn, priority: i32) -> *mut fns::QuickbarUpdateItemsFn {
+        self.chain_sym(SymId::QuickbarUpdateItems, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateItemsFn
+    }
+    pub unsafe fn install_quickbar_remove_item(&mut self, handler: fns::QuickbarRemoveItemFn) -> Option<fns::QuickbarRemoveItemFn> {
+        let t = self.install_sym(SymId::QuickbarRemoveItem, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarRemoveItemFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_remove_item(&mut self, handler: fns::QuickbarRemoveItemFn, priority: i32) -> *mut fns::QuickbarRemoveItemFn {
+        self.chain_sym(SymId::QuickbarRemoveItem, handler as *const () as usize as isize, priority) as *mut fns::QuickbarRemoveItemFn
+    }
+    pub unsafe fn install_quickbar_update_item_count(&mut self, handler: fns::QuickbarUpdateItemCountFn) -> Option<fns::QuickbarUpdateItemCountFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateItemCount, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateItemCountFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_item_count(&mut self, handler: fns::QuickbarUpdateItemCountFn, priority: i32) -> *mut fns::QuickbarUpdateItemCountFn {
+        self.chain_sym(SymId::QuickbarUpdateItemCount, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateItemCountFn
+    }
+    pub unsafe fn install_quickbar_update_feats(&mut self, handler: fns::QuickbarUpdateFeatsFn) -> Option<fns::QuickbarUpdateFeatsFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateFeats, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateFeatsFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_feats(&mut self, handler: fns::QuickbarUpdateFeatsFn, priority: i32) -> *mut fns::QuickbarUpdateFeatsFn {
+        self.chain_sym(SymId::QuickbarUpdateFeats, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateFeatsFn
+    }
+    pub unsafe fn install_quickbar_update_modes(&mut self, handler: fns::QuickbarUpdateModesFn) -> Option<fns::QuickbarUpdateModesFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateModes, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateModesFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_modes(&mut self, handler: fns::QuickbarUpdateModesFn, priority: i32) -> *mut fns::QuickbarUpdateModesFn {
+        self.chain_sym(SymId::QuickbarUpdateModes, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateModesFn
+    }
+    pub unsafe fn install_quickbar_update_polymorph(&mut self, handler: fns::QuickbarUpdatePolymorphFn) -> Option<fns::QuickbarUpdatePolymorphFn> {
+        let t = self.install_sym(SymId::QuickbarUpdatePolymorph, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdatePolymorphFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_polymorph(&mut self, handler: fns::QuickbarUpdatePolymorphFn, priority: i32) -> *mut fns::QuickbarUpdatePolymorphFn {
+        self.chain_sym(SymId::QuickbarUpdatePolymorph, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdatePolymorphFn
+    }
+    pub unsafe fn install_quickbar_update_spells(&mut self, handler: fns::QuickbarUpdateSpellsFn) -> Option<fns::QuickbarUpdateSpellsFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateSpells, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateSpellsFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_spells(&mut self, handler: fns::QuickbarUpdateSpellsFn, priority: i32) -> *mut fns::QuickbarUpdateSpellsFn {
+        self.chain_sym(SymId::QuickbarUpdateSpells, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateSpellsFn
+    }
+    pub unsafe fn install_quickbar_update_sla(&mut self, handler: fns::QuickbarUpdateSlaFn) -> Option<fns::QuickbarUpdateSlaFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateSla, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateSlaFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_sla(&mut self, handler: fns::QuickbarUpdateSlaFn, priority: i32) -> *mut fns::QuickbarUpdateSlaFn {
+        self.chain_sym(SymId::QuickbarUpdateSla, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateSlaFn
+    }
+    pub unsafe fn install_quickbar_update_spontaneous(&mut self, handler: fns::QuickbarUpdateSpontaneousFn) -> Option<fns::QuickbarUpdateSpontaneousFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateSpontaneous, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateSpontaneousFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_spontaneous(&mut self, handler: fns::QuickbarUpdateSpontaneousFn, priority: i32) -> *mut fns::QuickbarUpdateSpontaneousFn {
+        self.chain_sym(SymId::QuickbarUpdateSpontaneous, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateSpontaneousFn
+    }
+    pub unsafe fn install_quickbar_update_summon(&mut self, handler: fns::QuickbarUpdateSummonFn) -> Option<fns::QuickbarUpdateSummonFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateSummon, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateSummonFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_summon(&mut self, handler: fns::QuickbarUpdateSummonFn, priority: i32) -> *mut fns::QuickbarUpdateSummonFn {
+        self.chain_sym(SymId::QuickbarUpdateSummon, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateSummonFn
+    }
+    pub unsafe fn install_quickbar_update_emotes(&mut self, handler: fns::QuickbarUpdateEmotesFn) -> Option<fns::QuickbarUpdateEmotesFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateEmotes, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateEmotesFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_emotes(&mut self, handler: fns::QuickbarUpdateEmotesFn, priority: i32) -> *mut fns::QuickbarUpdateEmotesFn {
+        self.chain_sym(SymId::QuickbarUpdateEmotes, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateEmotesFn
+    }
+    pub unsafe fn install_quickbar_update_associates(&mut self, handler: fns::QuickbarUpdateAssociatesFn) -> Option<fns::QuickbarUpdateAssociatesFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateAssociates, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateAssociatesFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_associates(&mut self, handler: fns::QuickbarUpdateAssociatesFn, priority: i32) -> *mut fns::QuickbarUpdateAssociatesFn {
+        self.chain_sym(SymId::QuickbarUpdateAssociates, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateAssociatesFn
+    }
+    pub unsafe fn install_quickbar_update_attacks(&mut self, handler: fns::QuickbarUpdateAttacksFn) -> Option<fns::QuickbarUpdateAttacksFn> {
+        let t = self.install_sym(SymId::QuickbarUpdateAttacks, handler as *const () as usize as isize);
+        if t <= 0 { None } else { Some(unsafe { core::mem::transmute::<*const (), fns::QuickbarUpdateAttacksFn>(core::ptr::with_exposed_provenance::<()>(t as usize)) }) }
+    }
+    pub unsafe fn chain_quickbar_update_attacks(&mut self, handler: fns::QuickbarUpdateAttacksFn, priority: i32) -> *mut fns::QuickbarUpdateAttacksFn {
+        self.chain_sym(SymId::QuickbarUpdateAttacks, handler as *const () as usize as isize, priority) as *mut fns::QuickbarUpdateAttacksFn
     }
     pub unsafe fn install_item_play_drop_sound(&mut self, handler: fns::ItemPlayDropSoundFn) -> Option<fns::ItemPlayDropSoundFn> {
         let t = self.install_sym(SymId::ItemPlayDropSound, handler as *const () as usize as isize);

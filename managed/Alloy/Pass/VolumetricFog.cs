@@ -54,12 +54,12 @@ internal static class VolumetricFog
                              help: "Size of the drifting mist clouds when Mist patchiness is enabled.").AllowServer();
         Wind = G.Slider("wind", "Drift speed", 0f, 8f, 0.1f, 1.5f, "m/s", Tier.Advanced,
                         help: "How quickly mist patches drift across the area with the wind.").AllowServer();
-        Top = G.Slider("top", "Fog ceiling", 2f, 100f, 1f, 15f, "m", Tier.Advanced,
+        Top = G.Slider("top", "Fog ceiling", 2f, 100f, 1f, 22f, "m", Tier.Advanced,
                        help: "Height above the ground where volumetric fog starts thinning toward the sky. Areas with distant fog raise it on their own.").AllowServer();
         Aerial = G.Slider("aerial", "Distance haze", 0f, 1f, 0.05f, 0.5f, tier: Tier.Advanced,
                           help: "How much thin haze fades distant hills, treetops and the low sky above the fog. 0 leaves everything above the fog clear.").AllowServer();
 
-        FarView = G.Slider("farview", "View distance above fog", 0f, 1000f, 10f, 300f, "m", Tier.Advanced,
+        FarView = G.Slider("farview", "View distance above fog", 0f, 1000f, 10f, 0f, "m", Tier.Advanced,
                            help: "How far away tall things that rise out of the fog, like cave ceilings, cliffs and towers, stay drawn. 0 cuts everything off at the fog's end.").AllowServer();
 
         G.Section("");

@@ -54,7 +54,7 @@ internal static partial class GpuGolden
         if (!have) return;
 
         int n = WxFilms.Length / WxFilmIn;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + soak + lib + CaseBlocks(WxFilmIn, WxFilmOut) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + soak + lib + CaseBlocks(WxFilmIn, WxFilmOut) + """
             void main()
             {
                 uint a = gl_WorkGroupID.x * uint(CX_GOLD_IN), b = gl_WorkGroupID.x * uint(CX_GOLD_OUT);
@@ -63,7 +63,7 @@ internal static partial class GpuGolden
             }
             """, "golden wet film");
         float[]? got = pipe.IsNull ? null : RunCases(vk, log, pipe, n, WxFilms, n * WxFilmOut, "golden wet film");
-        vk.Destroy(pipe);
+        GoldDestroy(vk, pipe);
         check.Expect(got != null, "wet E1-E5: the film stage was refused (logged above)");
         if (got == null) return;
         float W(int c) => got[c * WxFilmOut];
@@ -109,7 +109,7 @@ internal static partial class GpuGolden
     private static void WetShowThrough(VkBackend vk, Checker check, ExtenderLog log, string soak, float weight, float flatten)
     {
         float[] cases = [0.06f, weight, 0.02f, weight];
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + soak + CaseBlocks(2, 1) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + soak + CaseBlocks(2, 1) + """
             void main()
             {
                 uint i = gl_WorkGroupID.x, a = i * uint(CX_GOLD_IN);
@@ -117,7 +117,7 @@ internal static partial class GpuGolden
             }
             """, "golden wet soak");
         float[]? got = pipe.IsNull ? null : RunCases(vk, log, pipe, 2, cases, 2, "golden wet soak");
-        vk.Destroy(pipe);
+        GoldDestroy(vk, pipe);
         check.Expect(got != null, "wet E3: the soak stage was refused (logged above)");
         if (got == null) return;
         float dry = 0.06f / 0.02f, wet = got[0] / Math.Max(got[1], 1e-6f);
@@ -134,7 +134,7 @@ internal static partial class GpuGolden
     /// of roughness 0.3; E7's comes from a no-PBR cobble's joint (0.02) and stone (0.07) against their mean (0.05).</summary>
     private static void WetPooling(VkBackend vk, Checker check, ExtenderLog log, string lib)
     {
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + lib + CaseBlocks(6, 4) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + lib + CaseBlocks(6, 4) + """
             void main()
             {
                 float d = uIn[0], p = uIn[1], rough = uIn[2], joint = uIn[3], stone = uIn[4], near = uIn[5];

@@ -24,7 +24,7 @@ internal static partial class GpuGolden
         string steps = Function(ShaderSource.Get("cx_ownlit_head.glsl"), "float CxDisplaceCap(");
         check.Expect(march.Length > 0 && steps.Length > 0, "cx_ownlit_synth declares CxDisplace and cx_ownlit_head CxDisplaceCap");
         if (march.Length == 0 || steps.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + steps
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + steps
             + $"float cxH(vec2 p) {{ return {HeightGlsl}; }}\n"
             + "#define textureGrad(t, p, a, b) vec4(cxH(p))\n" + march + CaseBlocks(2, 2) + """
             void main()

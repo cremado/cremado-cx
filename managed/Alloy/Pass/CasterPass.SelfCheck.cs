@@ -136,7 +136,7 @@ public sealed unsafe partial class CasterPass
                   && CastMaskFs.Contains("float t = texture(uTex, vUV).a;")
                   // ...and both dither on the colour pass's blend weight, the record alpha included
                   && CastMaskFs.Contains("float a = (uEnvAlpha != 0 ? 1.0 : t) * vAlpha;")
-                  && CastMaskVs.Contains("vAlpha = d.rot.w;") && CastLayerMaskVs.Contains("vAlpha = d.rot.w;")
+                  && CastMaskVs.Contains("vAlpha = d.rot.w + d.occ.z;") && CastLayerMaskVs.Contains("vAlpha = d.rot.w + d.occ.z;")
                   && CastVs.Contains("gl_BaseInstance") && !CastVs.Contains("gl_DrawID")
                   // ...and the masked stage indexes its record the same way, for the same M4 reason
                   && CastMaskVs.Contains("gl_BaseInstance") && !CastMaskVs.Contains("gl_DrawID")
@@ -377,11 +377,13 @@ public sealed unsafe partial class CasterPass
         {   // #336: the refresh's visit set. Three still casters; slot 21's record changed
             // in the colour build, slot 22 was dynamic last frame, slot 20 nothing named -- so exactly two are
             // visited and the third keeps its verdict, and the refreshall A/B visits all three.
-            // Off-device every ownership slot reads skinned (an unenrolled bone slot is 0), so the three
+            // All three are seeded as posed, whatever tenant an earlier suite left in their slots, so they
             // sit in the creature half; the visit set is the same question either way.
+            Span<int> bones = stackalloc int[3];
+            for (int q = 0; q < 3; q++) bones[q] = AlloyRenderer.SelfCheckBone(20 + q, 0);
             _frameSeq = 12; _collectSeq = 3; _liveCount = 3;
             for (int q = 0; q < 3; q++)
-            { _liveSlot[q] = 20 + q; _liveVao[q] = 0; _liveIdx[20 + q] = q; _liveIdxSeq[20 + q] = 3; _liveVisit[q] = 0; _liveDyn[q] = false; _liveOff[q] = false; _liveCreature[q] = true; _liveSkinned[q] = true; AlloyRenderer.SelfCheckCastOk(20 + q, true); }
+            { _liveSlot[q] = 20 + q; _liveVao[q] = 0; _liveIdx[20 + q] = q; _liveIdxSeq[20 + q] = 3; _liveVisit[q] = 0; _liveDyn[q] = false; _liveOff[q] = false; _liveCreature[q] = true; _liveSkinned[q] = true; _liveGenOf[q] = AlloyRenderer.SlotEnrollGen(20 + q); AlloyRenderer.SelfCheckCastOk(20 + q, true); }
             AlloyRenderer.ResetCasterTouched(); AlloyRenderer.NoteCasterTouched(21);
             _dPrevIdx[0] = 2; _dPrevCount = 1; _dynStamp[22] = 11;
             long visits = _visitSum, touched = _touchedSum; _visitSum = 0;
@@ -406,7 +408,7 @@ public sealed unsafe partial class CasterPass
             Shadows.RefreshAll.V = false; _frameSeq = 0; _collectSeq = 0; _liveCount = 0; _collectedAt = -1;
             _dPrevCount = 0; _moverCount = _dMoverCount = _sMoverCount = 0; _mvMatrix = 0; _mvBone = 0; _liveSum = 0; _moverSum = 0; _degenSum = 0;
             _visitSum = visits;
-            for (int q = 0; q < 3; q++) { _dynStamp[20 + q] = 0; _liveStamp[20 + q] = 0; _liveDyn[q] = false; _liveVisit[q] = 0; _liveIdxSeq[20 + q] = 0; _liveOff[q] = false; _liveCreature[q] = false; _liveSkinned[q] = false; AlloyRenderer.SelfCheckCastOk(20 + q, false); }
+            for (int q = 0; q < 3; q++) { _dynStamp[20 + q] = 0; _liveStamp[20 + q] = 0; _liveDyn[q] = false; _liveVisit[q] = 0; _liveIdxSeq[20 + q] = 0; _liveOff[q] = false; _liveCreature[q] = false; _liveSkinned[q] = false; _liveGenOf[q] = 0; AlloyRenderer.SelfCheckCastOk(20 + q, false); AlloyRenderer.SelfCheckBone(20 + q, bones[q]); }
             _ghostCount = 0;
             AlloyRenderer.ResetCasterTouched();
             // Before any collect (_collectSeq == 0) or after a repack drops the list (_liveCount == 0),
@@ -418,7 +420,7 @@ public sealed unsafe partial class CasterPass
             all &= !InList(20) && _offN == 0 && !_offOverflow;
             _collectSeq = 0; _liveIdxSeq[20] = 0;
             if (!part || !all)
-            { ok = false; log.Info($"CasterPass.SelfCheck FAIL: the refresh visit set is wrong (partial {part}, all {all}) -- a caster's motion goes unseen, or the walk is O(world) again"); }
+            { ok = false; log.Info($"CasterPass.SelfCheck FAIL: the refresh visit set is wrong (partial {part}, all {all}; off {off}, on {on}, queued {queued}) -- a caster's motion goes unseen, or the walk is O(world) again"); }
         }
         if (ok)
         {   // #286's staging, against what the dispatch and the draw stages read back out of it. Not a GL
@@ -910,7 +912,8 @@ public sealed unsafe partial class CasterPass
     }
 
     /// <summary>Verifies <see cref="SelectDynBakes"/>: per-frame dynamic page cap, near-rank bypass, unbaked and
-    /// roaming/forced bypass, clean-page skip, cadence/budget separation, and multi-frame round-robin fairness.</summary>
+    /// roaming/forced bypass, clean-page skip, cadence/budget separation, multi-frame round-robin fairness, and the
+    /// schedule the settings ship with, which has no cap.</summary>
     private static bool DynBakeBudgetSafe(ExtenderLog log)
     {
         bool ok = true;
@@ -1002,8 +1005,31 @@ public sealed unsafe partial class CasterPass
         for (int i = DynFullNear; i < crowdN; i++) outerFair &= counts[i] >= 2;
         ok &= nearEvery && outerFair && maxHeldSeen <= DynHoldMax && maxFrameBaked <= DynBakeCap;
 
+        // 6. The shipped schedule (shadow.dynfull 12, shadow.dyncap 0) over 40 lamps that all hold movers, the last one carried.
+        // Oracle by hand: the 12 nearest and the carried one bake every frame, the other 27 every second one, so a frame bakes
+        // 26 or 27 pages and none is over one frame late.
+        const int lampN = 40;
+        Span<DynBakeInput> cLamp = stackalloc DynBakeInput[lampN];
+        Span<DynBakeAction> aLamp = stackalloc DynBakeAction[lampN];
+        Span<int> late = stackalloc int[lampN];
+        for (int i = 0; i < lampN; i++)
+            cLamp[i] = new DynBakeInput { Rank = i, Slot = i, Page = i, BakeMask = AllFaces, Forced = i == lampN - 1, Valid = true };
+        held.Clear();
+        bool shipped = Shadows.DynFull.Default == 12 && Shadows.DynCap.Default == 0;
+        for (int f = 0; f < frames; f++)
+        {
+            int baked = SelectDynBakes(cLamp, held, Shadows.DynFull.Default, f, Shadows.DynCap.Default, DynFullNear, DynHoldMax, aLamp);
+            shipped &= baked is 26 or 27;
+            for (int i = 0; i < lampN; i++)
+            {
+                late[i] = aLamp[i] == DynBakeAction.Bake ? 0 : late[i] + 1;
+                shipped &= late[i] <= (i < 12 || i == lampN - 1 ? 0 : 1);
+            }
+        }
+        ok &= shipped;
+
         if (!ok)
-            log.Info($"CasterPass.SelfCheck FAIL: dynamic cube bake budget drifted (nearEvery={nearEvery}, outerFair={outerFair}, maxHeld={maxHeldSeen}/{DynHoldMax}, maxFrame={maxFrameBaked}/{DynBakeCap})");
+            log.Info($"CasterPass.SelfCheck FAIL: dynamic cube bake budget drifted (nearEvery={nearEvery}, outerFair={outerFair}, maxHeld={maxHeldSeen}/{DynHoldMax}, maxFrame={maxFrameBaked}/{DynBakeCap}, shipped schedule {shipped})");
         return ok;
     }
 }

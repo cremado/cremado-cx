@@ -126,11 +126,11 @@ public sealed unsafe partial class AlloyRenderer
         int count = Weather.StageVk(AreaWind(), out bool snow, out int drips);
         int k = snow ? 1 : 0;
         if (count < 0) { RustHost.cxrs_alloy_weather_quiet(); return true; }
-        // FSR and TAA reconstruct from history, and a drop or a crown in it smears over the ground: hold them for after the resolve
-        bool late = Weather.DrawsWhere(Fsr.On, PostChain.TaaOn) != Weather.Site.Scene && !s.LateFailed;
+        // FSR, DLSS and TAA reconstruct from history, and a drop or a crown in it smears over the ground: hold them for after the resolve
+        bool late = Weather.DrawsWhere(PostChain.Upscaling, PostChain.TaaOn) != Weather.Site.Scene && !s.LateFailed;
         bool any = count > 0 || drips > 0;
         // rain's own motion is drawn again from the cull's records, which only the compute path keeps
-        bool mesh = any && VkWxMeshPath(vk, s, k, drips, Weather.MotionWanted(Fsr.On, PostChain.TaaOn, late), log);
+        bool mesh = any && VkWxMeshPath(vk, s, k, drips, Weather.MotionWanted(PostChain.Upscaling, PostChain.TaaOn, late), log);
         bool culls = !mesh && any && VkWxCullEnsure(vk, s);
         bool fall = count > 0 && (mesh || culls && VkWxEnsure(vk, s, k, log));
         bool drip = drips > 0 && (mesh || culls && VkWxEnsure(vk, s, 0, log));

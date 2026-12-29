@@ -9,7 +9,7 @@ using CX.Rhi;
 
 namespace CX.Framework;
 
-/// <summary>What a shading dispatch reads, matching <c>cx_alloy::frame::dispatch::DispatchTerms</c> (312 bytes): each the
+/// <summary>What a shading dispatch reads, matching <c>cx_alloy::frame::dispatch::DispatchTerms</c> (316 bytes): each the
 /// uniform of its name, read by the kinds noted there.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RustAlloyDispatchTerms
@@ -23,12 +23,13 @@ internal struct RustAlloyDispatchTerms
     public Int2 Range, ShSize;
     public int Cubes, LmMovers, BinCap, LightVolLive, DisplayBlend, WalkCount, MoverOcc;
     public int ShRes, LightCount, Tiles;
-    public float SunMedia;
+    /// <summary><see cref="HeadSkin"/> is <c>shadow.headskin</c>, read by the shading dispatches and the shadow record.</summary>
+    public float SunMedia, HeadSkin;
     /// <summary>A <c>RustHost.Dispatch*</c>.</summary>
     public uint Kind;
 }
 
-/// <summary>What the froxel table's build reads, matching <c>cx_alloy::frame::dispatch::TableTerms</c> (156 bytes).</summary>
+/// <summary>What the froxel table's build reads, matching <c>cx_alloy::frame::dispatch::TableTerms</c> (160 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RustAlloyTableTerms
 {
@@ -37,7 +38,8 @@ internal struct RustAlloyTableTerms
     /// <summary>One more than the index of the first light <see cref="AlloyLights.Volume"/> holds, 0 with none baked: the
     /// build gathers those lights' entries where the blended walk steps over them whole.</summary>
     public int VolLive;
-    public float ProjX, ProjY, Near, Far, Reach, Floor, Gain, LightFar;
+    /// <summary><see cref="Carry"/> is <c>light.carrycap</c> on <see cref="Gain"/>'s curve, the build's <c>uLightCarry</c>.</summary>
+    public float ProjX, ProjY, Near, Far, Reach, Floor, Gain, LightFar, Carry;
     public float AttenX, AttenY, HotX, HotY, RelX, RelY, PadX, PadY;
 }
 

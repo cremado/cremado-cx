@@ -201,6 +201,9 @@ public static unsafe partial class RustHost
     private static extern void cxrs_engine_zones_init(nint hooks, nint frames, byte bootEnabled);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_engine_zones_set_slow_demand(nuint cb, double slowMs);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern long cxrs_engine_zones_demand_ticks();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -232,6 +235,10 @@ public static unsafe partial class RustHost
 
     internal static void EngineZonesInit(HookService hooks, bool bootEnabled)
         => cxrs_engine_zones_init(hooks.RustHandle, FrameRegistry.Global.RustHandle, bootEnabled ? (byte)1 : (byte)0);
+
+    /// <summary>Name an outermost demand past <paramref name="slowMs"/> to <paramref name="cb"/>
+    /// (<c>void(ushort restype, byte* resref16, long ticks)</c>); 0 clears it.</summary>
+    internal static void EngineZonesSetSlowDemand(nuint cb, double slowMs) => cxrs_engine_zones_set_slow_demand(cb, slowMs);
 
     internal static long EngineZonesDemandTicks => cxrs_engine_zones_demand_ticks();
     internal static long EngineZonesDemandMdlTicks => cxrs_engine_zones_demand_mdl_ticks();

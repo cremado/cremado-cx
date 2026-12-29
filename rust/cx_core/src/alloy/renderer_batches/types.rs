@@ -4,7 +4,7 @@
 //! Covers:
 //! - `AlloyRenderer.Batches.cs` (sort keys, bucket routing, cut census, static cache, bulk sort)
 //! - `AlloyRenderer.Uniforms.cs` & `PassBlock.cs` (`CxPass` std140 layout, fog & border packing)
-//! - `DrawRecordBlock.cs` (`CxDraw` 72-float / 288-byte std430 record layout & `WritePerFrame`)
+//! - `DrawRecordBlock.cs` (`CxDraw` 76-float / 304-byte std430 record layout & `WritePerFrame`)
 //! - `ParamRow.cs` (`Ext2.Y` ORM/footprints bit packing & parameter dispatch)
 //! - `Issue.cs` (AO/OIT/content-variant/blend classifiers & draw-upload planning)
 //! - `RecordUploads.cs` (record upload reason & telemetry state machine)
@@ -239,11 +239,11 @@ pub const CONTENT_VAR_FORWARD: u8 = 2;
 // 4. DrawRecordBlock (`CxDraw`), ParamRow, PassBlock (`CxPass`) & RecordUploads
 // ===========================================================================
 
-/// `CxDraw` std430 stride: 72 floats = 288 bytes (16-byte aligned).
+/// `CxDraw` std430 stride: 76 floats = 304 bytes (16-byte aligned). The last vec4 is our fork's (`occ`).
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const DRAW_FLOATS: usize = 72;
+pub const DRAW_FLOATS: usize = 76;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const DRAW_BYTES: usize = 288;
+pub const DRAW_BYTES: usize = 304;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const DRAW_STD430_ALIGN: usize = 16;
 
@@ -270,6 +270,9 @@ pub const PREV_FLOAT: usize = 44;
 pub const EXT_FLOAT: usize = 60;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const REVEAL_FLOAT: usize = 71; // EXT_FLOAT + 11 (ext2.w)
+/// Our fork's closing lane: 0, 0, the alpha the camera's own fades took off, the head push or the creature lane.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const OCC_FLOAT: usize = 72;
 
 /// `DrawRecordBlock.FeatWUvsBit`.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
@@ -345,7 +348,7 @@ pub const PARAM_CX_FOOTPRINTS: u8 = 15;
 
 /// `CxPass` std140 UBO size and exact member byte offsets (`AlloyRenderer.PassBytes`, `Pb*`).
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const PASS_BYTES: usize = 6_000;
+pub const PASS_BYTES: usize = 6_016;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const PASS_MAX_CASCADES: usize = 4;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
@@ -427,6 +430,12 @@ pub const PB_FULL_MODEL: usize = 3612;
 pub const PB_SUN_PENUM: usize = 3616;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const PB_SEARCH_TAPS: usize = 3620;
+/// Our fork's members (`uSunKeep`, `uSunDynBias` here, `uCarry`, `uMoverSoft`, `uMoverLift` past `PB_DYN_NEAR`): the fill below
+/// leaves them 0 and the shim writes them behind it.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const PB_SUN_KEEP: usize = 3624;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const PB_SUN_DYN_BIAS: usize = 3628;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const PB_BORDER_BOX: usize = 3632;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
@@ -439,6 +448,12 @@ pub const PB_SHADE_SLOPE: usize = 3680;
 pub const PB_SHADE: usize = 3696;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const PB_DYN_NEAR: usize = 5744;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const PB_CARRY: usize = 6000;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const PB_MOVER_SOFT: usize = 6008;
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const PB_MOVER_LIFT: usize = 6012;
 /// The clouds' shadow grid is this many cells a side, and a stage's `cx_shade` image one row of texels taller: the last
 /// row's first five hold the grid's place (`fill_shade`).
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
@@ -498,7 +513,8 @@ pub struct BatchCutKeyPod {
     pub decal: u8,
     /// Water that the fluid draws, not the stock program.
     pub fluid: u8,
-    pub _pad1: u8,
+    /// Its object fades as a whole and it has nothing solid. It opens a batch and is blamed for none in the census.
+    pub faded: u8,
     pub _pad2: u8,
 }
 
@@ -528,7 +544,7 @@ pub struct BatchBoundariesOut {
     pub additive_end: i32,
 }
 
-/// Exact 72-float / 288-byte std430 `CxDraw` record matching C# `DrawRecordBlock`.
+/// Exact 76-float / 304-byte std430 `CxDraw` record matching C# `DrawRecordBlock`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct DrawRecordPod {
@@ -565,6 +581,8 @@ pub struct DrawRecordPod {
     pub ext0: [f32; 4],
     pub ext1: [f32; 4],
     pub ext2: [f32; 4],
+    /// Our fork's: 0, 0, the alpha the camera's own fades took off, the head push or the creature lane.
+    pub occ: [f32; 4],
 }
 
 /// Per-frame record diff inputs matching `AlloyRenderer.RecordFrameState` (124 bytes, align 4).

@@ -177,6 +177,25 @@ internal static class EscOrderApprovedExamples
                     check.Expect(taken && !ChatService.IsTyping && inv.Inv.Open && inv.Acts.Count == 0,
                       $"E22 Esc while typing closes the chat input and leaves the inventory open: taken={taken} typing={ChatService.IsTyping} open={inv.Inv.Open} acts=[{inv.Seen}]");
                 });
+
+                // Given a line still open when the area's loading screen comes up, which the engine counts as a modal panel or a cutscene
+                // When the player presses Esc
+                // Then the line closes, and nothing half typed waits for the next Enter; a box that is no loading screen keeps its Esc
+                foreach (bool modal in stackalloc[] { true, false })
+                    UiHost.Alone(() =>
+                    {
+                        Window chat = ChatService.NewSurfaces().Below;
+                        chat.WantsKeyboard = true;
+                        ChatService.IsTyping = true;
+                        bool owner = UiHost.AnyKeyboardOwner;
+                        bool Up(bool loading) => UiInputService.StockHas(true, loading, owner);
+                        bool box = Press(modal: modal && Up(false), cutscene: !modal && Up(false)), still = ChatService.IsTyping;
+                        bool taken = Press(modal: modal && Up(true), cutscene: !modal && Up(true));
+                        check.Expect(owner && !box && still && taken && !ChatService.IsTyping,
+                          $"Esc closes the line left open under a loading screen (modal={modal}): owner={owner} box={box}/{still} taken={taken} typing={ChatService.IsTyping}");
+                    });
+                check.Expect(UiInputService.StockHas(true, loading: true, typing: false) && !UiInputService.StockHas(false, loading: true, typing: true),
+                  "with no line open the loading screen keeps Esc, and a panel that is not up never has it");
             }
             finally { ChatService.IsTyping = typing; ChatService.UseLayout(was); }
         }

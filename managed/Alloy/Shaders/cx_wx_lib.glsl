@@ -13,7 +13,11 @@ uniform vec4 uWeatherLook;     // x wet darkening, y snow albedo, z puddle edge,
 // below share them.
 uniform vec4 uSnowLook;        // x sparkle, y mound relief, z drift against walls, w = cos(steepest slope snow holds to)
 uniform vec4 uSnowLight;       // x scatter wrap, y sky in the shade, z drift width in cover uv, w ground variation
-uniform vec4 uSnowPom;         // x relief height in metres (0 = off), y march steps, z = 1 when tileset parts take no cover
+uniform vec4 uSnowPom;         // x relief height in metres (0 = off), y march steps, z = 1 when tileset parts take no cover,
+                               // w = 1 under weather.puddlelayer (its one spare lane: the film's soak and sky read it)
+uniform float uSnowEnergy;     // P11 weather.snowenergy times the daylight weight (Weather.SnowEnergyAt): how much of sunlit
+                               // snow's scatter cx_ownlit_light takes back out of the direct light; 0 = v0.14.0, and at night
+// uCoverEsm / uCoverEsmP are declared by cx_wx_edge above (the cover map moved there with the snow overhaul)
 // R5, the realism terms the splice reads: x = run-off down walls and the band at their foot,
 // y = the puddle shoreline's rim; zw = the footprint clock and refill rate (cx_wx_track).
 uniform vec4 uWxRun;
@@ -41,6 +45,17 @@ const vec2 CX_WX_FILM_FAR_M = vec2(12.0, 40.0);
 /// The share of its roughness a soaked POROUS surface keeps (a sealed one keeps 0.6): water in the pores
 /// smooths dirt a little, a sealed stone a lot.
 const float CX_WX_PORO_ROUGH = 0.85;
+/// The luminance under which the area gives no sky colour to mirror: the dome has not been read and no fog draws.
+const float CX_WX_SKY_MIN = 1e-4;
+
+/// weather.puddlelayer: what a water film mirrors where no probe was captured (light.probe off, or none yet in the
+/// area). The sky the fog converges to along R, as a TINT on the light arriving, the way the probe sample is one in
+/// the coat's own term; the engine's grey env level where the area gives neither a fog nor a sky colour.
+vec3 CxWxSkyTint(vec3 R)
+{
+    vec3 sky = uFogParams.x != 0.0 ? mix(uFogColor.rgb, uFogSkyColor, uFogSky.x * smoothstep(-0.35, 0.0, R.z)) : uFogSkyColor;
+    return dot(sky, CX_WX_SOAK_LUMA) > CX_WX_SKY_MIN ? sky : CX_ENV_GREY_LIN;
+}
 
 float CxWeatherExposure(vec3 worldPos, vec3 N)
 {

@@ -44,6 +44,9 @@ internal static unsafe partial class LightmapBake
         /// index instead is not: that blob holds another packing, so the area plan cannot upload it whole and
         /// <see cref="AreaSnapRegion"/> re-reads the page it sits on.</summary>
         internal bool Unioned;
+        /// <summary>Its last bake ran past the texture wait's ceiling (<see cref="TexWaitCeiling"/>): drawn, never written
+        /// to the disk cache, so a later visit bakes it again.</summary>
+        internal bool NoCache;
     }
     private static Rect[] _rects = new Rect[1024];
     /// <summary>Entries of evicted rects, reused before the table grows (a walk evicts thousands).</summary>

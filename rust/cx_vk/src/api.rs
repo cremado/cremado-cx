@@ -17,12 +17,13 @@
 //! them itself as never-ran.
 
 use alloc::boxed::Box;
+use core::ffi::c_void;
 use core::sync::atomic::Ordering;
 
 use crate::backend::{Device, Shared};
 use crate::device::{fault, interlude, latency, open, pacer, present, probe, sync, tally, timing};
 use crate::error::{LineBuf, Outcome, Refusal, TextOut};
-use crate::execute::{dof, frame_gen, record, upscale};
+use crate::execute::{dof, frame_gen, ngx, record, upscale};
 use crate::pipeline::{cache, jobs, layout, library, pipeline, shaders};
 use crate::resources::{alias, buffers, copy, images, memory, readback, residency, samplers, transfer};
 use crate::toolchain::shaderc::{self, CompileResult};
@@ -226,6 +227,11 @@ pub fn dev_features(dev: &Device) -> DeviceFeatures {
 /// texture index with it.
 pub fn dev_bindless_cap(dev: &Device) -> u32 {
     dev.shared().jobs.lock().bindless_cap
+}
+
+/// The largest pipeline fragment shading rate the device draws: 4, 2, or 1 for none (any).
+pub fn dev_coarse_shading(dev: &Device) -> u8 {
+    dev.shared().gpu.props.coarse_shading
 }
 
 /// Does the physical device offer extension `name` (any)?
@@ -1159,6 +1165,53 @@ pub fn fx_forget(dev: &Device) -> Outcome<()> {
 /// Why DoF cannot run (static).
 pub fn fx_dof_refusal_of(waves: bool, linear_depth: bool, out: &mut TextOut<'_>) -> bool {
     dof::refusal_of(waves, linear_depth, out)
+}
+
+/// Lets FSR's context go while DLSS draws (game); true when there was one.
+pub fn fx_fsr_drop(dev: &Device) -> Outcome<bool> {
+    dev.game("fx_fsr_drop", |sh, b| Ok(upscale::drop_current(sh, b)))
+}
+
+// ---- NVIDIA NGX ----
+
+/// Why the device carries none of NGX's extensions (any thread); false, nothing written, when it does.
+pub fn ngx_refusal(dev: &Device, out: &mut TextOut<'_>) -> bool {
+    use core::fmt::Write;
+    let Some(why) = dev.shared().gpu.props.ngx_refusal.as_deref() else {
+        return false;
+    };
+    let _ = out.write_str(why);
+    true
+}
+
+/// The extensions the device, or the instance, was made with, one a line (any thread).
+pub fn ngx_exts(dev: &Device, instance: bool, out: &mut TextOut<'_>) {
+    use core::fmt::Write;
+    let p = &dev.shared().gpu.props;
+    for n in if instance { &p.instance_exts } else { &p.device_exts } {
+        let _ = writeln!(out, "{}", n.to_str().unwrap_or(""));
+    }
+}
+
+/// The device as NGX takes it (any thread).
+pub fn ngx_device(dev: &Device) -> ngx::NgxDevice {
+    ngx::device(dev.shared())
+}
+
+/// Makes a DLSS feature on a submit of its own and waits for it (game). `made` is written whatever the answer.
+pub fn ngx_create(dev: &Device, make: ngx::NgxCreate, spec: ngx::NgxSpec, made: &mut ngx::NgxMade) -> Outcome<()> {
+    dev.game("ngx_create", |sh, b| ngx::create(sh, b, make, spec, made))
+}
+
+/// Names the feature evaluates run from here on, null for none (game). It changes whatever the answer, which is that of a
+/// list still held: that one goes first.
+pub fn ngx_select(dev: &Device, evaluate: Option<ngx::NgxEvaluate>, feature: *mut c_void) -> Outcome<()> {
+    dev.game("ngx_select", |sh, b| ngx::select(sh, b, evaluate, feature))
+}
+
+/// NGX's answer to the first evaluate it refused, 0 for none, forgotten with `forget` (game).
+pub fn ngx_failed(dev: &Device, forget: bool) -> Outcome<u32> {
+    dev.game("ngx_failed", |_, b| Ok(ngx::failed(b, forget)))
 }
 
 // ---- self-checks (game) ----

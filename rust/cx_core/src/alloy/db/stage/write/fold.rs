@@ -3,9 +3,11 @@
 
 use core::sync::atomic::Ordering::Relaxed;
 
-use super::{At, BLENDED, CUTOUT, NO_SHADOW, NO_SHADOW_BIT, Out, SKY, Stage, Todo, Wrote, facts, stamp_caster, touch, write_frame};
+use super::{
+    At, BLENDED, CUTOUT, NO_SHADOW, NO_SHADOW_BIT, Out, SKY, Stage, Todo, Wrote, facts, put_lanes, stamp_caster, touch, write_frame,
+};
 use crate::alloy::db::db_table::INDEX_MASK;
-use crate::alloy::db::stage::{Columns, Pass};
+use crate::alloy::db::stage::{Columns, Pass, rules};
 use crate::alloy::renderer_scene::move_levels;
 
 /// A seat to stage, with what only C# knows of it.
@@ -13,12 +15,15 @@ use crate::alloy::renderer_scene::move_levels;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Seated {
     pub slot: i32,
-    /// [`facts::EFFECT`], [`facts::BARE`], [`facts::DEFORMS`], [`facts::CASTS`] and [`facts::GONE`].
+    /// [`facts::EFFECT`], [`facts::BARE`], [`facts::DEFORMS`], [`facts::CASTS`], [`facts::GONE`], [`facts::MUTE`], [`facts::HEAD`] and
+    /// [`facts::UNFADED`].
     pub facts: u32,
     /// The shader feature it draws with, posed or not.
     pub feat: i32,
     /// How far its rig swings from where it rests.
     pub slack: f32,
+    /// As [`Todo::lane`].
+    pub lane: f32,
     /// The mask of the maps that are bound.
     pub maps: i32,
 }
@@ -58,21 +63,21 @@ impl Stage {
             let r = &mut *p.record.add(i);
             // whether the camera cuts it is the pass's to say: another answer here would be written twice a frame
             let dissolve = if stale { 0.0 } else { r.dissolve };
-            let mut f = self.frame(p, c, at, one.feat, dissolve, one.maps);
+            let mut f = self.frame(p, c, at, one.feat, dissolve, one.maps, one.facts);
             let cls = c.cls.add(i).read();
             if (cls == BLENDED || cls <= CUTOUT && f.alpha < 1.0) && one.facts & facts::BARE != 0 {
                 f.slots = (f.slots as i32 | NO_SHADOW_BIT) as f32;
             }
-            let key = self.cast_key(p, at, cls, c.decal.add(i).read() != 0, one.facts & facts::CASTS != 0);
+            let key = self.cast_key(p, at, cls, c.decal.add(i).read() != 0, one.facts);
             let casts_anew = stale || c.cast_key.add(i).read() != key;
 
             let (was_wet, was_hidden) = (r.ext[2][1], r.ext[2][3]);
             if stale {
-                self.write_stable(p, c, at, r, one.facts & facts::EFFECT != 0, &mut out.did);
+                self.write_stable(p, c, at, r, one.facts, &mut out.did);
             }
             let hidden = 1.0 - s.part_reveal.add(at.part).read();
             r.ext[2][3] = hidden;
-            let mut other = was_hidden != hidden;
+            let mut other = put_lanes(r, &f, one.lane) | (was_hidden != hidden);
             if at.lit {
                 let want = self.wetness(p, (*p.params.add(i)).ext[2][1], at.object);
                 other |= was_wet != want;
@@ -110,11 +115,11 @@ impl Stage {
         }
     }
 
-    /// All that whether the slot casts hangs on, in a word that is never 0.
+    /// All that whether the slot casts hangs on, in a word that is never 0. Of the `facts`, [`facts::CASTS`] and [`facts::MUTE`] are read.
     ///
     /// # Safety
     /// As [`Self::fold`].
-    unsafe fn cast_key(&self, p: &Pass, at: At, cls: u8, decal: bool, content: bool) -> u32 {
+    unsafe fn cast_key(&self, p: &Pass, at: At, cls: u8, decal: bool, facts: u32) -> u32 {
         let s = &self.scene;
         // SAFETY: a part and an object of the tables; a scene the table calls valid is a row of it.
         unsafe {
@@ -137,8 +142,10 @@ impl Stage {
                 (level_shown, 9),
                 (at.posed, 13),
                 (true, 14),
-                (cls == BLENDED && at.posed && content, 15),
+                (cls == BLENDED && at.posed && facts & facts::CASTS != 0, 15),
                 (decal, 16),
+                (facts & facts::MUTE != 0, 17),
+                (p.rules & rules::FADE_CASTS == 0 && s.part_fade.add(part).read() < 1.0, 18),
             ];
             bits.iter().fold(seen << 7 | u32::from(cls & 7) << 10, |key, &(is, bit)| key | u32::from(is) << bit)
         }

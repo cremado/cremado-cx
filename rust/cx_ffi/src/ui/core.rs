@@ -352,6 +352,54 @@ pub extern "C" fn cxrs_ui_cutscene_mode() -> u8 {
     u8::from(sdl::cutscene_mode())
 }
 
+/// `UiInputService.KeptPress` for a press the top-down mouse-look keeps from the pump (0 clears it).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_ui_set_kept_press(cb: usize) {
+    unsafe { ui_input::set_kept_press_cb(cb) };
+}
+
+/// CapsLock as the quickbar's modifier: 0 no, 1 while nothing takes typing, 2 even then (the bar's own bind mode).
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_caps_arm(mode: u8) {
+    ui_input::set_caps_mode(mode);
+}
+
+/// CapsLock is held for the quickbar, as of the event being handled.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_caps_held() -> u8 {
+    u8::from(ui_input::caps_held())
+}
+
+/// A quickbar chord fired with CapsLock held.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_caps_chord() {
+    ui_input::caps_chord();
+}
+
+/// CapsLock has served as a modifier, and `cxrs_ui_caps_frame` has not looked at capitals yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_caps_served() -> u8 {
+    u8::from(ui_input::caps_served())
+}
+
+/// Once a frame: the key is down or has events to come (`busy`), capitals are `on`. Told 1, the caller must tap CapsLock.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_caps_frame(busy: u8, on: u8) -> u8 {
+    u8::from(ui_input::caps_frame(busy != 0, on != 0))
+}
+
+/// The engine's cursor-update calls in flight: a world pick inside one is the hover's (the click log's bracket).
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_cursor_update_depth() -> i32 {
+    ui_input::cursor_update_depth()
+}
+
+/// Whether the engine's cursor update is hooked (an armed click-log press can then be told from the hover).
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_ui_cursor_update_hooked() -> u8 {
+    u8::from(ui_input::cursor_update_hooked())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cxrs_ui_input_init(
     hooks: *mut HookManager,
@@ -411,6 +459,9 @@ mod tests {
         assert_eq!(cxrs_ui_nui_covers_in(0, 5.0, 5.0), 0);
         assert_eq!(cxrs_ui_nui_over(0, 0, 5, 5), 0);
         assert_eq!(cxrs_ui_chord_gate_clear(0, 0), u8::from(cxrs_ui_app_focused() != 0));
+        unsafe { cxrs_ui_set_kept_press(0) };
+        assert_eq!(cxrs_ui_cursor_update_depth(), 0);
+        assert_eq!(cxrs_ui_cursor_update_hooked(), 0);
 
         let prev_snap = cxrs_ui_set_snap_suppressed_override(-1);
         assert_eq!(cxrs_ui_snap_suppressed(), 0);

@@ -60,6 +60,11 @@ public struct HitQuery
     /// <summary>Honour the door fade, the engine's <c>CHitInfo+0x7d</c> (set by <c>Reset</c>): a door whose
     /// fade alpha is at or below <see cref="MinDoorAlpha"/> is not hit-tested at all.</summary>
     public bool DoorAlpha;
+    /// <summary>Answer a world pick that lands on a model the game gave no object (a creature's back weapon, a held
+    /// sword) for the first record up its attachment chain that has one and that this cast admits, so the click
+    /// reaches the creature. The point, part and kind stay the ones the ray hit. Every pick sets it; the seam keeps
+    /// it for box picks alone, the game's own pickers.</summary>
+    public bool Owner;
     /// <summary>Isotropic box expansion for box-only mode -- the engine's <c>g_HitCheckBoxExpansion</c>
     /// global (<c>AurSetHitcheckBoxExpansion</c>), which widens a creature's pick box.</summary>
     public Vector3 BoxExpand;
@@ -76,13 +81,14 @@ public struct HitQuery
     public const int TriggerSurface = 30;
 
     /// <summary>A hover/click pick, as the game issues it: objects and statics, box-only (the pickers force
-    /// <c>CHitInfo+0x20 = 1</c>), the door fade honoured, and <see cref="NoTriggers"/> -- for which the real
-    /// client substitutes <c>CClientExoApp::GetHitCheckMaterialMask</c>'s value, passed through by the seam.</summary>
+    /// <c>CHitInfo+0x20 = 1</c>), the door fade honoured, a rider answered by its owner (<see cref="Owner"/>), and
+    /// <see cref="NoTriggers"/> -- for which the real client substitutes
+    /// <c>CClientExoApp::GetHitCheckMaterialMask</c>'s value, passed through by the seam.</summary>
     public static HitQuery Pick(DbId scene, Vector3 from, Vector3 to) => new()
     {
         Scene = scene, From = from, To = to, SurfaceMask = NoTriggers,
         Objects = true, StaticPlaceables = false, WalkMesh = HitTest.WalkMeshDefault, BoxOnly = true, DoorAlpha = true,
-        Ground = HitTest.GroundPlane,
+        Ground = HitTest.GroundPlane, Owner = true,
     };
 
     /// <summary>A geometry cast (footstep, item drop): triangles, no triggers, statics as the caller asks.</summary>
@@ -100,10 +106,12 @@ public struct HitResult
 {
     /// <summary><c>CHitInfo+0x24</c>.</summary>
     public HitKind Kind;
-    /// <summary>The object hit (null for a static hit), <c>CHitInfo+0x48</c>'s referent.</summary>
+    /// <summary>The object the hit answers for (null for a static hit), <c>CHitInfo+0x48</c>'s referent: the record
+    /// hit, the creature of a grafted piece, or the game object a rider rides (<see cref="HitQuery.Owner"/>).</summary>
     public DbId Obj;
     /// <summary>The part hit, an absolute index into <c>SceneDb.Parts</c>; -1 for none. The engine keeps only
-    /// the part's NAME (<c>CHitInfo+0x68</c>), which <see cref="HitTest.Fill"/> derives from this.</summary>
+    /// the part's NAME (<c>CHitInfo+0x68</c>), which <see cref="HitTest.Fill"/> derives from this. Its record
+    /// (<c>SceneDb.PartObj</c>) is the one the ray hit, which need not be <see cref="Obj"/>.</summary>
     public int Part;
     /// <summary>World-space hit point, <c>CHitInfo+0x28</c>.</summary>
     public Vector3 Point;
@@ -203,6 +211,8 @@ public static class HitTest
             if (world) Pass(q, statics: false, ref to, ref r);
             else Members(q, ref to, ref r);
         }
+        // after nearest-wins: the swap changes which object the hit answers for, never which record won or where
+        if (world && q.Owner && r.Kind == HitKind.Object) r.Obj = GameOwner(q, r.Obj);
 
         if (r.Kind != HitKind.None) r.Point = to;
         else if (IsFloorProbe(q)) NoFloor(q);
@@ -1196,6 +1206,41 @@ public static class HitTest
             r.Obj = SceneDb.Objects.IdAt(hit);
         }
     }
+
+    /// <summary>The record a pick that hit <paramref name="hit"/> answers for (<see cref="HitQuery.Owner"/>): a model
+    /// the game gave no object answers for the first record up its attachment chain that has one, if this cast
+    /// admits it. Anything else answers as itself, as the engine does: <c>Scene::HitCheckGob</c> @0x45f860 and
+    /// <c>Gob::HitCheck</c> @0x4381d0 answer the gob hit, and <c>GetGameobjectHit</c> climbs nothing.</summary>
+    private static DbId GameOwner(in HitQuery q, DbId hit)
+    {
+        if (!SceneDb.Objects.Valid(hit) || SceneDb.ObjKindOf[hit.Index] != ObjKind.Model || HasGameObject(hit.Index))
+            return hit;
+        DbId up = SceneDb.ObjAttachTo[hit.Index];
+        for (int hop = 0; hop < OwnerHops && SceneDb.Objects.Valid(up); hop++)
+        {
+            if (HasGameObject(up.Index)) return Admits(q, up.Index) ? up : hit;
+            up = SceneDb.ObjAttachTo[up.Index];
+        }
+        return hit;
+    }
+
+    /// <summary>Attachment links <see cref="GameOwner"/> climbs: eight, as the other attachment walks.</summary>
+    private const int OwnerHops = 8;
+
+    /// <summary>Does <c>GetGameobjectHit</c> @0x65dfd0 hand back a game object for record <paramref name="o"/>? It
+    /// reads the facade shell's external type and pointer through the vtable, and answers an object only for a type
+    /// above <see cref="NoObjectTypes"/> (5 creature, 6 item, 9 placeable, 10 door). No shell, no object.</summary>
+    private static bool HasGameObject(int o)
+    {
+        nint shell = SceneDb.ObjFacade[o];
+        if (shell == 0) return false;
+        var g = new Gob(shell);
+        return g.ExternalType > NoObjectTypes && g.ExternalData != 0;
+    }
+
+    /// <summary>The external types <c>GetGameobjectHit</c> answers no object for, 4 and below: it compares the
+    /// type against the byte it loads from Windows rva 0xdc2a43, which holds 4.</summary>
+    private const int NoObjectTypes = 4;
 
     /// <summary>The per-object gates, in the engine's own order: scene membership, visibility, the ignore
     /// list, the classification tests, and the two alpha gates.</summary>

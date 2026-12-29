@@ -24,6 +24,14 @@ public sealed unsafe class KnobPanelService : IExtenderService
     private static float _facePx, _smallPx;
     private static GlyphAtlas? _body, _small;
     private const string FaceOwner = "knobpanel";
+    /// <summary>An open waiting for its faces to land off the frame, the group it asked to show, when
+    /// it began, and the panel's two face sizes as last fitted (a new array only when they move).</summary>
+    private static bool _openPending;
+    private static KnobGroup? _openAt;
+    private static long _pendingSince;
+    private static float[] _pxs = [0f, 0f];
+    /// <summary>Seconds an open waits for its faces before it bakes them on the frame, as before.</summary>
+    private const int PendingSeconds = 10;
 
     private sealed class HooksState
     {
@@ -69,6 +77,7 @@ public sealed unsafe class KnobPanelService : IExtenderService
         // after Chat and Dialog by discovery order, so it paints above them; SuppressChords while open puts it in
         // the modal press pass ahead of a dialog it overlaps.
         _window = NewWindow(_panel);
+        FrameRegistry.Global.Register(FramePhase.PostPresent, 73, FacesTick, "KnobPanel.faces", log);
         // Only the live panel remembers where it was dragged; self-check panels open centred.
         _panel.Placement = UiKnobs.SettingsPlacement;
         _panel.Mover!.OnPlaced = static resized =>
@@ -109,12 +118,18 @@ public sealed unsafe class KnobPanelService : IExtenderService
 
     /// <summary>Open the panel: bake its faces, centre it in the last presented viewport, take the keyboard, and show
     /// <paramref name="at"/>'s submenu when given. Cold, input thread; a second call while open unfolds a collapsed panel.</summary>
-    public static void Open(KnobGroup? at = null)
+    public static void Open(KnobGroup? at = null) => Open(at, wait: true);
+
+    /// <summary><see cref="Open(KnobGroup)"/>; <paramref name="wait"/> false is the tick's open, which bakes on the frame what
+    /// is still missing, as before.</summary>
+    private static void Open(KnobGroup? at, bool wait)
     {
         if (_window == null) { _log?.Info("KnobPanelService: /settings -- no window (framework stood down)"); return; }
         float vw = TextRig.ViewportW > 0 ? TextRig.ViewportW : 1280f;
         float vh = TextRig.ViewportH > 0 ? TextRig.ViewportH : 720f;
-        RequestFaces(vw, vh);
+        if (wait && !_panel.Open && FacesOnTheirWay(at, vw, vh)) return;
+        if (!RequestFaces(vw, vh)) { WaitForLock(at); return; }
+        _openPending = false;
         if (!_panel.Open)
         {
             _panel.OpenAt(vw, vh, _facePx, _body, _small);
@@ -132,6 +147,49 @@ public sealed unsafe class KnobPanelService : IExtenderService
         _hooks.AfterOpen?.Invoke();
     }
 
+    /// <summary>The panel's two faces fitted to a <paramref name="vw"/> x <paramref name="vh"/> viewport,
+    /// the sizes <see cref="RequestFaces"/> asks.</summary>
+    private static float[] PanelPxs(float vw, float vh)
+    {
+        float settingsScale = RustHost.KpSettingsScaleLive(UiKnobs.SettingsScale.V);
+        _panel.FitFacePx(vw, vh, Metrics.GameUiScale * settingsScale, out float body, out float small);
+        if (_pxs[0] != body || _pxs[1] != small) _pxs = [body, small];
+        return _pxs;
+    }
+
+    /// <summary>With <c>ui.atlasasync</c> on, faces the sheet lacks are asked off the frame in one go
+    /// and the open waits for them: true when it waits.</summary>
+    private static bool FacesOnTheirWay(KnobGroup? at, float vw, float vh)
+    {
+        float[] pxs = PanelPxs(vw, vh);
+        if (TextRig.FacesBaked(pxs) || !TextRig.BakeFacesOffFrame(pxs) || TextRig.FacesBaked(pxs)) return false;
+        if (!_openPending)
+        {
+            _pendingSince = System.Diagnostics.Stopwatch.GetTimestamp();
+            _log?.Info("KnobPanelService: opening once its faces are baked, off the frame");
+        }
+        _openPending = true; _openAt = at;
+        return true;
+    }
+
+    /// <summary>Per present: a waiting open goes ahead once its faces are in (or, past
+    /// <see cref="PendingSeconds"/>, as before); with no open waiting, the prewarm asks the panel's faces ahead.</summary>
+    private static void FacesTick()
+    {
+        float[] pxs = PanelPxs(TextRig.ViewportW > 0 ? TextRig.ViewportW : 1280f, TextRig.ViewportH > 0 ? TextRig.ViewportH : 720f);
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_openPending)
+        {
+            bool late = now - _pendingSince > PendingSeconds * System.Diagnostics.Stopwatch.Frequency;
+            if (!TextRig.FacesBaked(pxs) && !late && (TextRig.FacesBusy || TextRig.BakeFacesOffFrame(pxs))) return;
+            // P57b (the P57 review's c4): the open clears the wait once it has its faces; while a bake holds the atlas lock it
+            // stays pending and this tick asks again, so the panel never waits on a bake
+            Open(_openAt, wait: false);
+            return;
+        }
+        if (!_panel.Open) TextRig.PrewarmFaces(pxs, now);
+    }
+
     /// <summary>Close and release the keyboard (the panel may already have closed itself on Escape or its ×).</summary>
     public static void Close() => Close(_panel, _window);
 
@@ -147,6 +205,7 @@ public sealed unsafe class KnobPanelService : IExtenderService
     /// <summary>Close <paramref name="panel"/> and release the keyboard and chords its <paramref name="window"/> held.</summary>
     internal static void Close(KnobPanel panel, Window? window)
     {
+        if (ReferenceEquals(panel, _panel)) _openPending = false;   // P57: an open still waiting for its faces is called off
         bool was = panel.Open;
         panel.Close();
         if (window != null)
@@ -164,17 +223,45 @@ public sealed unsafe class KnobPanelService : IExtenderService
         SyncKeyboard(panel, window);
     }
 
-    /// <summary>The panel's faces fitted to the viewport and current GUI scale × settings scale. Releases prior scale sizes.</summary>
-    private static void RequestFaces(float vpW, float vpH)
+    /// <summary>The panel's faces fitted to the viewport and current GUI scale × settings scale; releases prior scale sizes.
+    /// False, with nothing changed, while another thread's bake holds the atlas lock (the panel
+    /// never waits on a bake). A miss bakes, so this runs cold only.</summary>
+    private static bool RequestFaces(float vpW, float vpH)
     {
         float settingsScale = RustHost.KpSettingsScaleLive(UiKnobs.SettingsScale.V);
         _panel.FitFacePx(vpW, vpH, Metrics.GameUiScale * settingsScale, out float bodyPx, out float smallPx);
-        if (_facePx > 0f && _facePx != bodyPx && _facePx != smallPx) TextRig.ReleaseFace(_facePx, FaceOwner);
-        if (_smallPx > 0f && _smallPx != _facePx && _smallPx != bodyPx && _smallPx != smallPx) TextRig.ReleaseFace(_smallPx, FaceOwner);
+        Span<float> release = stackalloc float[2];
+        int n = 0;
+        if (_facePx > 0f && _facePx != bodyPx && _facePx != smallPx) release[n++] = _facePx;
+        if (_smallPx > 0f && _smallPx != _facePx && _smallPx != bodyPx && _smallPx != smallPx) release[n++] = _smallPx;
+        if (!TextRig.TryFaces(bodyPx, smallPx, release[..n], FaceOwner, out GlyphAtlas? body, out GlyphAtlas? small, out int epoch)) return false;
         _facePx = bodyPx;
         _smallPx = smallPx;
-        TextRig.FacePair(_facePx, _smallPx, FaceOwner, out _body, out _small, out _epoch);
+        _body = body;
+        _small = small;
+        _epoch = epoch;
         RustHost.KpServiceRecordFaces(_facePx, _smallPx, _epoch);
+        return true;
+    }
+
+    /// <summary>Whether a refit may take new faces now: with <c>ui.atlasasync</c> on, once they are in,
+    /// the off-frame ask for them made meanwhile; off, or refused off the frame, at once, as before.</summary>
+    private static bool FacesReady(float vw, float vh)
+    {
+        float[] pxs = PanelPxs(vw, vh);
+        return TextRig.FacesBaked(pxs) || !TextRig.BakeFacesOffFrame(pxs);
+    }
+
+    /// <summary>An open whose faces a bake on another thread holds the atlas lock for waits for
+    /// <see cref="FacesTick"/>, which opens it once the lock is free.</summary>
+    private static void WaitForLock(KnobGroup? at)
+    {
+        if (!_openPending)
+        {
+            _pendingSince = System.Diagnostics.Stopwatch.GetTimestamp();
+            _log?.Info("KnobPanelService: opening once the face bake holding the atlas lock is done");
+        }
+        _openPending = true; _openAt = at;
     }
 
     /// <summary>Mirror the panel rect onto the window so focus hit-testing and the cursor pick see it.</summary>
@@ -203,7 +290,9 @@ public sealed unsafe class KnobPanelService : IExtenderService
         float settingsScale = RustHost.KpSettingsScaleLive(UiKnobs.SettingsScale.V);
         _panel.FitFacePx(vw, vh, Metrics.GameUiScale * settingsScale, out float wantBody, out float wantSmall);
         if (!RustHost.KpServiceNeedsRefit(vpW, vpH, _panel.VpW, _panel.VpH, wantBody, wantSmall, out bool face, out _)) return;
-        if (face) RequestFaces(vw, vh);
+        // P57 (DESIGN_hitch F5): new faces come off the frame, the old ones kept meanwhile; P57b (c4): while a bake holds the
+        // atlas lock nothing changes. Either way a later frame refits.
+        if (face && (!FacesReady(vw, vh) || !RequestFaces(vw, vh))) return;
         _panel.Rebase(vw, vh, _facePx, _body, _small);
         SyncRect(_panel, _window);
     }

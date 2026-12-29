@@ -36,10 +36,23 @@
     <!-- The live scheduler trace showed ".NET Server GC" threads preempting the game's main thread 43 times in
          8s: server GC keeps one GC thread per core and wakes them all on every collection. Workstation + concurrent
          background GC avoids server-GC core-thread preemption while running gen2 sweeps concurrently instead of
-         freezing the main thread; MemorySettle handles compaction under holds/menus and low-latency during play. -->
+         freezing the main thread (a blocking gen2 over the ~2.7 GB a loaded area keeps live stops it 228 ms on average,
+         367 at worst); MemorySettle handles compaction under holds/menus and low-latency during play, and with
+         general.bggc on (the default) runs its own collections in the background as well. -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
+
+  <!-- Two GC settings a concurrent build needs, read once at start (decimal, as the runtime reads embedded knobs).
+       Gen0MaxBudget: concurrent caps the gen0 budget at the cache size where non-concurrent lets it reach 128 MiB,
+       and a load then pays a gen0 every few MiB; this puts the 128 MiB back. UOHWaitBGCSizeIncPercent: by default a
+       large-array allocation WAITS for a running background gen2 once the large-object heap has grown 200 % during
+       it, and the game thread allocates large arrays while loading (TexScan's pixel pool); 100000 % makes it yield
+       its time slice instead, never wait. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="134217728" />
+    <RuntimeHostConfigurationOption Include="System.GC.UOHWaitBGCSizeIncPercent" Value="100000" />
+  </ItemGroup>
 
   <!-- Compiler rules (ADR 0031). A call listed in BannedSymbols.txt is RS0030 and the repository's own analyzers
        (tools/analyzers/) refuse what names no symbol, such as a pointer plus an offset; .editorconfig makes both errors. -->

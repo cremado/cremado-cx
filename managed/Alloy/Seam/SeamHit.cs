@@ -20,10 +20,16 @@ internal static unsafe class SeamHit
         => Cast(scene, from, to, at, info, out _);
 
     /// <inheritdoc cref="Cast(DbId, Vector3, Vector3, Vec3*, nint)"/>
-    /// <param name="obj">The object hit, for the slot that returns one.</param>
+    /// <param name="obj">The object the hit answers for, the one <c>+0x48</c> names, for the slot that returns one.</param>
     internal static HitKind Cast(DbId scene, Vector3 from, Vector3 to, Vec3* at, nint info, out DbId obj)
+        => Cast(scene, from, to, at, info, out obj, out _);
+
+    /// <inheritdoc cref="Cast(DbId, Vector3, Vector3, Vec3*, nint, out DbId)"/>
+    /// <param name="part">The part the ray hit (-1 for none); its record need not be <paramref name="obj"/>.</param>
+    internal static HitKind Cast(DbId scene, Vector3 from, Vector3 to, Vec3* at, nint info, out DbId obj, out int part)
     {
         obj = default;
+        part = -1;
         // The ignore list comes from a small STACK of buffers, not one shared static: a cast can re-enter (a
         // hit handler that casts again), and a single buffer would hand the inner cast's list to the outer
         // one. HitQuery wants a DbId[], so this cannot be a stackalloc -- it is a depth-indexed pool instead,
@@ -46,6 +52,8 @@ internal static unsafe class SeamHit
                 var h = new CHitInfo(info);
                 q.SurfaceMask = (ulong)h.SurfaceMask;
                 q.BoxOnly = h.BoxOnly != 0;
+                // only the pickers set the box bit: the engine's geometry casts (camera, particles) keep the gob they hit
+                q.Owner = q.BoxOnly;
                 q.BoxExpand = EngineBoxExpand();
                 // CHitInfo+0x00 non-zero is the engine's "statics only": Scene::HitCheck runs the BSP pass and stops.
                 q.Objects = h.Mode == 0;
@@ -74,6 +82,7 @@ internal static unsafe class SeamHit
                     st.MemoHits++;
                     if (!memoHit) return HitKind.None;
                     obj = memoRes.Obj;
+                    part = memoRes.Part;
                     if (at != null) { at->X = memoRes.Point.X; at->Y = memoRes.Point.Y; at->Z = memoRes.Point.Z; }
                     if (info != 0) HitTest.Fill(in memoRes, (byte*)info);
                     return memoRes.Kind;
@@ -96,6 +105,7 @@ internal static unsafe class SeamHit
 
             if (!hit) return HitKind.None;
             obj = r.Obj;
+            part = r.Part;
             if (at != null) { at->X = r.Point.X; at->Y = r.Point.Y; at->Z = r.Point.Z; }
             if (info != 0) HitTest.Fill(in r, (byte*)info);
             return r.Kind;
@@ -114,6 +124,7 @@ internal static unsafe class SeamHit
         var h = new CHitInfo(info);
         q.SurfaceMask = (ulong)h.SurfaceMask;
         q.BoxOnly = h.BoxOnly != 0;
+        q.Owner = q.BoxOnly;
         q.BoxExpand = boxExpand;
         // CHitInfo+0x00 non-zero is the engine's "statics only": Scene::HitCheck runs the BSP pass and stops.
         q.Objects = h.Mode == 0;

@@ -6,7 +6,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use arrayvec::ArrayString;
+use arrayvec::{ArrayString, ArrayVec};
 use ash::vk;
 use core::ffi::{c_char, CStr};
 use core::fmt::{self, Write};
@@ -30,8 +30,13 @@ const SURFACE_EXT: &CStr = c"VK_KHR_surface";
 const WINDOW_EXT: &CStr = c"VK_KHR_win32_surface";
 #[cfg(not(windows))]
 const WINDOW_EXT: &CStr = c"VK_KHR_xlib_surface";
+/// The instance extension NGX lists for DLSS: core since Vulkan 1.1, so naming it changes nothing else.
+const PROPS2_EXT: &CStr = c"VK_KHR_get_physical_device_properties2";
 /// Pass labels and object names for capture tools: offered by the loader or a capture layer.
 const DEBUG_UTILS_EXT: &CStr = c"VK_EXT_debug_utils";
+
+/// NVIDIA's PCI vendor id: NGX runs on its GPUs alone.
+pub(crate) const NVIDIA: u32 = 0x10DE;
 
 #[cfg(windows)]
 const NO_WINDOW_EXT: &str = "the Vulkan loader lacks VK_KHR_surface/VK_KHR_win32_surface";
@@ -110,21 +115,44 @@ pub struct DeviceProps {
     pub(crate) lazy_memory: bool,
     /// Why mesh shaders are off, `None` when on; set by `open`.
     pub(crate) mesh_refusal: Option<&'static str>,
+    /// The largest pipeline fragment shading rate the device draws: 4, 2, or 1 for none; set by `open`.
+    pub(crate) coarse_shading: u8,
+    /// The extensions the instance and the device were made with, which NGX compares its own lists with; set by `open`.
+    pub(crate) instance_exts: Vec<&'static CStr>,
+    pub(crate) device_exts: Vec<&'static CStr>,
+    /// Why the device carries none of NGX's extensions, `None` when it does; set by `open`.
+    pub(crate) ngx_refusal: Option<String>,
     /// The parameters the device was opened with (the LIVE and active-path lines name what was asked).
     pub(crate) asked: OpenParams,
 }
 
-/// The instance [`open_instance`] made, and whether it enabled `VK_EXT_debug_utils`.
+/// The instance [`open_instance`] made, whether it enabled `VK_EXT_debug_utils`, and every extension it enabled.
 pub(crate) struct Instance {
     pub(crate) entry: ash::Entry,
     pub(crate) instance: ash::Instance,
     pub(crate) debug_utils: bool,
+    pub(crate) exts: ArrayVec<&'static CStr, 4>,
 }
 
-/// Creates the Vulkan 1.3 instance with the window surface extensions and, when offered, debug utils.
+/// The instance extensions to enable of those `offered`: the window surface's, NGX's when it is wanted, debug utils.
+fn instance_extensions(offered: &[vk::ExtensionProperties], ngx: bool) -> ArrayVec<&'static CStr, 4> {
+    let mut v = ArrayVec::new();
+    v.push(SURFACE_EXT);
+    v.push(WINDOW_EXT);
+    if ngx && ext_listed(offered, PROPS2_EXT.to_bytes()) {
+        v.push(PROPS2_EXT);
+    }
+    if ext_listed(offered, DEBUG_UTILS_EXT.to_bytes()) {
+        v.push(DEBUG_UTILS_EXT);
+    }
+    v
+}
+
+/// Creates the Vulkan 1.3 instance with the window surface extensions and, when offered, debug utils; with `ngx`, the
+/// extension NGX lists too, unless the loader refuses the instance for it.
 /// No layer is enabled. On `Err` nothing is left and `why` names the reason.
 /// Requires [`Toolchain::init`]. Game thread.
-pub(crate) fn open_instance(why: &mut LineBuf) -> Outcome<Instance> {
+pub(crate) fn open_instance(ngx: bool, why: &mut LineBuf) -> Outcome<Instance> {
     let tc = match Toolchain::get() {
         Some(tc) if tc.shaderc.is_some() && tc.vma.is_some() => tc,
         _ => return refuse(why, Refusal::Unsupported, "the staged shaderc or VMA library did not load from the install folder"),
@@ -143,15 +171,21 @@ pub(crate) fn open_instance(why: &mut LineBuf) -> Outcome<Instance> {
     if !ext_listed(&offered, SURFACE_EXT.to_bytes()) || !ext_listed(&offered, WINDOW_EXT.to_bytes()) {
         return refuse(why, Refusal::Unsupported, NO_WINDOW_EXT);
     }
-    let debug_utils = ext_listed(&offered, DEBUG_UTILS_EXT.to_bytes());
-    // Debug utils last, so leaving it out is only a shorter count.
-    let names: [*const c_char; 3] = [SURFACE_EXT.as_ptr(), WINDOW_EXT.as_ptr(), DEBUG_UTILS_EXT.as_ptr()];
-    let count = if debug_utils { 3 } else { 2 };
     let app = vk::ApplicationInfo::default().api_version(API_FLOOR);
-    let ci = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&names[..count]);
-    // SAFETY: `ci`, `app` and the 'static extension names live across the call; the loader is live.
-    match unsafe { entry.create_instance(&ci, None) } {
-        Ok(instance) => Ok(Instance { entry, instance, debug_utils }),
+    let make = |exts: &[&'static CStr]| {
+        let names: ArrayVec<*const c_char, 4> = exts.iter().map(|n| n.as_ptr()).collect();
+        let ci = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(&names);
+        // SAFETY: `ci`, `app` and the 'static extension names live across the call; the loader is live.
+        unsafe { entry.create_instance(&ci, None) }
+    };
+    let mut exts = instance_extensions(&offered, ngx);
+    let mut made = make(&exts);
+    if made.is_err() && exts.contains(&PROPS2_EXT) {
+        exts = instance_extensions(&offered, false);
+        made = make(&exts);
+    }
+    match made {
+        Ok(instance) => Ok(Instance { entry, instance, debug_utils: exts.contains(&DEBUG_UTILS_EXT), exts }),
         Err(_) => refuse(
             why,
             Refusal::Driver,
@@ -164,7 +198,7 @@ pub(crate) fn open_instance(why: &mut LineBuf) -> Outcome<Instance> {
 /// [`Probe`], then destroys the instance. `Ok` when a device can run the backend; on `Err` `why` names the
 /// reason. The caller logs the PASSED/REFUSED line. Game thread.
 pub fn probe(why: &mut LineBuf) -> Outcome<()> {
-    let inst = open_instance(why)?;
+    let inst = open_instance(false, why)?;
     let picked = pick(&inst.instance, why).map(|_| ());
     // SAFETY: the instance was made above and nothing made on it is left (`pick` only queries).
     unsafe { inst.instance.destroy_instance(None) };
@@ -266,6 +300,10 @@ pub(crate) fn pick(instance: &ash::Instance, why: &mut LineBuf) -> Outcome<(vk::
         scalar_block_layout: s.scalar_block_layout,
         lazy_memory: false,
         mesh_refusal: None,
+        coarse_shading: 1,
+        instance_exts: Vec::new(),
+        device_exts: Vec::new(),
+        ngx_refusal: None,
         asked: OpenParams::default(),
     };
     Ok((phys, props))
@@ -678,6 +716,14 @@ mod tests {
         assert!(!ext_listed(&list, b""));
         assert!(!ext_listed(&[], b"VK_KHR_swapchain"));
         assert!(ext_listed(&list, SWAPCHAIN_EXT.to_bytes()));
+    }
+
+    #[test]
+    fn ngx_adds_one_instance_extension_where_the_loader_lists_it() {
+        let all = [ext("VK_KHR_surface"), ext("VK_KHR_get_physical_device_properties2"), ext("VK_EXT_debug_utils")];
+        assert_eq!(instance_extensions(&all, true).as_slice(), [SURFACE_EXT, WINDOW_EXT, PROPS2_EXT, DEBUG_UTILS_EXT]);
+        assert_eq!(instance_extensions(&all, false).as_slice(), [SURFACE_EXT, WINDOW_EXT, DEBUG_UTILS_EXT]);
+        assert_eq!(instance_extensions(&all[..1], true).as_slice(), [SURFACE_EXT, WINDOW_EXT]);
     }
 
     #[test]

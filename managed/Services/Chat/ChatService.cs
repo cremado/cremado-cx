@@ -52,6 +52,10 @@ public sealed unsafe partial class ChatService : IExtenderService
             SettingsWindow.SelfCheck(log);
             TellTarget.SelfCheck(log);
             TellRouter.SelfCheck(log);
+            IgnoreList.SelfCheck(log);
+            SpeakerMenu.SelfCheck(log);
+            IgnoreNoteGate.SelfCheck(log);
+            HiddenAccounts.SelfCheck(log);
             WindowRenderer.SelfCheck(log);
             InputMarkup.SelfCheck(log);
             InputStripLayout.SelfCheck(log);
@@ -64,6 +68,7 @@ public sealed unsafe partial class ChatService : IExtenderService
             FontRegistryApprovedExamples.SelfCheck(log);
             EditBuffer.SelfCheck(log);
             ChatCommands.SelfCheck(log);
+            KeptLine.SelfCheck(log);
             InboundChannel.SelfCheck(log);
             TypingSignal.SelfCheck(log);
             Snippets.SelfCheck(log);
@@ -97,6 +102,7 @@ public sealed unsafe partial class ChatService : IExtenderService
         InitRustHooks(hooks);          // all inbound tap, minor latch, suppression & opener hooks live in cx_host
         ChatKnobs.TellName.Changed = RelabelTells;
         ChatKnobs.StretchTop.Changed = RelayoutHeaders;
+        InitIgnore(log);               // chat.ignore: the hidden speakers, the speech bubble gate, the portrait menu
         _ = SymbolMap.Require(log, "Chat desktop notifications", SymbolMap.SdlGetKeyboardFocus);   // unresolved: never notifies
     }
 
@@ -154,15 +160,33 @@ public sealed unsafe partial class ChatService : IExtenderService
             // anywhere in it (nwserver SendServerToPlayerChatMessage case 4), so the name comes from what we sent.
             string tellRecip = (channel & InboundChannel.Tell) != 0 && _playerResolver?.LocalIngestId() == playerId
                 ? TellTarget.TakeEcho(raw) : "";
-            string speaker = hasPortrait != 0 || (channel & InboundChannel.Tell) != 0 ? _playerResolver?.PlayerNameOf(playerId) ?? "" : "";
+            // One roster walk: the player name of a line with a portrait or a tell, which tell tabs and clicks go by, and both
+            // names of any player's speech, which an ignore reads (a shout from another area comes with no portrait).
+            bool named = hasPortrait != 0 || (channel & InboundChannel.Tell) != 0;
+            (string? who, string? acct) = (named || (channel & IgnoreList.SpeechMask) != 0) && _playerResolver is { } roster
+                ? roster.Who(playerId) : default;
+            ColorRun[] runs = ColorRunParser.Parse(raw);
+            // Fork: another player's line from the voice menu comes with no player, on the tell channel, and only its text says who speaks.
+            // The names found are for an ignore and the portrait's menu; the line gets no sender, or it would route as a tell.
+            string? voiceAcct = null;
+            if (who == null && playerId == NoSpeaker && hasPortrait != 0 && (channel & IgnoreList.SpeechMask) != 0 && _playerResolver is { } online)
+                (who, voiceAcct) = Speaker.Voice(runs, online);
+            // A line from an account a portrait ignored stops here: it never takes room in the backlog, routes a tell
+            // or notifies. A looser match is kept but hidden (below), so lifting it shows the line again.
+            string account = who != null ? acct ?? voiceAcct ?? "" : "";
+            string ignoreKey = account.Length > 0 ? account : who ?? "";
+            string speaker = named ? acct ?? "" : "";
             var line = new ChatLine(channel, speaker, playerId, portraitRef,
-                ColorRunParser.Parse(raw), DateTime.UtcNow, raw, GameNow(), tellRecip);
+                runs, DateTime.UtcNow, raw, GameNow(), tellRecip, account, who ?? "");
+            if (_ign.List.DropsSpeech(channel, account)) { NoteIgnoredLine(line, ignoreKey, stored: false); return; }
+            bool hidden = _store.Hides(line);   // a hidden line routes no tell and raises no notification
             // Tells are rare + this path is cold: log each one up to the TellLog burst. Never the text:
             // cx.log is what a bug report attaches, and a player's private messages are not ours to post.
             if ((channel & InboundChannel.Tell) != 0 && TellLog.Allow(Environment.TickCount64, _log))
                 _log?.Info($"[chat] tell ingest: pid={playerId} local={_playerResolver?.LocalIngestId()} recip=#{PlayerIdentity.LogTag(tellRecip)} chars={raw.Length}");
             _store.Append(line);
-            if (ChatKnobs.Notify.V
+            if (hidden) NoteIgnoredLine(line, ignoreKey, stored: true);
+            if (!hidden && ChatKnobs.Notify.V
                 && SpeechNotify.ShouldNotify(channel, playerId, _playerResolver?.LocalIngestId(), DesktopNotify.Background))
                 DesktopNotify.Show(FilterChannel.Label(channel), SpeechNotify.Text(line.ColorRuns), _log);
 
@@ -228,6 +252,9 @@ public sealed unsafe partial class ChatService : IExtenderService
 
     /// <summary>The lines the live chat holds, tells included.</summary>
     internal static int LineCount => _store.Count;
+
+    /// <summary>Have <paramref name="heard"/> called with every line the chat takes in from now on, as it comes.</summary>
+    internal static void Listen(Action<ChatLine> heard) => _store.AddObserver(heard);
 
     /// <summary>Empty the live chat, as a session edge does: a self-check that sent lines through it takes them back.</summary>
     internal static void DropLines() => _store.Clear();

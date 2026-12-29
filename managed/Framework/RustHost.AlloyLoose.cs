@@ -26,7 +26,7 @@ internal struct RustAlloyBindTerms
 }
 
 /// <summary>What a pass's lit binds share past <see cref="RustAlloyFeatTerms"/>, matching
-/// <c>cx_alloy::frame::fill::LitTerms</c> (400 bytes): each the uniform of its name.</summary>
+/// <c>cx_alloy::frame::fill::LitTerms</c> (408 bytes): each the uniform of its name.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RustAlloyLitTerms
 {
@@ -36,8 +36,10 @@ internal struct RustAlloyLitTerms
     public Vector4 WxMapXf, WxMapP, SkyTerm;
     public Vector2 DecalZ, LightOcc;
     public float AoCutout, AoMapOff, WxCache;
+    /// <summary>The fork's: <c>weather.snowenergy</c> and <c>weather.trackzoom</c>, which <see cref="CX.Alloy.Weather.LitTerms"/>
+    /// fills, and <c>shadow.headskin</c>.</summary>
+    public float SnowEnergy, TrackFar, HeadSkin;
     public int SsaoHalf, Cubes, LmPages, LmMovers;
-    private int _pad;
 }
 
 /// <summary>A native stage's frame terms (<c>cxInvVp</c>, <c>cxFrame</c> ...), matching

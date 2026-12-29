@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use cx_alloy::programs::build::Shaderc;
 use cx_alloy::programs::content::{self, Polled};
 use cx_core::alloy::shader::content::Half;
-use cx_core::alloy::shader::pairs::{self, Names, NoProgram, Read, Variant};
+use cx_core::alloy::shader::pairs::{self, Names, NoProgram, Pair, Read, Variant};
 use cx_core::alloy::shader::program::DeviceOpts;
 use cx_core::graphics::vk::glsl::GlslProgramOut;
 use cx_vk::Device;
@@ -38,6 +38,8 @@ pub const PAIR_NATIVE_VS: u32 = 1;
 pub const PAIR_NATIVE_FS: u32 = 2;
 /// Its regions keep their stubs: the self-checks' alone.
 pub const PAIR_NO_HOST: u32 = 4;
+/// A sky as a DLSS frame draws it, its fragment stage measured in the sky's own pixel (`pairs::sky`).
+pub const PAIR_SKY_PIXEL: u32 = 8;
 
 /// The names at `p`.
 ///
@@ -93,13 +95,8 @@ pub unsafe extern "C" fn cxrs_prog_content_read(args: *const PairNames, out: *mu
     unsafe { out.write(ReadOut::default()) };
     let Some((n, flags, feat)) = (unsafe { names(args) }) else { return 0 };
     let (id, read) = content::read(feat, n, flags & PAIR_NO_HOST == 0);
-    let half = |h: &Option<Half>| h.as_ref().map_or(P16GlslBuf::default(), |h| vec_to_buf(pack(h)));
     let (made, code) = match read {
-        Ok(p) => {
-            let says = [p.vertex.is_some(), p.fragment.is_some(), p.deferred];
-            let says = says.iter().enumerate().fold(0, |all, (at, &on)| all | u32::from(on) << at);
-            (ReadOut { pair: id, vertex: half(&p.vertex), fragment: half(&p.fragment), says }, READ_PAIR)
-        }
+        Ok(p) => (read_out(id, &p), READ_PAIR),
         Err(Read::Refused(why)) => {
             (ReadOut { vertex: vec_to_buf(why.into_bytes()), ..ReadOut::default() }, READ_REFUSED)
         }
@@ -107,6 +104,32 @@ pub unsafe extern "C" fn cxrs_prog_content_read(args: *const PairNames, out: *mu
     };
     unsafe { out.write(made) };
     code
+}
+
+/// Pair `id` as a read answers it.
+fn read_out(id: u64, p: &Pair) -> ReadOut {
+    let half = |h: &Option<Half>| h.as_ref().map_or(P16GlslBuf::default(), |h| vec_to_buf(pack(h)));
+    let says = [p.vertex.is_some(), p.fragment.is_some(), p.deferred];
+    let says = says.iter().enumerate().fold(0, |all, (at, &on)| all | u32::from(on) << at);
+    ReadOut { pair: id, vertex: half(&p.vertex), fragment: half(&p.fragment), says }
+}
+
+/// Reads pair `was` again, `args` as it was read with, on the stages and libraries CX ships, once a program of it did not
+/// build: [`READ_PAIR`] and the new pair into `*out`, `was` still the caller's; 0 with no pair there when no override was in
+/// it. **Thread:** game.
+///
+/// # Safety
+/// As [`cxrs_prog_content_read`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_prog_content_shipped(was: u64, args: *const PairNames, out: *mut ReadOut) -> u32 {
+    if !out_ok(out) {
+        return 0;
+    }
+    unsafe { out.write(ReadOut::default()) };
+    let Some((n, flags, feat)) = (unsafe { names(args) }) else { return 0 };
+    let Some((id, p)) = content::read_shipped(was, feat, n, flags & PAIR_NO_HOST == 0) else { return 0 };
+    unsafe { out.write(read_out(id, &p)) };
+    READ_PAIR
 }
 
 /// Drops pair `pair` with all that was compiled of it. **Thread:** game.
@@ -240,7 +263,7 @@ pub unsafe extern "C" fn cxrs_prog_sky(
     flags: u32,
     out: *mut SkyOut,
 ) -> u8 {
-    let Some((n, ..)) = (unsafe { names(args) }) else { return 0 };
+    let Some((n, says, _)) = (unsafe { names(args) }) else { return 0 };
     if out.is_null() {
         return u8::from(content::sky_there(n));
     }
@@ -250,7 +273,7 @@ pub unsafe extern "C" fn cxrs_prog_sky(
     unsafe { out.write(SkyOut::default()) };
     let (Some(images), Some(dev)) = (unsafe { (text_in(images.ptr, images.len), dev_in(dev)) }) else { return 0 };
     let device = DeviceOpts { scalar_blocks: flags & GET_SCALAR_BLOCKS != 0 };
-    let Some((got, params)) = content::sky(dev, n, images, device, &Shaderc) else { return 0 };
+    let Some((got, params)) = content::sky(dev, n, says & PAIR_SKY_PIXEL != 0, images, device, &Shaderc) else { return 0 };
     let mut packed = Vec::new();
     push_params(&mut packed, &params);
     unsafe { out.write(SkyOut { got: got.into(), params: vec_to_buf(packed) }) };
@@ -273,8 +296,8 @@ pub unsafe extern "C" fn cxrs_prog_sky_text(
         return 0;
     }
     unsafe { out.write(P16GlslBuf::default()) };
-    let (Some((n, ..)), Some(images)) = (unsafe { (names(args), text_in(images.ptr, images.len)) }) else { return 0 };
-    let Some(s) = content::sky_text(n) else { return 0 };
+    let (Some((n, says, _)), Some(images)) = (unsafe { (names(args), text_in(images.ptr, images.len)) }) else { return 0 };
+    let Some(s) = content::sky_text(n, says & PAIR_SKY_PIXEL != 0) else { return 0 };
     let device = DeviceOpts { scalar_blocks: flags & GET_SCALAR_BLOCKS != 0 };
     give_program(pairs::sky_translate(&s, images, device), out);
     1
@@ -302,6 +325,12 @@ mod tests {
             assert_eq!(cxrs_prog_content_read(core::ptr::null(), &mut read), 0);
             assert_eq!(cxrs_prog_content_read(&names(BAD), &mut read), 0);
             assert_eq!(cxrs_prog_content_read(&names(NONE), core::ptr::null_mut()), 0);
+            assert_eq!(read.pair, 0);
+            read.pair = 7;
+            assert_eq!(cxrs_prog_content_shipped(9999, core::ptr::null(), &mut read), 0);
+            assert_eq!(cxrs_prog_content_shipped(9999, &names(BAD), &mut read), 0);
+            assert_eq!(cxrs_prog_content_shipped(9999, &names(NONE), &mut read), 0);
+            assert_eq!(cxrs_prog_content_shipped(9999, &names(NONE), core::ptr::null_mut()), 0);
             assert_eq!(read.pair, 0);
             for args in [poll(0, NONE), poll(5, NONE), poll(0, BAD)] {
                 assert_eq!(cxrs_prog_content_poll(dev, &args, &mut polled), POLL_UNASKED);

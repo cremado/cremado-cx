@@ -7,6 +7,7 @@
 //! through ash's wrapper and is `None` when off. `VK_AMD_anti_lag` has no ash wrapper: its one function is resolved by
 //! `vkGetDeviceProcAddr` into [`AntiLagFn`].
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use arrayvec::ArrayVec;
@@ -22,7 +23,7 @@ use cx_host::runtime::log::global_always;
 
 use crate::backend::{Backend, Gpu, Shared};
 use crate::device::latency::{self, AntiLagFn, LatencyKind, PhysicalDeviceAntiLagFeaturesAmd, ANTI_LAG_NAME};
-use crate::device::probe::{self, on, DeviceProps, API_FLOOR, SWAPCHAIN_EXT};
+use crate::device::probe::{self, on, DeviceProps, API_FLOOR, NVIDIA, SWAPCHAIN_EXT};
 use crate::device::sync::{self, Lane};
 use crate::device::{fault, interlude, labels, present, timing};
 use crate::error::{LineBuf, Outcome, Refusal};
@@ -84,15 +85,20 @@ const PIPELINE_LIBRARY_EXT: &CStr = c"VK_KHR_pipeline_library";
 const DEVICE_FAULT_EXT: &CStr = c"VK_EXT_device_fault";
 const MESH_EXT: &CStr = c"VK_EXT_mesh_shader";
 const PRIORITY_EXT: &CStr = c"VK_EXT_memory_priority";
+const SHADING_RATE_EXT: &CStr = c"VK_KHR_fragment_shading_rate";
 const PRESENT_ID_EXT: &CStr = c"VK_KHR_present_id";
 const NV_LOW_LATENCY2_EXT: &CStr = c"VK_NV_low_latency2";
+/// What NGX asks of the device for DLSS Super Resolution, with buffer device addresses, in the order they are enabled.
+/// None of them changes anything until NGX uses it.
+pub(crate) const NGX_EXTS: [&CStr; 4] =
+    [c"VK_NVX_binary_import", c"VK_NVX_image_view_handle", c"VK_KHR_buffer_device_address", c"VK_KHR_push_descriptor"];
 
 /// The entry points `ash::nv::low_latency2::Device` calls that pacing cannot do without.
 const NV_REQUIRED: [&CStr; 3] = [c"vkSetLatencySleepModeNV", c"vkLatencySleepNV", c"vkSetLatencyMarkerNV"];
 
 /// The device extensions enabled at most (swapchain, layer, budget, eds3, gpl + pipeline library, fault, mesh,
-/// priority, present id + low latency 2).
-pub(crate) const MAX_DEVICE_EXTS: usize = 12;
+/// priority, shading rate, present id + low latency 2, NGX's four).
+pub(crate) const MAX_DEVICE_EXTS: usize = 17;
 
 /// The creation line's markers and their lines.
 const PRIORITY_ON: &str =
@@ -110,7 +116,10 @@ pub(crate) struct Enabled {
     pub(crate) device_fault: bool,
     pub(crate) mesh: bool,
     pub(crate) memory_priority: bool,
+    pub(crate) shading_rate: bool,
     pub(crate) latency: LatencyKind,
+    /// [`NGX_EXTS`] and buffer device addresses.
+    pub(crate) ngx: bool,
 }
 
 /// The device extensions `e` enables, in a fixed order.
@@ -132,6 +141,9 @@ pub(crate) fn device_extensions(e: &Enabled) -> ArrayVec<&'static CStr, MAX_DEVI
     if e.memory_priority {
         v.push(PRIORITY_EXT);
     }
+    if e.shading_rate {
+        v.push(SHADING_RATE_EXT);
+    }
     match e.latency {
         LatencyKind::Reflex => {
             v.push(PRESENT_ID_EXT);
@@ -139,6 +151,9 @@ pub(crate) fn device_extensions(e: &Enabled) -> ArrayVec<&'static CStr, MAX_DEVI
         }
         LatencyKind::AntiLag => v.push(ANTI_LAG_NAME),
         LatencyKind::Off => {}
+    }
+    if e.ngx {
+        v.extend(NGX_EXTS);
     }
     v
 }
@@ -194,6 +209,68 @@ pub(crate) fn write_cap_line(cap_mib: i64, r: &HeapLimitResult, out: &mut dyn Wr
         "VkBackend: [vram] cap {cap_mib}MiB -- alloy.vramcap holds the device-local heaps to {cap_mib}MiB of the card's {card_mib}MiB"
     );
     true
+}
+
+/// The largest square pipeline fragment shading rate of a device drawing fragments up to `max`: 4, 2, or 1 for none.
+pub(crate) const fn coarse_of(max: vk::Extent2D) -> u8 {
+    let side = if max.width < max.height { max.width } else { max.height };
+    match side {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        _ => 4,
+    }
+}
+
+/// The `[vrs]` line: the largest pipeline shading rate, or why there is none (`offered`: the device lists the extension).
+pub(crate) fn write_vrs_line(offered: bool, coarse: u8, out: &mut dyn Write) {
+    let _ = if coarse > 1 {
+        write!(
+            out,
+            "VkBackend: [vrs] pipeline fragment shading rate on, up to {coarse}x{coarse}: alloy.glowrate shades the glow \
+             layer's sheets once per block"
+        )
+    } else {
+        write!(
+            out,
+            "VkBackend: [vrs] no pipeline fragment shading rate ({}): the glow layer shades every pixel",
+            if offered { "the device offers no fragment of 2x2 or more" } else { "the device lacks VK_KHR_fragment_shading_rate" }
+        )
+    };
+}
+
+/// Why a device takes none of NGX's extensions, or `None` when it takes all of [`NGX_EXTS`] and buffer device addresses: an
+/// NVIDIA GPU that offers each, with `post.dlssext` on (`asked`).
+pub(crate) fn ngx_why(asked: bool, vendor_id: u32, offered: &[vk::ExtensionProperties], device_address: bool) -> Option<String> {
+    if !asked {
+        return Some(String::from("post.dlssext is off, so the device opened without NGX's extensions"));
+    }
+    if vendor_id != NVIDIA {
+        return Some(String::from("not an NVIDIA GPU"));
+    }
+    if let Some(n) = NGX_EXTS.iter().find(|n| !probe::ext_listed(offered, n.to_bytes())) {
+        return Some(format!("the device does not offer {}", n.to_str().unwrap_or("")));
+    }
+    (!device_address).then(|| String::from("the device lacks the bufferDeviceAddress feature"))
+}
+
+/// Says NGX's extensions are on, with the Vulkan layers installed (an overlay or a capture tool is the first suspect when a
+/// device that carries them misbehaves), or why they are off.
+pub(crate) fn write_ngx_line(refusal: Option<&str>, layers: &[vk::LayerProperties], out: &mut dyn Write) {
+    if let Some(why) = refusal {
+        let _ = write!(out, "VkBackend: DLSS device extensions off -- {why}");
+        return;
+    }
+    let _ = out.write_str("VkBackend: DLSS device extensions on -- ");
+    for (i, n) in NGX_EXTS.iter().enumerate() {
+        let _ = write!(out, "{}{}", if i == 0 { "" } else { ", " }, n.to_str().unwrap_or(""));
+    }
+    let _ = out.write_str(" and bufferDeviceAddress; instance layers: ");
+    if layers.is_empty() {
+        let _ = out.write_str("none");
+    }
+    for (i, l) in layers.iter().enumerate() {
+        let _ = write!(out, "{}{}", if i == 0 { "" } else { ", " }, fault::c_text(&l.layer_name));
+    }
 }
 
 /// "on" when `on`, "unavail" when asked for but the device cannot, else "off".
@@ -307,7 +384,9 @@ const fn b32(b: bool) -> vk::Bool32 {
 /// shaderc and VMA. On `Err`, everything it created is destroyed and `why` names the reason (the caller logs it).
 /// Game thread.
 pub(crate) fn open(params: &OpenParams, why: &mut LineBuf) -> Outcome<Gpu> {
-    let inst = probe::open_instance(why)?;
+    // the probe has named the device by now: on one that is no NVIDIA GPU the instance opens as if NGX did not exist
+    let ngx = params.dlss_exts != 0 && probe::probed().is_none_or(|p| p.vendor_id == NVIDIA);
+    let inst = probe::open_instance(ngx, why)?;
     let built = match Toolchain::get().and_then(|t| t.vma.as_ref()) {
         // `open_instance` refused already without VMA; this arm only keeps the borrow honest.
         None => {
@@ -384,6 +463,7 @@ fn build(
     let mesh_asked = params.mesh_shaders != 0;
     let mesh_ext = mesh_asked && has(MESH_EXT);
     let prio_ext = has(PRIORITY_EXT);
+    let vrs_ext = has(SHADING_RATE_EXT);
     let nv_ext = has(NV_LOW_LATENCY2_EXT);
     let present_id_ext = has(PRESENT_ID_EXT);
     let amd_ext = has(ANTI_LAG_NAME);
@@ -397,6 +477,7 @@ fn build(
     let mut gpl_ask = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
     let mut fault_ask = vk::PhysicalDeviceFaultFeaturesEXT::default();
     let mut prio_ask = vk::PhysicalDeviceMemoryPriorityFeaturesEXT::default();
+    let mut vrs_ask = vk::PhysicalDeviceFragmentShadingRateFeaturesKHR::default();
     let mut present_id_ask = vk::PhysicalDevicePresentIdFeaturesKHR::default();
     let mut anti_lag_ask = PhysicalDeviceAntiLagFeaturesAmd::new(false);
     let int16 = {
@@ -415,6 +496,9 @@ fn build(
         }
         if prio_ext {
             asked = asked.push_next(&mut prio_ask);
+        }
+        if vrs_ext {
+            asked = asked.push_next(&mut vrs_ask);
         }
         if nv_ext && present_id_ext {
             asked = asked.push_next(&mut present_id_ask);
@@ -435,10 +519,14 @@ fn build(
 
     let mut p11 = vk::PhysicalDeviceVulkan11Properties::default();
     let mut gpl_props = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
+    let mut vrs_props = vk::PhysicalDeviceFragmentShadingRatePropertiesKHR::default();
     {
         let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p11);
         if gpl_ext {
             p2 = p2.push_next(&mut gpl_props);
+        }
+        if vrs_ext {
+            p2 = p2.push_next(&mut vrs_props);
         }
         // SAFETY: a query on the live instance; the chained structs live across the call.
         unsafe { instance.get_physical_device_properties2(phys, &mut p2) };
@@ -461,6 +549,7 @@ fn build(
         gpl_ext && on(gpl_ask.graphics_pipeline_library) && on(gpl_props.graphics_pipeline_library_fast_linking);
     let has_fault = fault_ext && on(fault_ask.device_fault);
     let mem_priority = prio_ext && on(prio_ask.memory_priority);
+    let coarse = if vrs_ext && on(vrs_ask.pipeline_fragment_shading_rate) { coarse_of(vrs_props.max_fragment_size) } else { 1 };
     let mesh = mesh_ext && on(mesh_ask.task_shader) && on(mesh_ask.mesh_shader);
     let enabled = Enabled {
         viewport_layer: layer_ext,
@@ -470,7 +559,9 @@ fn build(
         device_fault: has_fault,
         mesh,
         memory_priority: mem_priority,
+        shading_rate: coarse > 1,
         latency,
+        ngx: false,
     };
 
     // What is enabled: the floor, what the device has of the optional core features, and the extensions' own.
@@ -493,14 +584,14 @@ fn build(
         shader_storage_image_extended_formats: hasf.shader_storage_image_extended_formats,
         ..Default::default()
     };
-    let mut feats2 = vk::PhysicalDeviceFeatures2::default().features(core);
-    let mut on11 = vk::PhysicalDeviceVulkan11Features {
+    let feats2 = vk::PhysicalDeviceFeatures2::default().features(core);
+    let on11 = vk::PhysicalDeviceVulkan11Features {
         shader_draw_parameters: vk::TRUE,
         storage_buffer16_bit_access: b32(fp16),
         uniform_and_storage_buffer16_bit_access: b32(fp16),
         ..Default::default()
     };
-    let mut on12 = vk::PhysicalDeviceVulkan12Features {
+    let on12 = vk::PhysicalDeviceVulkan12Features {
         draw_indirect_count: vk::TRUE,
         runtime_descriptor_array: vk::TRUE,
         descriptor_binding_partially_bound: vk::TRUE,
@@ -517,26 +608,28 @@ fn build(
         shader_float16: b32(fp16),
         ..Default::default()
     };
-    let mut on13 = vk::PhysicalDeviceVulkan13Features {
+    let on13 = vk::PhysicalDeviceVulkan13Features {
         dynamic_rendering: vk::TRUE,
         synchronization2: vk::TRUE,
         maintenance4: vk::TRUE,
         ..Default::default()
     };
-    let mut eds3_on = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT {
+    let eds3_on = vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT {
         extended_dynamic_state3_color_blend_enable: vk::TRUE,
         extended_dynamic_state3_color_blend_equation: vk::TRUE,
         extended_dynamic_state3_color_write_mask: vk::TRUE,
         ..Default::default()
     };
-    let mut gpl_on =
+    let gpl_on =
         vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT { graphics_pipeline_library: vk::TRUE, ..Default::default() };
-    let mut fault_on = vk::PhysicalDeviceFaultFeaturesEXT { device_fault: vk::TRUE, ..Default::default() };
-    let mut prio_on = vk::PhysicalDeviceMemoryPriorityFeaturesEXT { memory_priority: vk::TRUE, ..Default::default() };
-    let mut mesh_on =
+    let fault_on = vk::PhysicalDeviceFaultFeaturesEXT { device_fault: vk::TRUE, ..Default::default() };
+    let prio_on = vk::PhysicalDeviceMemoryPriorityFeaturesEXT { memory_priority: vk::TRUE, ..Default::default() };
+    let vrs_on =
+        vk::PhysicalDeviceFragmentShadingRateFeaturesKHR { pipeline_fragment_shading_rate: vk::TRUE, ..Default::default() };
+    let mesh_on =
         vk::PhysicalDeviceMeshShaderFeaturesEXT { task_shader: vk::TRUE, mesh_shader: vk::TRUE, ..Default::default() };
-    let mut present_id_on = vk::PhysicalDevicePresentIdFeaturesKHR { present_id: vk::TRUE, ..Default::default() };
-    let mut anti_lag_on = PhysicalDeviceAntiLagFeaturesAmd::new(true);
+    let present_id_on = vk::PhysicalDevicePresentIdFeaturesKHR { present_id: vk::TRUE, ..Default::default() };
+    let anti_lag_on = PhysicalDeviceAntiLagFeaturesAmd::new(true);
 
     let present_family = if one_queue { None } else { present_family(&props.queue_families, family, async_family) };
     let prio = [1.0f32; 2];
@@ -548,9 +641,15 @@ fn build(
             qci.push(vk::DeviceQueueCreateInfo::default().queue_family_index(f as u32).queue_priorities(prio_of(f as u32)));
         }
     }
-    let exts = device_extensions(&enabled);
-    let names: ArrayVec<*const c_char, MAX_DEVICE_EXTS> = exts.iter().map(|n| n.as_ptr()).collect();
-    let made = {
+    let make = |ngx: bool| {
+        // `push_next` chains through these, so each try takes copies: a struct chained twice would point at itself
+        let (mut feats2, mut on11, mut on12, mut on13) = (feats2, on11, on12, on13);
+        let (mut eds3_on, mut gpl_on, mut fault_on, mut prio_on) = (eds3_on, gpl_on, fault_on, prio_on);
+        let (mut vrs_on, mut mesh_on, mut present_id_on, mut anti_lag_on) = (vrs_on, mesh_on, present_id_on, anti_lag_on);
+        // VMA is not told: nothing of Alloy's takes a buffer's address
+        on12.buffer_device_address = b32(ngx);
+        let exts = device_extensions(&Enabled { ngx, ..enabled });
+        let names: ArrayVec<*const c_char, MAX_DEVICE_EXTS> = exts.iter().map(|n| n.as_ptr()).collect();
         let mut dci = vk::DeviceCreateInfo::default()
             .queue_create_infos(&qci)
             .enabled_extension_names(&names)
@@ -570,6 +669,9 @@ fn build(
         if mem_priority {
             dci = dci.push_next(&mut prio_on);
         }
+        if coarse > 1 {
+            dci = dci.push_next(&mut vrs_on);
+        }
         if mesh {
             dci = dci.push_next(&mut mesh_on);
         }
@@ -582,6 +684,24 @@ fn build(
         // live across the call; each feature struct's extension is in the enabled list or core 1.3.
         unsafe { instance.create_device(phys, &dci, None) }
     };
+    let mut ngx_refusal = ngx_why(
+        params.dlss_exts != 0,
+        props.probe.vendor_id,
+        &props.extensions,
+        on(ask12.buffer_device_address),
+    );
+    let mut made = make(ngx_refusal.is_none());
+    if let (Err(r), None) = (&made, &ngx_refusal) {
+        line = LineBuf::new();
+        let _ = write!(
+            line,
+            "VkBackend: vkCreateDevice refused the DLSS device extensions ({r:?}) -- retrying without them; DLSS is off for the \
+             session"
+        );
+        global_always(line.as_str());
+        ngx_refusal = Some(format!("vkCreateDevice refused its device extensions ({r:?}), so the device opened without them"));
+        made = make(false);
+    }
     let device = match made {
         Ok(d) => d,
         Err(r) => {
@@ -675,6 +795,14 @@ fn build(
         }
     };
     global_always(if mem_priority { PRIORITY_ON } else { PRIORITY_ABSENT });
+    line = LineBuf::new();
+    write_vrs_line(vrs_ext, coarse, &mut line);
+    global_always(line.as_str());
+    // SAFETY: a global command with no precondition, through the live loader's entry.
+    let layers = unsafe { inst.entry.enumerate_instance_layer_properties() }.unwrap_or_default();
+    line = LineBuf::new();
+    write_ngx_line(ngx_refusal.as_deref(), &layers, &mut line);
+    global_always(line.as_str());
 
     if inst.debug_utils && params.gpu_debug != 0 {
         if let Some(du) = ext.debug_utils_instance.as_ref() {
@@ -697,6 +825,10 @@ fn build(
     }
     props.lazy_memory = vk_has_lazy_memory(&type_flags[..types]);
     props.mesh_refusal = probe::mesh_why(mesh_asked, mesh_ext, mesh);
+    props.coarse_shading = coarse;
+    props.instance_exts = inst.exts.to_vec();
+    props.device_exts = device_extensions(&Enabled { ngx: ngx_refusal.is_none(), ..enabled }).to_vec();
+    props.ngx_refusal = ngx_refusal;
     let caps = probe::caps_of(&props.limits, on(hasf.sampler_anisotropy));
     let features = DeviceFeatures {
         depth_clamp: u8::from(on(hasf.depth_clamp)),
@@ -812,7 +944,9 @@ mod tests {
             device_fault: false,
             mesh: false,
             memory_priority: false,
+            shading_rate: false,
             latency: LatencyKind::Off,
+            ngx: false,
         }
     }
 
@@ -835,7 +969,9 @@ mod tests {
             device_fault: true,
             mesh: true,
             memory_priority: true,
+            shading_rate: true,
             latency: LatencyKind::Reflex,
+            ngx: true,
         };
         assert_eq!(
             names(&all),
@@ -849,8 +985,13 @@ mod tests {
                 "VK_EXT_device_fault",
                 "VK_EXT_mesh_shader",
                 "VK_EXT_memory_priority",
+                "VK_KHR_fragment_shading_rate",
                 "VK_KHR_present_id",
                 "VK_NV_low_latency2",
+                "VK_NVX_binary_import",
+                "VK_NVX_image_view_handle",
+                "VK_KHR_buffer_device_address",
+                "VK_KHR_push_descriptor",
             ]
         );
         let amd = Enabled { latency: LatencyKind::AntiLag, memory_budget: true, ..none() };
@@ -967,6 +1108,70 @@ mod tests {
              Vulkan presents the frame itself",
         );
         assert_eq!(s, want);
+    }
+
+    #[test]
+    fn the_shading_rate_is_a_square_the_device_draws_and_its_line_says_so() {
+        let of = |width, height| coarse_of(vk::Extent2D { width, height });
+        assert_eq!((of(4, 4), of(4, 2), of(2, 4), of(8, 8)), (4, 2, 2, 4));
+        assert_eq!((of(1, 4), of(0, 0), of(3, 3)), (1, 1, 2));
+        let line = |offered, coarse| {
+            let mut s = String::new();
+            write_vrs_line(offered, coarse, &mut s);
+            s
+        };
+        assert_eq!(
+            line(true, 4),
+            "VkBackend: [vrs] pipeline fragment shading rate on, up to 4x4: alloy.glowrate shades the glow layer's sheets once per block"
+        );
+        assert_eq!(
+            line(false, 1),
+            "VkBackend: [vrs] no pipeline fragment shading rate (the device lacks VK_KHR_fragment_shading_rate): the glow layer shades every pixel"
+        );
+    }
+
+    #[test]
+    fn ngx_names_the_first_thing_a_device_lacks() {
+        let ext = |name: &CStr| {
+            let mut e = vk::ExtensionProperties::default();
+            for (d, s) in e.extension_name.iter_mut().zip(name.to_bytes()) {
+                *d = *s as c_char;
+            }
+            e
+        };
+        let all: Vec<vk::ExtensionProperties> = NGX_EXTS.iter().map(|n| ext(n)).collect();
+        assert_eq!(ngx_why(true, NVIDIA, &all, true), None);
+        let why = |asked, vendor, offered: &[vk::ExtensionProperties], bda| ngx_why(asked, vendor, offered, bda).unwrap_or_default();
+        assert_eq!(why(false, NVIDIA, &all, true), "post.dlssext is off, so the device opened without NGX's extensions");
+        assert_eq!(why(true, 0x1002, &all, true), "not an NVIDIA GPU");
+        assert_eq!(why(true, NVIDIA, &all, false), "the device lacks the bufferDeviceAddress feature");
+        for (i, n) in NGX_EXTS.iter().enumerate() {
+            let mut some = all.clone();
+            let _ = some.remove(i);
+            assert_eq!(why(true, NVIDIA, &some, true), format!("the device does not offer {}", n.to_str().unwrap_or("")));
+        }
+    }
+
+    #[test]
+    fn the_dlss_line_names_the_extensions_and_the_layers_or_the_reason() {
+        let mut s = String::new();
+        write_ngx_line(Some("not an NVIDIA GPU"), &[], &mut s);
+        assert_eq!(s, "VkBackend: DLSS device extensions off -- not an NVIDIA GPU");
+        s.clear();
+        write_ngx_line(None, &[], &mut s);
+        let on = "VkBackend: DLSS device extensions on -- VK_NVX_binary_import, VK_NVX_image_view_handle, \
+                  VK_KHR_buffer_device_address, VK_KHR_push_descriptor and bufferDeviceAddress; instance layers: ";
+        assert_eq!(s, format!("{on}none"));
+        let layer = |name: &[u8]| {
+            let mut l = vk::LayerProperties::default();
+            for (d, s) in l.layer_name.iter_mut().zip(name) {
+                *d = *s as c_char;
+            }
+            l
+        };
+        s.clear();
+        write_ngx_line(None, &[layer(b"VK_LAYER_NV_optimus"), layer(b"VK_LAYER_OBS_HOOK")], &mut s);
+        assert_eq!(s, format!("{on}VK_LAYER_NV_optimus, VK_LAYER_OBS_HOOK"));
     }
 
     #[test]

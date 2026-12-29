@@ -864,6 +864,7 @@ pub fn pipe_state(layout: VertexLayoutId, light: bool) -> PipeState {
         blend,
         targets,
         alpha_to_coverage: 0,
+        fragment_size: 0,
         prewarmed: 0,
     }
 }

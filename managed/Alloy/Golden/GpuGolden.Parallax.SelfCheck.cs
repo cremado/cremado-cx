@@ -71,7 +71,7 @@ internal static partial class GpuGolden
                          uOut[o] = r.x; uOut[o + 1] = r.y;
                      }
                      """;
-        PipelineId pipe = vk.CreateCompute(src, "golden parallax");
+        PipelineId pipe = GoldCompute(vk, src, "golden parallax");
         check.Expect(!pipe.IsNull, "the parallax golden's stage builds for the device");
         if (!pipe.IsNull)
         {

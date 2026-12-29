@@ -118,7 +118,7 @@ public sealed unsafe partial class InventoryService
     /// the stock drag does over a panel); in the world it goes where <see cref="InventoryNative.GoldTarget"/> says.</summary>
     private static void DropGold(int amount, int x, int y)
     {
-        if (UiHost.HitTest(x, y) != null) return;
+        if (UiHost.HitTest(x, y) != null || Chat.ChatService.Covers(x, y)) return;
         WorldHit w = InventoryNative.PickWorld(x, y);
         if (!InventoryNative.GoldTarget(w, out uint target)) return;
         _log?.Info($"[inv] gold {amount} -> 0x{target:x} at {w.Point}");
@@ -133,6 +133,7 @@ public sealed unsafe partial class InventoryService
     {
         Window? over = UiHost.HitTest(a.X, a.Y);
         if (over != null && !Quickbar.QuickbarService.IsBar(over)) return;
+        if (over == null && Chat.ChatService.Covers(a.X, a.Y)) return;   // a chat window's background: no drop on the world
         int slot = -1;
         bool fromBag = _inv.Loot.Open && _inv.Loot.IsItem && a.Other == _inv.Loot.Oid;
         IntPtr button = InventoryWindow.AssignsQuickbar(a, fromBag) ? InventoryNative.QuickButtonAt(a.X, a.Y, out slot) : IntPtr.Zero;

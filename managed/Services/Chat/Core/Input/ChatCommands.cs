@@ -3,11 +3,10 @@ using CX.Framework;
 namespace CX.Services.Chat.Core;
 
 /// <summary>
-/// Parses a leading channel slash-command off a submitted line. Pure -- text in, (channel, rest) out, no
-/// native refs -- so it self-checks off-device. The words are vanilla's ParseChatString's and no others:
-/// <c>/s /w /p /tk /talk /dm</c>, the tells, and the three that are not channels (<see cref="ChatAction"/>). A
-/// word with no space after it sends the whole line, slash included, on its channel, as vanilla does. Any other
-/// slash is sent as-is on the current channel.
+/// Parses a leading channel slash-command off a submitted line; pure, so it self-checks off-device. The words are
+/// vanilla's (<c>/s /w /p /tk /talk /dm</c>, the tells and <see cref="ChatAction"/>'s three) and the long
+/// <c>/shout /whisper /party</c>. A word with no space after it is a message of the whole line, slash included, as
+/// in vanilla, unless it picks a channel (<see cref="PicksChannel"/>). Any other slash is sent as-is.
 /// </summary>
 public static class ChatCommands
 {
@@ -74,6 +73,34 @@ public static class ChatCommands
         return (ch, target, rest);
     }
 
+    /// <summary>Whether <paramref name="text"/> only picks a channel and sends nothing: a channel word with nothing but
+    /// spaces after it, where vanilla sends an empty message, or the bare word of a channel that stays selected
+    /// (<paramref name="isSticky"/>), where vanilla says the word. A bare <c>/dm</c> goes out: servers have a command of that name.</summary>
+    public static bool PicksChannel(string text, System.Func<Channel, bool> isSticky)
+    {
+        var (ch, _, rest) = Parse(text);
+        if (ch is not Channel c || c == Channel.Tell) return false;
+        return text.Contains(' ') ? string.IsNullOrWhiteSpace(rest) : c != Channel.DM && isSticky(c);
+    }
+
+    /// <summary>The word that sends a line on <paramref name="ch"/> whatever channel is selected; "" for Tell, whose words need a name.</summary>
+    internal static string WordOf(Channel ch) => ch switch
+    {
+        Channel.Talk    => "/tk",
+        Channel.Shout   => "/s",
+        Channel.Whisper => "/w",
+        Channel.Party   => "/p",
+        Channel.DM      => "/dm",
+        _               => "",
+    };
+
+    /// <summary>Whether <paramref name="text"/> goes the same way whatever channel is selected: it opens with a channel or
+    /// tell word, one of <see cref="ChatAction"/>'s, <c>##</c> or a command of CX's, or it is a slash word still being typed
+    /// (letters only: <c>//brb</c> is a message).</summary>
+    internal static bool NamesItsWay(string text)
+        => Parse(text).channel != null || Action(text, out _, out _) != ChatAction.None || TryParseConsole(text, out _)
+           || CommandRegistry.Global.Knows(text) || (text.StartsWith('/') && !text.AsSpan(1).ContainsAnyExceptInRange('A', 'z'));
+
     /// <summary>Detect vanilla's leading <c>##</c> console-command prefix (<c>CGuiInGameChatPrompt::ParseChatString</c>)
     /// and return the command payload after <c>##</c> (empty string for bare <c>##</c>).</summary>
     public static bool TryParseConsole(string text, out string command)
@@ -94,16 +121,34 @@ public static class ChatCommands
 
         check.Expect(Parse("/s hi") == (Channel.Shout, null, "hi"), "shout with message");
         check.Expect(Parse("/s") == (Channel.Shout, null, "/s"), "a bare command sends the whole line on its channel, as vanilla does");
-        check.Expect(Parse("/s ") == (Channel.Shout, null, ""), "a command and its space send an empty message, as vanilla does");
+        check.Expect(Parse("/s ") == (Channel.Shout, null, ""), "a command and its space hold an empty message, which vanilla sends");
         check.Expect(Parse("/tk hi") == (Channel.Talk, null, "hi") && Parse("/talk hi") == (Channel.Talk, null, "hi"), "/tk and /talk say it aloud");
         check.Expect(Parse("/W  Hello") == (Channel.Whisper, null, " Hello"), "case-insensitive, and only the one space after the command is dropped, as vanilla drops it");
         check.Expect(Parse("/p lets go") == (Channel.Party, null, "lets go"), "party");
-        check.Expect(Parse("/party lets go") == ((Channel?)null, null, "/party lets go") && Parse("/shout x") == ((Channel?)null, null, "/shout x")
-                     && Parse("/whisper x") == ((Channel?)null, null, "/whisper x"), "vanilla has no long word for party, shout or whisper: they go out as typed");
+        check.Expect(Parse("/party lets go") == (Channel.Party, null, "lets go") && Parse("/shout x") == (Channel.Shout, null, "x")
+                     && Parse("/Whisper x") == (Channel.Whisper, null, "x"), "the long words for party, shout and whisper, which vanilla would say aloud as typed");
+
+        // A bare word picks a channel that stays selected; on any other channel it is a message, as in vanilla.
+        static bool WhisperStays(Channel c) => c is Channel.Talk or Channel.Whisper;
+        static bool AllStay(Channel c) => true;
+        check.Expect(PicksChannel("/w", WhisperStays) && PicksChannel("/whisper", WhisperStays) && PicksChannel("/tk", WhisperStays),
+                     "a bare word picks its channel when that channel stays selected");
+        check.Expect(!PicksChannel("/s", WhisperStays) && !PicksChannel("/w hi", WhisperStays) && !PicksChannel("/w /w", WhisperStays)
+                     && !PicksChannel("hi", WhisperStays) && !PicksChannel("", WhisperStays) && !PicksChannel("  ", AllStay),
+                     "a channel that does not stay, a word with a message and plain text pick nothing");
+        check.Expect(!PicksChannel("/dm", AllStay) && !PicksChannel("/t", AllStay) && !PicksChannel("/t ", AllStay) && !PicksChannel("/invite ", AllStay),
+                     "a bare /dm goes out for the server's own command; a tell word and an action pick no channel");
+        // A word with only spaces after it never sends an empty message, on any channel.
+        check.Expect(PicksChannel("/dm ", AllStay) && PicksChannel("/dm ", WhisperStays) && PicksChannel("/DM   ", WhisperStays),
+                     "/dm and a space pick the DM channel and send nothing, whether DM stays selected or not");
+        check.Expect(PicksChannel("/W  ", WhisperStays) && PicksChannel("/s ", WhisperStays) && PicksChannel("/party ", WhisperStays),
+                     "so does every other channel word");
+        foreach (Channel c in ChatWindow.SendChannels)
+            check.Expect(c == Channel.Tell ? WordOf(c).Length == 0 : Parse(WordOf(c) + " hi") == (c, null, "hi"), $"the word for {c} sends on {c}");
         check.Expect(Parse("/dm secret") == (Channel.DM, null, "secret"), "dm with a message sends it on DM, as vanilla does");
         check.Expect(Parse("/DM  secret") == (Channel.DM, null, " secret"), "dm is case-insensitive");
         check.Expect(Parse("/dm") == (Channel.DM, null, "/dm"), "bare dm sends the line on the DM channel, as vanilla does");
-        check.Expect(Parse("/dm ") == (Channel.DM, null, ""), "dm and its space send an empty DM message");
+        check.Expect(Parse("/dm ") == (Channel.DM, null, ""), "dm and its space hold an empty message");
         check.Expect(Parse("/o") == (Channel.Tell, "", "/o"), "bare /o sends the line to an empty name, as vanilla does");
         check.Expect(Parse("/tell") == (Channel.Tell, null, ""), "a bare tell word sends nothing");
         check.Expect(Action("/d dm_god", out string arg, out bool spaced) == ChatAction.Console && arg == "dm_god", "/d is the console word");

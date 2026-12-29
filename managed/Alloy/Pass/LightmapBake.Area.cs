@@ -508,7 +508,7 @@ internal static unsafe partial class LightmapBake
     private static bool AreaWriteReady
         => _areaKey != 0 && !AreaSettled && Enabled && SetHash != 0 && _closed && !_edgePending
         && (!_areaAdopted || _areaSetOk || _areaDrift > 0) && _rectN > 0 && AllBaked && (WaitingRects == 0 || _landed > 0)
-        && _refused + _pastCap == 0 && _bakeSkips == 0 && MeshChart.InFlight == 0;
+        && _refused + _pastCap == 0 && _bakeSkips == 0 && _held.CeilPages == 0 && MeshChart.InFlight == 0;
 
     /// <summary>Once a frame: drive the page readbacks a pending plan is waiting on, or -- for a visit no hold
     /// released -- write the plan once the bake has been calm for <see cref="AreaCalmFrames"/>.</summary>
@@ -646,6 +646,7 @@ internal static unsafe partial class LightmapBake
                    : _refused + _pastCap > 0 ? $"{_refused + _pastCap} rect(s) were refused or past the page cap"
                    : !AllBaked ? (_areaAdopted && !_areaSetOk ? "the adopted set drifted, so the area is still re-keying" : "rects are still pending")
                    : _bakeSkips > 0 ? $"{_bakeSkips} bake step(s) were skipped"
+                   : _held.CeilPages > 0 ? $"{_held.CeilPages} page(s) baked past the texture wait's ceiling"
                    : waiting > 0 && _landed == 0 ? "the page pool has room for no page" : null;
         if (no != null) { _log?.Info($"LightmapBake: the area bake cache for {_areaKey:x16} is NOT written -- {no}"); return; }
         // the pages the pool has no room for go out empty and the rects waiting on them are left out: the next visit

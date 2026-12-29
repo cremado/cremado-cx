@@ -41,17 +41,25 @@ const LANE_RECORD: &str = "lane record";
 
 /// The `CxMotionCam` block as std140 lays it out: this frame's inverse view-projection folded into last frame's
 /// (row-major `System.Numerics` order, which the GLSL's column-major `uReproj * ndc` reads as the row-vector
-/// product), the render size, and this frame's jitter in NDC.
+/// product), the render size, this frame's jitter in NDC, and the terms the sky takes where it stands on its dome (DLSS
+/// frames: `post.dlssskymv`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct MotionBlock {
     pub reproj: [f32; 16],
     pub size: [f32; 2],
     pub jitter: [f32; 2],
+    /// This frame's inverse view-projection and last frame's view-projection: a sky pixel's ray, and where its point went.
+    pub inv_vp: [f32; 16],
+    pub prev_vp: [f32; 16],
+    /// The dome's centre this frame and its radius; radius 0: the sky moves as the far plane does.
+    pub sky_dome: [f32; 4],
+    /// How far that centre moved since last frame, in xyz.
+    pub sky_step: [f32; 4],
 }
 
 /// The uniform buffer's size: the block, already a multiple of std140's 16 bytes.
-pub const BLOCK_BYTES: usize = 80;
+pub const BLOCK_BYTES: usize = 240;
 const _: () = assert!(size_of::<MotionBlock>() == BLOCK_BYTES);
 
 pub const IDENTITY: [f32; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
@@ -77,13 +85,17 @@ pub struct MotionFrame {
     pub clock: i32,
     /// The shim's last try after evicting: a create may spill to system RAM instead of refusing for room.
     pub last_try: u8,
-    pub _pad: [u8; 3],
+    /// 1: a sky pixel's motion is that of the dome around the player (`dome`), not of the far plane; a DLSS frame asks.
+    pub sky_on_dome: u8,
+    pub _pad: [u8; 2],
     /// This frame's projection jitter in NDC (0 when nothing jitters).
     pub jitter: [f32; 2],
     /// This frame's jittered view-projection, which the depth unprojects through...
     pub vp: [f32; 16],
     /// ...and its unjittered one, which the next frame reprojects into.
     pub vp_clean: [f32; 16],
+    /// The sky dome this frame parked: its centre and radius, noted every frame beside the camera; radius 0 for none.
+    pub dome: [f32; 4],
 }
 
 /// What [`MotionState::record`] answers (C# mirror `RustAlloyMotionOut`).
@@ -109,6 +121,9 @@ pub struct MotionOut {
     pub field_clock: i32,
     /// The previous frame's clean view-projection, which the sweeps reproject through.
     pub prev: [f32; 16],
+    /// [`status::RECORDED`] and not cleared: the block the camera stage drew by, zeros otherwise. The see-through movers' cut sweep
+    /// moves a still point by it.
+    pub cam: MotionBlock,
 }
 
 /// The camera history of one area (the C# `MotionHistoryArea`): zeroed at every area edge and on a revoke.
@@ -129,6 +144,12 @@ pub struct History {
     pub has_clock: bool,
     pub has_clock_seq: bool,
     pub clock_seq: i32,
+    /// The sky dome the last noted frame parked (centre, radius), and how far this frame's centre stands from it: taken once a
+    /// frame, zero where either frame parked none.
+    pub dome_last: [f32; 4],
+    pub dome_step: [f32; 3],
+    pub has_dome_seq: bool,
+    pub dome_seq: i32,
 }
 
 impl History {
@@ -146,6 +167,10 @@ impl History {
         has_clock: false,
         has_clock_seq: false,
         clock_seq: 0,
+        dome_last: [0.0; 4],
+        dome_step: [0.0; 3],
+        has_dome_seq: false,
+        dome_seq: 0,
     };
 
     /// Adopt this frame's clean view-projection as the next frame's history, once per frame.
@@ -170,6 +195,20 @@ impl History {
         self.field_prev_clock = field_prev_clock(self.has_clock, self.clock, clock);
         self.clock = clock;
         self.has_clock = true;
+    }
+
+    /// Note the sky dome this frame parked, ONCE per frame, beside the camera: how far its centre moved since the frame `prev_vp`
+    /// is from. Zero on the first frame, after a reset, and where either frame parked none.
+    pub fn note_dome(&mut self, dome: [f32; 4], seq: i32) -> [f32; 3] {
+        if field_takes(self.has_dome_seq, self.dome_seq, seq) {
+            let last = self.dome_last;
+            let moved = self.has_dome_seq && last[3] > 0.0 && dome[3] > 0.0;
+            self.dome_step = if moved { [dome[0] - last[0], dome[1] - last[1], dome[2] - last[2]] } else { [0.0; 3] };
+            self.dome_last = dome;
+            self.has_dome_seq = true;
+            self.dome_seq = seq;
+        }
+        self.dome_step
     }
 
     /// Note this frame's camera: the history is seeded on the first, the field taken, and the clean camera
@@ -410,23 +449,31 @@ impl MotionState {
         }
         let inv = mat4_invert(&f.vp);
         let epoch = f.epoch;
-        let prev = match inv {
-            Some(_) => self.history(epoch).note(&f.vp_clean, f.clock, f.seq),
-            None => self.history(epoch).prev_vp,
+        let (prev, step) = match inv {
+            Some(_) => {
+                let h = self.history(epoch);
+                (h.note(&f.vp_clean, f.clock, f.seq), h.note_dome(f.dome, f.seq))
+            }
+            None => (self.history(epoch).prev_vp, [0.0; 3]),
         };
         if inv.is_some() {
             self.cam.note(&f.vp_clean, f.seq);
         }
         let (vel, rect) = (self.vel, Rect { x: 0, y: 0, w: f.w, h: f.h });
+        let mut cam = MotionBlock::default();
         let mut binds = 0;
         let bytes = match inv {
             Some(inv) => {
-                let block = MotionBlock {
+                cam = MotionBlock {
                     reproj: mat4_mul(&inv, &prev),
                     size: [f.w as f32, f.h as f32],
                     jitter: f.jitter,
+                    inv_vp: inv,
+                    prev_vp: prev,
+                    sky_dome: if f.sky_on_dome != 0 { f.dome } else { [0.0; 4] },
+                    sky_step: [step[0], step[1], step[2], 0.0],
                 };
-                encoded::record(|e| binds = encode(e, pipe, self.ubo, &block, vel, f.depth, rect))
+                encoded::record(|e| binds = encode(e, pipe, self.ubo, &cam, vel, f.depth, rect))
             }
             None => encoded::record(|e| clear(e, vel)),
         };
@@ -449,6 +496,7 @@ impl MotionState {
             vel,
             field_clock: self.history(epoch).field_prev_clock,
             prev,
+            cam,
         };
     }
 

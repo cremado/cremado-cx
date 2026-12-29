@@ -48,6 +48,21 @@ public sealed class KnobBag
         if (Group.Registered) KnobFile.Arm();
     }
 
+    /// <summary>The value of <paramref name="key"/>, spelled inside the group (the bag's prefix first); null when the bag has none.</summary>
+    public string? Get(string key) { lock (_pairs) return _pairs.TryGetValue(key, out string? v) ? v : null; }
+
+    /// <summary>Set one pair, or drop it with null. Arms the writer when that changed anything.</summary>
+    public void Set(string key, string? value)
+    {
+        lock (_pairs)
+        {
+            if (Get(key) == value) return;
+            if (value == null) _pairs.Remove(key);
+            else _pairs[key] = value;
+        }
+        if (Group.Registered) KnobFile.Arm();
+    }
+
     /// <summary>Compares against <paramref name="saved"/>; restores silently without arming the writer and names any drift.</summary>
     internal string? RestoreIfChanged(KeyValuePair<string, string>[] saved)
     {

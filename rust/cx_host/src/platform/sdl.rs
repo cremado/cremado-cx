@@ -30,6 +30,7 @@ pub const SDL_BUTTON_RIGHT: u8 = 3;
 pub const SDL_WINDOW_FOCUS_LOST: u8 = 0x0d;
 pub const SDL_TAB: i32 = 0x09;
 pub const SDL_ESCAPE: u32 = 0x1B;
+pub const SDL_CAPSLOCK: u32 = 0x4000_0039;
 pub const SDL_EVENT_SIZE: usize = 56;
 pub const GUI_PRESS_MASK: i32 = 1;
 pub const GUI_WHEEL_MASK: i32 = 8;
@@ -298,6 +299,20 @@ pub fn mouse_state() -> Option<(i32, i32)> {
     let (mut mx, mut my) = (0i32, 0i32);
     unsafe { f(&mut mx, &mut my) };
     Some((mx, my))
+}
+
+/// The left and right buttons' bits (`SDL_BUTTON(1)`, `SDL_BUTTON(3)`) in the mask [`mouse_buttons`] returns.
+pub const SDL_BUTTON_LMASK: u32 = 1;
+pub const SDL_BUTTON_RMASK: u32 = 4;
+
+/// Live SDL button mask (`SDL_GetMouseState`'s return); 0 when SDL is unavailable.
+#[inline]
+pub fn mouse_buttons() -> u32 {
+    let Some(f) = fns::sdl_get_mouse_state() else {
+        return 0;
+    };
+    let (mut mx, mut my) = (0i32, 0i32);
+    unsafe { f(&mut mx, &mut my) }
 }
 
 #[inline]

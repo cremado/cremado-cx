@@ -296,6 +296,9 @@ pub(crate) fn build_graphics(device: &ash::Device, inp: &BuildInput) -> Result<v
     let libs = inp.libs.unwrap_or_default();
     let mut lib_info = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(library_flags(inp.parts));
     let mut link = vk::PipelineLibraryCreateInfoKHR::default().libraries(&libs);
+    let rate = u32::from(d.rate());
+    let mut coarse = vk::PipelineFragmentShadingRateStateCreateInfoKHR::default()
+        .fragment_size(vk::Extent2D { width: rate, height: rate });
     let mut flags = vk::PipelineCreateFlags::empty();
     let mut ci = vk::GraphicsPipelineCreateInfo::default()
         .stages(&stages)
@@ -319,6 +322,11 @@ pub(crate) fn build_graphics(device: &ash::Device, inp: &BuildInput) -> Result<v
     } else if inp.parts != PART_WHOLE {
         ci = ci.push_next(&mut lib_info);
         flags |= vk::PipelineCreateFlags::LIBRARY_KHR | vk::PipelineCreateFlags::RETAIN_LINK_TIME_OPTIMIZATION_INFO_EXT;
+    }
+    // a shading rate is state of the vertex stages and of the fragment stage, so every build that makes one of them takes it;
+    // a link has it from its parts
+    if rate > 1 && inp.libs.is_none() && inp.parts & (PART_PR | PART_FS) != 0 {
+        ci = ci.push_next(&mut coarse);
     }
     ci = ci.flags(flags);
     // a library gets only its part's state: NVIDIA bakes a pre-raster library's vertex input, which others share
@@ -561,8 +569,10 @@ pub(crate) fn set_shader_viz(sh: &Shared, b: &mut Backend, on: bool) {
 
 /// The build input of `d` with resolved stages `r`, as a whole pipeline into the main cache.
 pub(crate) fn base_input(sh: &Shared, b: &Backend, d: &PipelineDescFfi, dyn_blend: bool, r: Resolved) -> BuildInput {
+    let mut desc = *d;
+    desc.fragment_size = d.rate().min(sh.gpu.props.coarse_shading);
     BuildInput {
-        desc: *d,
+        desc,
         dyn_blend,
         parts: PART_WHOLE,
         stages: r.stages,

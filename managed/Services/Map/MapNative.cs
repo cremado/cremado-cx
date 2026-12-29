@@ -325,6 +325,18 @@ internal static unsafe class MapNative
         return true;
     }
 
+    /// <summary>Which way the camera looks, radians clockwise from north (-pi..pi), as the map's view cone has it: north itself
+    /// outside a module.</summary>
+    internal static float CameraHeading()
+    {
+        CClientExoApp app = LiveApp();
+        if (app.IsNull || app.Internal.IsNull) return 0f;
+        CNWCModule mod = app.GetModule();
+        if (mod.IsNull) return 0f;
+        ReadCameraAngles(mod, out _, out float rad);
+        return float.IsFinite(rad) ? rad : 0f;
+    }
+
     /// <summary>The id of the area the player is in, read now rather than from the last snapshot; 0 outside one.</summary>
     internal static uint LiveAreaId()
     {

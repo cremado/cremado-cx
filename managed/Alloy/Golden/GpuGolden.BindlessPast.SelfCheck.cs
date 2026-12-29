@@ -37,7 +37,7 @@ internal static partial class GpuGolden
         BindlessHandle h = up ? vk.Bindless(white, default) : default;
         VkProgramText t = RustHost.GlslCompute(BindlessPastCs + "\n" + CaseBlocks(3, 12) + BindlessPastBody, new Dictionary<string, uint>());
         check.Expect(t.Error == null, $"the bindless golden translates ({t.Error})");
-        PipelineId pipe = t.Error == null ? vk.CreateCompute(t.Cs, "golden bindless past") : default;
+        PipelineId pipe = t.Error == null ? GoldCompute(vk, t.Cs, "golden bindless past") : default;
         VkTextures.DeviceForCheck(vk);
         OwnedTextures.ContextLost();
         try

@@ -27,8 +27,12 @@ layout(std430, binding = 11) buffer CxGatherCount         { uint uCnt[]; };
     uint b = i * 11u;
     // #305: the set filter, ahead of the cull and NOT gated on uCull -- which half of the split a
     // caster belongs in is what the two arrays' contents mean, not a cull /shadow gather 0 may waive.
-    if (uSet == 1 && uSrc[b + 6u] != 0u) return;
-    if (uSet == 2 && uSrc[b + 6u] == 0u) return;
+    // Bit 0 of the word is that half. Bit 2 keeps a caster out of the cover view (uSet 3, the still
+    // half under the weather's own admission), bit 1 out of every other view.
+    uint sw = uSrc[b + 6u];
+    if ((uSet == 1 || uSet == 3) && (sw & 1u) != 0u) return;
+    if (uSet == 2 && (sw & 1u) == 0u) return;
+    if ((sw & (uSet == 3 ? 4u : 2u)) != 0u) return;
     int slot = int(uSrc[b + 3u]);
     // a slot above the bound generation's own count has no colour-cull bound in it: exempt, not zero
     vec4 s = slot < uSphN ? uSph[slot] : vec4(0.0, 0.0, 0.0, 1e30);
@@ -94,8 +98,10 @@ layout(std430, binding = 11) buffer CxGatherCount         { uint uCnt[]; };
     uint b = i * 11u;
     vec4 vc = uViewTbl[vi].c;
     int set = int(vc.z);
-    if (set == 1 && uSrc[b + 6u] != 0u) return;
-    if (set == 2 && uSrc[b + 6u] == 0u) return;
+    uint sw = uSrc[b + 6u];
+    if ((set == 1 || set == 3) && (sw & 1u) != 0u) return;
+    if (set == 2 && (sw & 1u) == 0u) return;
+    if ((sw & (set == 3 ? 4u : 2u)) != 0u) return;
     int slot = int(uSrc[b + 3u]);
     vec4 s = slot < uSphN ? uSph[slot] : vec4(0.0, 0.0, 0.0, 1e30);
     if (s.w >= 1e29) { vec4 g = uCast[slot]; if (g.w > 0.0 && g.w < 1e29) s = g; }
@@ -191,7 +197,8 @@ void main()
 "#;
 
 /// Does any texel of the reflection record carry a reflective weight above the threshold under the roughness cap? One word
-/// ORed into the ring's device word.
+/// ORed into the ring's device word. A record that mirrored the sky (`cx_ssrrec`'s `CX_SSR_SKY`, 2.0, past every
+/// roughness) is read as `CxRecRead` reads it: its roughness past the flag, its weight the grey in `r`.
 const DRY_SCAN: &str = r#"#version 460 core
 layout(local_size_x = @GROUP@, local_size_y = @GROUP@) in;
 layout(binding = 0) uniform sampler2D uRecN;
@@ -210,7 +217,8 @@ void main()
         if (max(w.r, max(w.g, w.b)) > 0.005)
         {
             vec4 r = texelFetch(uRecN, p, 0);
-            if (r.w > 0.0 && r.z < uCap) atomicOr(sHit, 1u);
+            bool sky = r.z >= 2.0;
+            if (r.w > 0.0 && (sky ? r.z - 2.0 : r.z) < uCap && (!sky || w.r > 0.005)) atomicOr(sHit, 1u);
         }
     }
     barrier();

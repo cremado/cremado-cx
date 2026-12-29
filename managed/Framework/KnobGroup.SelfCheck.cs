@@ -70,6 +70,11 @@ public sealed partial class KnobGroup
         var bag = g.Bag("w");
         bag.Replace(new[] { new KeyValuePair<string, string>("w0.x", "60"), new KeyValuePair<string, string>("w0.t0.label", "All") });
         check.Expect(bag.Pairs.Length == 2 && bag.Owns("cx-selfcheck.w0.x") && !bag.Owns("cx-selfcheck.col"), "a bag holds its pairs and owns its key family");
+        bag.Set("w0.x", "61"); bag.Set("w0.y", "7");
+        check.Expect(bag.Get("w0.x") == "61" && bag.Get("w0.y") == "7" && bag.Get("w0.t0.label") == "All" && bag.Get("w0.z") == null,
+                     "one pair is set or read on its own, the others kept");
+        bag.Set("w0.y", null); bag.Set("w0.z", null);
+        check.Expect(bag.Pairs.Length == 2 && bag.Get("w0.y") == null, "a pair set to null leaves the bag; dropping one it never had changes nothing");
         check.Expect(g.Bags.Count == 1 && g.Knobs.Count == 9, "a bag is not a knob");
         int pressed = 0;
         var btn = g.Button("dump", "Dump", () => pressed++, Tier.ChatOnly);

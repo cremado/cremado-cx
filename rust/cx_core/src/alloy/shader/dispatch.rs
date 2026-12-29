@@ -22,7 +22,7 @@ use crate::graphics::vk::glsl::types::PUSH_FILL_INT;
 use crate::graphics::vk::glsl::{GlslProgramOut, glsl_translate_compute, glsl_translate_graphics};
 
 /// The floats a `CxDraw` and a `CxChart` record hold (the shim's `AlloyRenderer.DrawFloats`, `LightmapBake.RecFloats`).
-pub const DRAW_FLOATS: i32 = 72;
+pub const DRAW_FLOATS: i32 = 76;
 pub const CHART_FLOATS: usize = 8;
 
 /// Who a dispatch's log lines are from.

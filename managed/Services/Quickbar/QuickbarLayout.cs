@@ -5,11 +5,15 @@ namespace CX.Services.Quickbar;
 
 /// <summary>The CX quickbar's geometry, engine-free: a grip at the left, then <see cref="Strips"/> runs of
 /// <see cref="Slots"/> buttons, one per set shown, stacked (the bottom the plain set, then Shift, then Ctrl) or side by
-/// side (plain, Shift, Ctrl from the left). Screen px, y down; <see cref="X"/>/<see cref="Y"/> is the top-left corner.</summary>
+/// side (plain, Shift, Ctrl from the left), and under them the rows of CX's own sets: CapsLock's under the middle
+/// (<see cref="Caps"/>), Alt's under the plain set (<see cref="Alt"/>). <see cref="Vertical"/> turns it: the grip on top, runs down,
+/// and those rows as columns at its right. Screen px, y down; <see cref="X"/>/<see cref="Y"/> is the top-left corner.</summary>
 internal sealed partial class QuickbarLayout
 {
     /// <summary>Buttons per set and the engine's three sets (plain, Shift, Ctrl).</summary>
     public const int Slots = 12, Sets = 3;
+    /// <summary>CX's own sets after the engine's three, CapsLock's and Alt's; and how many that makes.</summary>
+    public const int CapsSet = Sets, AltSet = Sets + 1, AllSets = Sets + 2;
     /// <summary>Design px: a button, the default gap between two, between two side-by-side sets, the frame, the grip's width.</summary>
     public const float CellPx = 36f, GapPx = 2f, StripGapPx = 8f, PadPx = 3f, GripPx = 10f;
     /// <summary>Scale at a Size of 1: the design px above read small beside the game's own HUD.</summary>
@@ -26,22 +30,39 @@ internal sealed partial class QuickbarLayout
     public float GapY { get; private set; } = GapPx;
     public float CellWPx { get; private set; } = CellPx;
 
+    /// <summary>The CapsLock set's row hangs under the bar, centred on its slots, and the Alt set's, under the plain set's.
+    /// <see cref="W"/> and <see cref="H"/> stay the bar's own; <see cref="FullW"/> and <see cref="FullH"/> count the rows.</summary>
+    public bool Caps { get; private set; }
+    public bool Alt { get; private set; }
+
     public float Cell => CellPx * S;
     public float CellW => CellWPx * S;
+    /// <summary>The rows hang beside each other, under sets side by side; under one run of twelve, one below the other.</summary>
+    public bool RowsBeside => SideBySide && Strips > 1;
+    private int RowsDown => Caps && Alt && !RowsBeside ? 2 : Caps || Alt ? 1 : 0;
+    /// <summary>The bar's height with the rows, for each one below another one cell more and the frame's inset; and its width
+    /// with them, which only a vertical bar's add to.</summary>
+    public float FullH => Vertical ? H : H + RowsDown * (CellPx + PadPx) * S;
+    public float FullW => Vertical ? W + RowsDown * (CellWPx + PadPx) * S : W;
+    /// <summary>Strips drawn: the sets shown, then the CapsLock set's and the Alt set's.</summary>
+    public int AllStrips => Strips + (Caps ? 1 : 0) + (Alt ? 1 : 0);
     /// <summary>Slots drawn: every strip's twelve.</summary>
-    public int Count => Strips * Slots;
+    public int Count => AllStrips * Slots;
 
     internal RustQuickbarLayoutState ToRust() => new()
     {
         X = X, Y = Y, W = W, H = H, S = S, Grip = Grip, GapX = GapX, GapY = GapY, CellW = CellWPx,
         Strips = Strips, SideBySide = SideBySide ? (byte)1 : (byte)0, Vertical = Vertical ? (byte)1 : (byte)0,
+        Extra = (byte)((Caps ? 1 : 0) | (Alt ? 2 : 0)),
     };
 
     /// <summary>Size the bar for Size <paramref name="s"/>, <paramref name="strips"/> sets shown (clamped 1..3), their
-    /// arrangement, whether it has a grip (none while locked), spacing, cell width ratio, optional viewport caps, and orientation.</summary>
+    /// arrangement, whether it has a grip (none while locked), spacing, cell width ratio, optional viewport caps, which count the
+    /// rows, orientation, and whether the CapsLock set's row and the Alt set's hang on it.</summary>
     public void Layout(float s, int strips, bool sideBySide, bool grip = true, float gapX = GapPx, float gapY = GapPx,
-                       float maxW = 0f, float maxH = 0f, float cellWidth = 1f, bool vertical = false)
+                       float maxW = 0f, float maxH = 0f, float cellWidth = 1f, bool vertical = false, bool caps = false, bool alt = false)
     {
+        Caps = caps; Alt = alt;
         RustQuickbarLayoutState st = ToRust();
         RustHost.QuickbarLayoutCompute(ref st, s, strips, sideBySide, grip, gapX, gapY, cellWidth, maxW, maxH, vertical);
         W = st.W; H = st.H; S = st.S; Grip = st.Grip; GapX = st.GapX; GapY = st.GapY; CellWPx = st.CellW;
@@ -49,21 +70,64 @@ internal sealed partial class QuickbarLayout
     }
 
     /// <summary>The set strip <paramref name="k"/> shows while <paramref name="held"/> is the modifier set held: each strip
-    /// its fixed set, except that the plain strip shows a held set no strip shows, as vanilla's one row does.</summary>
-    public int SetOfStrip(int k, int held) => RustHost.QuickbarSetOfStrip(k, Strips, SideBySide, held);
+    /// its fixed set, except that the plain strip shows a held set no strip shows, as vanilla's one row does. CX's own sets
+    /// have a strip each, so holding one changes no other.</summary>
+    public int SetOfStrip(int k, int held) => k >= Strips ? RowSet(k) : RustHost.QuickbarSetOfStrip(k, Strips, SideBySide, EngineSet(held));
+
+    /// <summary>The set of strip <paramref name="k"/> past the bar's own: CapsLock's, then Alt's.</summary>
+    private int RowSet(int k) => Caps && k == Strips ? CapsSet : AltSet;
+
+    /// <summary>The strip that shows <paramref name="set"/>, one of CX's own that is shown.</summary>
+    public int StripOf(int set) => set == AltSet && Caps ? Strips + 1 : Strips;
+
+    /// <summary>The held set as the bar's own strips see it: CX's own are none of theirs.</summary>
+    internal static int EngineSet(int held) => held < Sets ? held : 0;
 
     /// <summary>Engine button index of set <paramref name="set"/>, column <paramref name="col"/>.</summary>
     public static int Button(int set, int col) => set * Slots + col;
 
-    /// <summary>The engine button drawn in slot <paramref name="i"/> (0..<see cref="Count"/>-1).</summary>
-    public int ButtonOf(int i, int held) => RustHost.QuickbarButtonOf(i, Strips, SideBySide, held);
+    /// <summary>Button <paramref name="b"/> as a line of text names it: the game's by its number, 1 to 36, one of CX's own by its set and 1 to 12.</summary>
+    public static string Called(int b) => b < Sets * Slots ? $"quickbar slot {b + 1}" : $"{(b / Slots == CapsSet ? "CapsLock set" : "Alt bar")} slot {b % Slots + 1}";
+
+    /// <summary>The button drawn in slot <paramref name="i"/> (0..<see cref="Count"/>-1).</summary>
+    public int ButtonOf(int i, int held) => i >= Strips * Slots ? Button(RowSet(i / Slots), i % Slots)
+                                                               : RustHost.QuickbarButtonOf(i, Strips, SideBySide, EngineSet(held));
 
     public void SlotRect(int i, out float x0, out float y0, out float x1, out float y1)
         => RustHost.QuickbarSlotRect(ToRust(), i, out x0, out y0, out x1, out y1);
 
-    /// <summary>The engine button (0..35) nearest the point, or -1 off the bar: a drop on the frame, a gap (split at its
-    /// middle) or the grip still lands on a button, as the stock bar's background takes it, rather than on the ground.</summary>
-    public int SlotAt(float px, float py, int held) => RustHost.QuickbarSlotAt(ToRust(), px, py, held);
+    /// <summary>The button (0..35, the CapsLock set's 36..47, the Alt set's 48..59) nearest the point, or -1 off the bar: a drop on
+    /// the frame, a gap (split at its middle) or the grip still lands on a button, as the stock bar's background takes it, rather
+    /// than on the ground.</summary>
+    public int SlotAt(float px, float py, int held) => RustHost.QuickbarSlotAt(ToRust(), px, py, EngineSet(held));
+
+    /// <summary>The frame of the row of <paramref name="set"/>, one of CX's own: its cells and the inset round them, from the edge of
+    /// the bar it hangs on.</summary>
+    public void RowRect(int set, out float x0, out float y0, out float x1, out float y1)
+        => RustHost.QuickbarExtraRect(ToRust(), set, out x0, out y0, out x1, out y1);
+
+    /// <summary>All that hangs on the bar, one rect: the rows lie side by side or one below the other with nothing between
+    /// them. False without a row.</summary>
+    public bool RowsRect(out float x0, out float y0, out float x1, out float y1)
+    {
+        x0 = y0 = x1 = y1 = 0f;
+        if (Caps) RowRect(CapsSet, out x0, out y0, out x1, out y1);
+        if (!Alt) return Caps;
+        RowRect(AltSet, out float ax0, out float ay0, out float ax1, out float ay1);
+        (x0, y0, x1, y1) = Caps ? (MathF.Min(x0, ax0), MathF.Min(y0, ay0), MathF.Max(x1, ax1), MathF.Max(y1, ay1)) : (ax0, ay0, ax1, ay1);
+        return true;
+    }
+
+    /// <summary>The place under the bar's last button, beside the rows: that button's width, a row's height. False when they leave
+    /// none free there: under one run of twelve, or both under two; and beside a vertical bar.</summary>
+    public bool CornerCell(out float x0, out float y0, out float x1, out float y1)
+    {
+        x0 = y0 = x1 = y1 = 0f;
+        if (Vertical || !Caps && !Alt || !RowsBeside || Caps && Alt && Strips == 2) return false;
+        SlotRect(Strips * Slots - 1, out x0, out _, out x1, out _);
+        SlotRect(Strips * Slots, out _, out y0, out _, out y1);
+        return true;
+    }
 
     public bool Contains(float px, float py) => RustHost.QuickbarContains(ToRust(), px, py);
 
@@ -71,14 +135,14 @@ internal sealed partial class QuickbarLayout
     public bool GripAt(float px, float py) => RustHost.QuickbarGripAt(ToRust(), px, py);
 }
 
-/// <summary>The bar's key bindings, one chord per engine button: a set's row is twelve space-separated chords
-/// (<c>F1</c>, <c>Shift+F1</c>, <c>Ctrl+Alt+q</c>, <c>Keypad_1</c>: <c>_</c> for a space in an SDL key name), <c>-</c> for
-/// none. Engine-free: the key-name lookup is passed in.</summary>
+/// <summary>The bar's key bindings, one chord per button: a set's row is twelve space-separated chords
+/// (<c>F1</c>, <c>Shift+F1</c>, <c>Ctrl+Alt+q</c>, <c>Caps+F1</c>, <c>Keypad_1</c>: <c>_</c> for a space in an SDL key name),
+/// <c>-</c> for none. Engine-free: the key-name lookup is passed in.</summary>
 internal sealed class QuickbarKeys
 {
-    /// <summary>Modifier bits of a chord.</summary>
-    public const int Ctrl = 1, Shift = 2, Alt = 4;
-    private const int Buttons = QuickbarLayout.Slots * QuickbarLayout.Sets;
+    /// <summary>Modifier bits of a chord. <see cref="Caps"/>: CapsLock held, not capitals on.</summary>
+    public const int Ctrl = 1, Shift = 2, Alt = 4, Caps = 8;
+    private const int Buttons = QuickbarLayout.Slots * QuickbarLayout.AllSets;
 
     private readonly int[] _key = new int[Buttons], _mods = new int[Buttons];
     private readonly string[] _name = new string[Buttons], _label = new string[Buttons];
@@ -128,7 +192,7 @@ internal sealed class QuickbarKeys
         {
             int b = QuickbarLayout.Button(set, col);
             parts[col] = _key[b] == 0 ? "-"
-                : ((_mods[b] & Ctrl) != 0 ? "Ctrl+" : "") + ((_mods[b] & Shift) != 0 ? "Shift+" : "") + ((_mods[b] & Alt) != 0 ? "Alt+" : "") + (_name[b] == "-" ? "Minus" : _name[b].Replace(' ', '_'));
+                : ((_mods[b] & Caps) != 0 ? "Caps+" : "") + ((_mods[b] & Ctrl) != 0 ? "Ctrl+" : "") + ((_mods[b] & Shift) != 0 ? "Shift+" : "") + ((_mods[b] & Alt) != 0 ? "Alt+" : "") + (_name[b] == "-" ? "Minus" : _name[b].Replace(' ', '_'));
         }
         return string.Join(' ', parts);
     }
@@ -136,11 +200,11 @@ internal sealed class QuickbarKeys
     private void Set(int b, int key, int mods, string name)
     {
         _key[b] = key; _mods[b] = mods; _name[b] = name;
-        _label[b] = (mods == 0 ? "" : ((mods & Ctrl) != 0 ? "C" : "") + ((mods & Shift) != 0 ? "S" : "") + ((mods & Alt) != 0 ? "A" : "") + "-")
+        _label[b] = (mods == 0 ? "" : ((mods & Caps) != 0 ? "CL" : "") + ((mods & Ctrl) != 0 ? "C" : "") + ((mods & Shift) != 0 ? "S" : "") + ((mods & Alt) != 0 ? "A" : "") + "-")
                     + name.Replace("Keypad ", "KP").ToUpperInvariant();
     }
 
-    /// <summary>A chord token: <c>Ctrl+</c>/<c>Shift+</c>/<c>Alt+</c> prefixes, then the key name (so <c>Keypad_+</c>
+    /// <summary>A chord token: <c>Ctrl+</c>/<c>Shift+</c>/<c>Alt+</c>/<c>Caps+</c> prefixes, then the key name (so <c>Keypad_+</c>
     /// keeps its plus), <c>_</c> for a space and <c>Minus</c> for the <c>-</c> key, which alone means "none".</summary>
     private static bool Chord(string tok, Func<string, int> keyOf, out int key, out int mods, out string name)
     {
@@ -157,13 +221,20 @@ internal sealed class QuickbarKeys
         return key != 0;
     }
 
-    private static readonly (string, int)[] Prefixes = { ("ctrl+", Ctrl), ("control+", Ctrl), ("shift+", Shift), ("alt+", Alt) };
+    private static readonly (string, int)[] Prefixes = { ("ctrl+", Ctrl), ("control+", Ctrl), ("shift+", Shift), ("alt+", Alt), ("caps+", Caps), ("capslock+", Caps) };
 
     /// <summary>The button bound to exactly this chord, or -1.</summary>
     public int Match(int key, int mods)
     {
         for (int b = 0; b < Buttons; b++) if (_key[b] == key && _mods[b] == mods && key != 0) return b;
         return -1;
+    }
+
+    /// <summary>Is <paramref name="key"/> bound with Alt held, alone or with others.</summary>
+    public bool WithAlt(int key)
+    {
+        for (int b = 0; b < Buttons; b++) if (_key[b] == key && (_mods[b] & Alt) != 0) return true;
+        return false;
     }
 
     /// <summary>Is <paramref name="key"/> the key of any binding, whatever its modifiers.</summary>

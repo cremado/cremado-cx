@@ -15,7 +15,8 @@ using static CX.Services.Chat.ChatExamplesKit;
 namespace CX.Ui;
 
 /// <summary>Draw above NUI: approved examples E12-E16 and E33-E38. Oracle: the frame's letters (N for NUI) and the
-/// window each press and key should reach, written by hand; the windows are the services' own, from their factories.</summary>
+/// window each press and key should reach, written by hand; the windows are the services' own, from their factories.
+/// A chat window's points sit 10 px down its 28 px tab bar, a part that takes a press: its empty body is the game's.</summary>
 internal static class AboveNuiApprovedExamples
 {
     /// <summary>The setting's name inside its group, and inside a chat window's <c>w&lt;N&gt;.</c> keys.</summary>
@@ -204,9 +205,9 @@ internal static class AboveNuiApprovedExamples
             check.Expect(row, $"E12 the chat window's settings offer a toggle that saves its {Setting}=1");
             WithChat(layout, () =>
             {
-                Window? w = UiHost.HitTest(300, 250);
+                Window? w = UiHost.HitTest(300, 110);
                 check.Expect(w is { Layer: UiLayer.AboveNui }, $"E12 the chat window draws above NUI (layer {w?.Layer})");
-                check.Expect(w != null && TakenBeforeNui(300, 250) == w, "E12 a press where they overlap lands on the chat window before NUI");
+                check.Expect(w != null && TakenBeforeNui(300, 110) == w, "E12 a press on its tab bar where they overlap lands on the chat window before NUI");
             });
         }
 
@@ -218,9 +219,9 @@ internal static class AboveNuiApprovedExamples
             var layout = new ChatLayout(main);
             WithChat(layout, () =>
             {
-                Window? w = UiHost.HitTest(300, 250);
+                Window? w = UiHost.HitTest(300, 110);
                 check.Expect(w is { Layer: UiLayer.BelowNui }, $"E13 the chat window draws under NUI by default (layer {w?.Layer})");
-                check.Expect(w != null && TakenBeforeNui(300, 250) == null, "E13 a press where they overlap is NUI's");
+                check.Expect(w != null && TakenBeforeNui(300, 110) == null, "E13 a press where they overlap is NUI's");
             });
         }
 
@@ -235,10 +236,10 @@ internal static class AboveNuiApprovedExamples
             check.Expect(row, $"E14 the second chat window's settings offer a toggle that saves its {Setting}=1");
             WithChat(layout, () =>
             {
-                Window? a = UiHost.HitTest(200, 150), b = UiHost.HitTest(800, 150);
+                Window? a = UiHost.HitTest(200, 10), b = UiHost.HitTest(800, 10);
                 check.Expect(b is { Layer: UiLayer.AboveNui }, $"E14 the window switched on draws above NUI (layer {b?.Layer})");
                 check.Expect(a is { Layer: UiLayer.BelowNui }, $"E14 the other stays under NUI (layer {a?.Layer})");
-                check.Expect(TakenBeforeNui(800, 150) == b && TakenBeforeNui(200, 150) == null,
+                check.Expect(TakenBeforeNui(800, 10) == b && TakenBeforeNui(200, 10) == null,
                              "E14 only the window switched on takes a press before NUI");
             });
         }
@@ -267,7 +268,7 @@ internal static class AboveNuiApprovedExamples
             layout2.AddWindow(second2);
             WithChat(layout2, () =>
             {
-                Window? a = UiHost.HitTest(200, 150), b = UiHost.HitTest(800, 150);
+                Window? a = UiHost.HitTest(200, 10), b = UiHost.HitTest(800, 10);
                 check.Expect(b is { Layer: UiLayer.AboveNui } && a is { Layer: UiLayer.BelowNui },
                              $"E35 after a restart only the second draws above NUI (Main {a?.Layer}, second {b?.Layer})");
             });
@@ -296,7 +297,7 @@ internal static class AboveNuiApprovedExamples
                 main.FooterVisible = true;
                 main.ChannelListOpen = true;
                 float x = main.X + 5f, iy = main.ChannelItemTop(0) + 2f;
-                check.Expect(main.HitTestFull(x, iy), "E16 the open dropdown's first channel is at the point");
+                check.Expect(main.TakesPress(x, iy), "E16 the open dropdown's first channel is at the point");
                 var layout = new ChatLayout(main);
                 WithChat(layout, () =>
                 {

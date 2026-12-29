@@ -30,6 +30,9 @@ internal static class AnimKnobs
     internal static readonly Gated<float> Hit;
     /// <summary><c>anim.record</c>: writes each corrected body's leg-solve inputs to a recording file for the offline replay.</summary>
     internal static readonly Gated<bool> Record;
+    /// <summary>The animation step's exact CPU cut, an A/B switch read whatever the master says: off runs the path it
+    /// replaces, which its live audit also re-runs.</summary>
+    internal static readonly Knob<bool> PieceBind;
 
     static AnimKnobs()
     {
@@ -79,6 +82,11 @@ internal static class AnimKnobs
         G.Section("Developer");
         Record = new(G.Toggle("record", "Record leg frames", false, tier: Tier.ChatOnly,
             help: "Writes what the leg solve is given, each frame, to a cx-legs file in the logs folder, for a developer to replay offline and grade. Only characters the procedural animations are correcting are recorded: it needs Procedural animations on, and a character in range. Off at every launch and never saved; switching it off, or Procedural animations off, closes the file. A session stops recording at 512 MiB.").Session(), false);
+        G.Section("Frame time");
+        PieceBind = G.Toggle("piecebind", "Remember grafted piece bindings", true, Tier.ChatOnly,
+            help: "Each grafted body piece remembers which animation nodes drive its parts under each animation, instead of "
+                + "matching its anchor's node by name and looking its binding up again on every run; one lookup in sixty-four "
+                + "is redone the long way and compared. No pixel changes. Off redoes the match on every run.");
         G.Status = PoseService.Report;
     }
 

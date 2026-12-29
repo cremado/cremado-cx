@@ -31,6 +31,60 @@ public static partial class ShadowMath
     public static float CascadeRadius(int i, int count, float maxDist)
         => RustHost.P19TailsShadowCascadeRadius(i, count, maxDist);
 
+    // P13 (Issues Log #416): cascade 0's zoom ladder. Only cascade 0 moves within the zoom; cascade 1 takes the fixed
+    // cascade 0's extent while zoomed, and every cascade past it keeps its own.
+    /// <summary>The smallest half-extent cascade 0 shrinks to (a face at the focus stays inside the cascade, clear of its
+    /// fade band, at any shadow distance), and how far past a held rung the want must go before cascade 0 steps out.</summary>
+    public const float ZoomFitMin = 2.75f, ZoomFitHold = 0.15f;
+
+    /// <summary>Rung <paramref name="step"/> of cascade 0's zoom ladder: step 0 is the fixed cascade 0 <paramref name="r0"/>
+    /// bit for bit; step 1 is half of it, and each step past that a further sqrt(2) smaller.</summary>
+    public static float ZoomFitRung(float r0, int step) => step <= 0 ? r0 : r0 * MathF.Pow(2f, -0.5f * (step + 1));
+
+    /// <summary>The rung for a camera <paramref name="depth"/> from the focus: the finest covering <paramref name="k"/> times
+    /// it (at least <see cref="ZoomFitMin"/>), taken at once; a held <paramref name="latched"/> rung steps out only once the
+    /// want passes it by <see cref="ZoomFitHold"/>. 0 (the fixed fit) for a k or depth that is not positive.</summary>
+    public static int ZoomFitStep(float r0, float depth, float k, int latched)
+    {
+        if (!(k > 0f) || !(depth > 0f)) return 0;
+        float want = MathF.Max(ZoomFitMin, k * depth);
+        int maxStep = 0;
+        while (maxStep < 16 && ZoomFitRung(r0, maxStep + 1) >= ZoomFitMin) maxStep++;
+        int ideal = 0;
+        while (ideal < maxStep && ZoomFitRung(r0, ideal + 1) >= want) ideal++;
+        if (latched <= 0 || latched > maxStep || ideal >= latched) return ideal;         // finer, or the same, at once
+        return ZoomFitRung(r0, latched) * (1f + ZoomFitHold) < want ? ideal : latched;   // out only past the hold
+    }
+
+    /// <summary>Cascade <paramref name="i"/>'s half-extent with cascade 0 at <paramref name="r0"/>: cascade 1 takes the fixed
+    /// cascade 0's extent and the rest keep their own. <see cref="CascadeRadius"/> bit for bit where <paramref name="r0"/>
+    /// is not under the fixed cascade 0, or with fewer than three cascades (there the next cascade out is the last).</summary>
+    public static float CascadeRadiusZoomed(int i, int count, float maxDist, float r0)
+    {
+        float r0Fixed = CascadeRadius(0, count, maxDist);
+        if (count < 3 || !(r0 > 0f) || !(r0 < r0Fixed)) return CascadeRadius(i, count, maxDist);
+        return i <= 0 ? r0 : i == 1 ? r0Fixed : CascadeRadius(i, count, maxDist);
+    }
+
+    // P15 (Issues Log #416): the sun's depth bias against its cascade's texel.
+    /// <summary>The texel <c>shadow.csmbias</c>'s default was set on: cascade 0 of the default setup (120 m over four
+    /// cascades, a 15 m half-extent over 2048 px), 15/1024 m.</summary>
+    public const float SunBiasTexelRef = 15f / 1024f;
+
+    /// <summary>A creature's sun bias against moving casters, in metres, on a cascade of <paramref name="texel"/> metres:
+    /// <paramref name="bias"/> where the texel is <see cref="SunBiasTexelRef"/> or coarser, the same share of a texel where
+    /// it is finer (a close-up or 4096 px cascade keeps the bias's acne margin and loses its gap), and
+    /// <paramref name="bias"/> bit for bit when <paramref name="fit"/> is off.</summary>
+    public static float SunBiasFit(float bias, float texel, bool fit)
+        => fit && texel > 0f && texel < SunBiasTexelRef ? bias * (texel / SunBiasTexelRef) : bias;
+
+    /// <summary>The same rule as the receiver applies it, one cap in DEVICE units for every cascade: <paramref name="bias"/>
+    /// over <see cref="SunBiasTexelRef"/> of a <paramref name="mapSize"/>-texel cascade, since a cascade's depth range over
+    /// its texel is the map size. min(that cascade's flat device bias, this) is <see cref="SunBiasFit"/> over its range.
+    /// 0, which the receiver reads as no cap, when <paramref name="fit"/> is off or nothing is set.</summary>
+    public static float SunBiasDynCap(float bias, int mapSize, bool fit)
+        => fit && bias > 0f && mapSize > 0 ? bias / (mapSize * SunBiasTexelRef) : 0f;
+
     /// <summary>The sun's penumbra scale -- shadow-map TEXELS of penumbra radius per unit of STORED depth
     /// between receiver and blocker, for a sun of angular diameter <paramref name="angleDeg"/> over a
     /// <paramref name="mapSize"/>-texel cascade. One number for every cascade, since a cascade's depth range

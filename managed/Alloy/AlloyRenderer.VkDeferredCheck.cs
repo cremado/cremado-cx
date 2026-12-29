@@ -48,6 +48,7 @@ public sealed unsafe partial class AlloyRenderer
                 $"the walk keeps a full record for fallback decals and external stages (mask {mask})");
         }
         check.Expect(FullLightRecord(false, false, false, 1, 1), "a one-pixel viewport never aliases the unused record");
+        VkDebtCapLines(check, ShaderStages.Source(MoverDebt.ShdCs));
         if (Native.Sym(SymbolMap.AppManager) != IntPtr.Zero) { check.Skip("on-device: the Vulkan deferred path builds its stages at its first frame"); return; }
         bool staged = true;
         foreach (string leaf in VulkanToolchain.Libraries) staged &= VulkanToolchain.Load(leaf);
@@ -107,7 +108,7 @@ public sealed unsafe partial class AlloyRenderer
                 $"{s.Label}'s compiled loose block carries every one of the {names.Count} members the translator gathered");
             if (s is { Pass: RustHost.PassDeferred, Slot: RustHost.DefSlotSun })
             {
-                foreach (string term in (ReadOnlySpan<string>)["uMaterial", "uSunMedia"])
+                foreach (string term in (ReadOnlySpan<string>)["uMaterial", "uSunMedia", "uHeadSkin"])
                     check.Expect(names.Contains(term), $"{s.Label}'s loose block carries {term}, which the per-frame fill writes");
                 check.Expect(t.Opaques.Exists(o => o.Set == 0 && o.Kind == VkBindKind.UniformBlock && o.Binding == UboSlots.Deferred),
                     $"{s.Label} reads the CxDeferred block the pass stages");
@@ -123,6 +124,9 @@ public sealed unsafe partial class AlloyRenderer
             }
             foreach (string term in (ReadOnlySpan<string>)["uLocalCubes", "uMaterial", "uLightOcc", "uLmMovers"])
                 check.Expect(names.Contains(term), $"{s.Label}'s loose block carries {term}, which the per-frame fill writes");
+            // shadow.headskin: a head pixel's lamp lookups move in the walk, its film and the record alike
+            if (s.Slot != RustHost.DefSlotDebt)
+                check.Expect(names.Contains("uHeadSkin"), $"{s.Label}'s loose block carries uHeadSkin, which the per-frame fill writes");
             if (s.Slot == RustHost.DefSlotShadow)
                 foreach (string term in (ReadOnlySpan<string>)["uRect", "uInvVp", "uProj", "uShSize", "uShRes"])
                     check.Expect(names.Contains(term), $"{s.Label}'s loose block carries {term}, which the per-frame fill writes");
@@ -177,5 +181,27 @@ public sealed unsafe partial class AlloyRenderer
                   && RustHost.cxrs_alloy_probe_abi_size(2) == (nuint)sizeof(RustAlloyProbeView),
                      "the environment probe's mirrors are the sizes Rust reads");
         log.Info(check.Ok ? "AlloyRenderer.VkDeferredSelfCheck: passed" : "AlloyRenderer.VkDeferredSelfCheck: FAILED");
+    }
+
+    /// <summary>The mover debt keeps every sphere a tile's slots hold: its cap is all the slots its loop visits times
+    /// the spheres a slot carries, so no tile drops one in the order its lanes' atomics land.</summary>
+    private static void VkDebtCapLines(Checker check, string debt)
+    {
+        HashSet<string> d = VkCodeLines(debt);
+        check.Expect(d.Contains("const uint CX_DEBT_TILE_CAP = 64u * uint(CX_DYN_SPHERES);")
+                  && d.Contains("for (int s = int(lane); s < min(uLocalCubes, 64); s += int(gl_WorkGroupSize.x * gl_WorkGroupSize.y))"),
+            "the mover debt's tile keeps all 64 slots' spheres it can test, so a crowded tile drops no creature's shadow");
+    }
+
+    /// <summary>Each line of a GLSL text as code alone: its <c>//</c> comment cut and the space round it trimmed.</summary>
+    private static HashSet<string> VkCodeLines(string text)
+    {
+        var lines = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string l in text.Split('\n'))
+        {
+            int c = l.IndexOf("//", StringComparison.Ordinal);
+            lines.Add((c >= 0 ? l[..c] : l).Trim());
+        }
+        return lines;
     }
 }

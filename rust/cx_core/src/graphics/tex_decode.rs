@@ -17,7 +17,8 @@ use crate::graphics::{mip_chain, tex_coverage};
 
 /// The preview's largest side: the first mip at or under it, and the levels below.
 pub const PREVIEW_SIDE: i32 = 64;
-/// The largest side of a normal, specular, roughness, height or occlusion map whose file carries mips below level 0.
+/// The largest side of a normal, specular, roughness, height or occlusion map whose file carries mips below level 0, for an ask
+/// that is not [`Ask::whole`].
 pub const COMPANION_MAX_SIDE: i32 = 1024;
 /// The smallest side of a TGA that is worth storing as blocks.
 pub const TGA_BCN_MIN_SIDE: i32 = 64;
@@ -87,6 +88,8 @@ pub struct Ask<'a> {
     pub resref: &'a [u8],
     /// The slot wants the PLT's two channels.
     pub plt: bool,
+    /// The PLT's mips keep its eye layers ([`plt::EYE_LAYERS`]) wherever a 2x2 holds a texel of one: a head's.
+    pub eyes: bool,
     /// The file is a TGA; a DDS otherwise.
     pub tga: bool,
     /// A preview will do, where the file has mips for one.
@@ -104,6 +107,9 @@ pub struct Ask<'a> {
     pub ripple: bool,
     /// A sheet goes up as its first cell. One whose slot does not know its kind yet stays whole.
     pub cut: bool,
+    /// A normal, specular, roughness, height or occlusion map goes up at the size its file holds, not from its first level within
+    /// [`COMPANION_MAX_SIDE`].
+    pub whole: bool,
     pub grid_x: i32,
     pub grid_y: i32,
     /// TGAs may be stored as blocks.
@@ -410,7 +416,7 @@ fn level_size(w: i32, h: i32, channels: i32) -> usize {
 /// The bytes a worker read, as the picture they make.
 pub fn decode(raw: &[u8], ask: &Ask) -> Decoded {
     let mut out = Decoded::default();
-    let made = if ask.plt { plt_picture(raw, &mut out) } else if ask.tga { tga_picture(raw, ask) } else { dds_picture(raw, ask) };
+    let made = if ask.plt { plt_picture(raw, ask.eyes, &mut out) } else if ask.tga { tga_picture(raw, ask) } else { dds_picture(raw, ask) };
     match made {
         Ok(p) => out.picture = Some(p),
         Err(why) => out.refuse(why),
@@ -427,7 +433,7 @@ impl Decoded {
 
 // ---- PLT ----
 
-fn plt_picture(raw: &[u8], out: &mut Decoded) -> Read<Picture> {
+fn plt_picture(raw: &[u8], eyes: bool, out: &mut Decoded) -> Read<Picture> {
     let head = plt::parse_plt(raw);
     if head.err != plt::ERR_OK {
         return Err(plt_why(&head));
@@ -454,7 +460,7 @@ fn plt_picture(raw: &[u8], out: &mut Decoded) -> Read<Picture> {
     }
     let (mask, top) = plt::layer_mask_and_max(&px[..want]);
     out.stray_pixels = top as usize >= plt::LAYERS;
-    if !plt::build_mips(&mut px, head.w, head.h, n) {
+    if !plt::build_mips_keep(&mut px, head.w, head.h, n, if eyes { plt::EYE_LAYERS } else { 0 }) {
         return Err(line!("PLT mip chain build failed"));
     }
     // A PLT carries no alpha of its own: the composite's is the palette texel's, and that channel is the engine's
@@ -869,7 +875,7 @@ pub fn tail(raw: &[u8], i: &DdsInfo, origin: u64) -> Read<Option<Picture>> {
 
 /// A normal, specular, roughness, height or occlusion map larger than any use of it, from its first mip that is not.
 fn capped(raw: &[u8], i: &DdsInfo, ask: &Ask) -> Read<Option<Picture>> {
-    if i.present <= 1 || !ask.companion(i.format) {
+    if ask.whole || i.present <= 1 || !ask.companion(i.format) {
         return Ok(None);
     }
     let Some(mut p) = small_levels(raw, i, 0, COMPANION_MAX_SIDE)? else { return Ok(None) };

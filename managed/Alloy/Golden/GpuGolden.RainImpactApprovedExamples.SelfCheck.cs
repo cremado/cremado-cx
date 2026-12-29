@@ -24,7 +24,7 @@ internal static partial class GpuGolden
         bool have = micro.Length > 0 && fineLum.Length > 0 && standing.Length > 0 && byWater.Length > 0;
         check.Expect(have, "rain impact: cx_wx_look declares CxWxStanding, cx_wx_hit CxSplashByWater");
         if (!have) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, ImpactOut)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, ImpactOut)
             + Declaration(look, "CX_WX_MICRO_AMP") + Declaration(look, "CX_WX_MICRO_MEAN") + Declaration(look, "CX_WX_FINE_W")
             + micro + fineLum + standing + hit + """
             void main()

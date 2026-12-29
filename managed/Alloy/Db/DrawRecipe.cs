@@ -50,7 +50,8 @@ internal static unsafe partial class DrawRecipe
     {
         spilled = false;
         if (!ShaderFeatures.IsContent((int)FeatF(recipe, 0))) return -1;
-        if (Seam.MaterialParams.HasContent(obj))
+        // fork #410: a kilt on a body that wears a cloak carries the cloak's number in a row of its own
+        if (Seam.MaterialParams.HasContent(obj) || CloakWatch.OwnRow(recipe, obj))
         {
             int own = allowAlloc ? ContentTable.ObjectRow(recipe, obj.Value) : ContentTable.TryObjectRow(recipe, obj.Value);
             if (own >= 0) return own;
@@ -205,6 +206,10 @@ internal static unsafe partial class DrawRecipe
 
     /// <summary>True when the last <see cref="Reclassify"/> affected too many recipes to pass individually.</summary>
     internal static bool LastMovedFull => _head->MovedMore != 0;
+
+    /// <summary>Recipe textures still loading: while any is, a caster may cast solid or on a guess, and the lightmap
+    /// bake waits rather than cache that.</summary>
+    internal static int TexturesPending => System.Threading.Volatile.Read(ref _head->TexWaits);
 
     /// <summary>Recipes in use: the slots ever handed out, less the retired ones waiting or free.</summary>
     internal static int Count => _head->Count;
@@ -378,6 +383,68 @@ internal static unsafe partial class DrawRecipe
         }
         return (named, resolved, standIn);
     }
+
+    /// <summary>Off-device: every draw term of recipe <paramref name="r"/> its model and node do not name, as exact bits --
+    /// the texture names of all its slots, class, flags, slot mask, feature lanes, blend pair, colours, material row and what
+    /// the material and mesh say -- so two recipes compare bit for bit as one string.</summary>
+    internal static string TermsForCheck(int r)
+    {
+        if ((uint)r >= (uint)High) return "(no recipe)";
+        var sb = new System.Text.StringBuilder();
+        for (int s = 0; s < TexSlots; s++) sb.Append(TexName(r, s)).Append('|');
+        sb.Append(_cls[r]).Append('|').Append((int)_flags[r]).Append('|').Append(_slots[r]).Append('|').Append(_feat[r]).Append('|')
+          .Append(_src[r]).Append('|').Append(_dst[r]).Append('|').Append((int)_said[r]).Append('|').Append(_faces[r]).Append('|');
+        Vector4 amb = _amb[r], dif = _dif[r];
+        foreach (float f in (ReadOnlySpan<float>)[amb.X, amb.Y, amb.Z, amb.W, dif.X, dif.Y, dif.Z, dif.W])
+            sb.Append(BitConverter.SingleToInt32Bits(f)).Append('|');
+        foreach (float f in _featF.Slice(r * 4, 4)) sb.Append(BitConverter.SingleToInt32Bits(f)).Append('|');
+        ParamRow param = _param[r];
+        foreach (byte b in MemoryMarshal.AsBytes(new ReadOnlySpan<ParamRow>(in param))) sb.Append(b.ToString("x2"));
+        return sb.ToString();
+    }
+
+    /// <summary>Recipes the stand-in line names one by one; the rest are counted.</summary>
+    private const int StandInNamed = 48;
+    /// <summary>What the last stand-in line named, so a period that changed nothing says nothing.</summary>
+    private sealed class StandInLogState { public uint Hash; public int Count = -1; }
+    private static readonly StandInLogState _standInLog = new();
+
+    /// <summary>P60c: every held recipe whose named diffuse has nothing drawable, by model and node: the texture it names, its
+    /// state, whether its parts sit out for it or draw the white texel, its material's answer and how many parts draw it.
+    /// Null when the set is the one the last line named. Game thread, cold: the period line's walk.</summary>
+    internal static string? StandInLine()
+    {
+        var sb = new System.Text.StringBuilder();
+        int n = 0, white = 0;
+        uint hash = 2166136261u;   // not-an-offset: FNV-1a 32 basis (the prime below)
+        int high = High;
+        for (int r = 0; r < high; r++)
+        {
+            MeshDef? mesh = _refs[r].Mesh;
+            ModelDef? model = _refs[r].Model;
+            if (mesh == null || model == null || !Held(r)) continue;
+            int o = r * TexSlots;
+            TexId id = _texId[o];
+            if (string.IsNullOrEmpty(_tex[o]) || TexRegistry.Handle(id) != 0) continue;
+            TexState st = TexRegistry.StateOf(id);
+            string material = MtrDef.NameOf(mesh);
+            bool waits = AlloyRenderer.DiffuseWaits(id.IsNull, st, material);
+            if (!waits) white++;
+            hash = ((((hash ^ (uint)r) * 16777619u) ^ id.Value) * 16777619u ^ (waits ? 1u : 2u)) * 16777619u;
+            if (n++ >= StandInNamed) continue;
+            string node = (uint)_node[r] < (uint)model.Nodes.Length ? model.Nodes[_node[r]].Name : "?";
+            string answer = _refs[r].Mtr != null ? $"material '{material}'" : MtrDef.Pending(material) ? $"'{material}'.mtr not answered" : "no material";
+            sb.Append(n == 1 ? ": " : "; ").Append(model.Name).Append(':').Append(node).Append(" '").Append(_tex[o]).Append("' ")
+              .Append(st).Append(", ").Append(waits ? "sits out" : "WHITE").Append(", ").Append(answer)
+              .Append(", ").Append(cxrs_recipes_users(_table, r)).Append(" part(s)");
+        }
+        if (hash == _standInLog.Hash && n == _standInLog.Count) return null;
+        _standInLog.Hash = hash;
+        _standInLog.Count = n;
+        return $"DrawRecipe: [standin] {n} recipe(s) with a named diffuse and nothing drawable: {white} draw the white texel (no texture "
+             + $"the engine has either), {n - white} sit out until theirs lands{sb}{(n > StandInNamed ? $"; and {n - StandInNamed} more" : "")}";
+    }
+
     /// <summary>Recipes refused for want of a table slot. Loud, counted, never a quiet hole.</summary>
     internal static int Spilled => _head->Spilled;
     /// <summary>Nodes not drawn because a later coincident twin covers them (<see cref="TwinShadowed"/>).</summary>
@@ -529,7 +596,7 @@ internal static unsafe partial class DrawRecipe
             if (swallowed) return -1;
             if (planned != null) mesh = planned;
         }
-        if (mesh == null || !mesh.Render || mesh.Indices.Length == 0) return -1;
+        if (mesh == null || !Interns(model, mesh) || mesh.Indices.Length == 0) return -1;
         // Merge-plan bucket heads already excluded shadowed members in TileBuild.BuildPlan; re-testing raw
         // siblings on a bucket head drops the merged bucket (including its surviving twin and unrelated members).
         if (planned == null && TwinShadowed(model, node)) { _own.Counts.TwinRefused++; return -1; }
@@ -542,6 +609,76 @@ internal static unsafe partial class DrawRecipe
     /// <summary>Maximum waiting recipes retried against <see cref="MeshArena"/> in one frame once space is
     /// reclaimed, preventing a single frame from freezing when hundreds of deferred meshes recover together.</summary>
     private const int RangeRetryPerFrame = 64;
+
+    /// <summary>Does a node of <paramref name="mesh"/> get a recipe? One it draws, and a <see cref="HiddenCaster"/>, which
+    /// stages a record and casts, and draws in no colour pass (<see cref="RecipeFlag.CastOnly"/>).</summary>
+    internal static bool Interns(ModelDef model, MeshDef mesh) => mesh.Render || HiddenCaster(model, mesh);
+
+    /// <summary>A hidden <c>render 0</c> mesh asking to cast (<c>shadow 1</c>), on a model that is not a tile: the closed shadow
+    /// copy content keeps beside an open mesh.</summary>
+    internal static bool HiddenCaster(ModelDef model, MeshDef mesh) => !mesh.Render && mesh.Shadow && !TileModel(model);
+
+    /// <summary>Is <paramref name="model"/> tile geometry (<c>classification tile</c>)? The one tile test the shadow
+    /// flags use, at the recipe and at the cast admission alike.</summary>
+    internal static bool TileModel(ModelDef? model) => model != null && (model.Classification & HitTest.ClassTile) != 0;
+
+    /// <summary>Is <paramref name="model"/> a part-based creature head (<see cref="HeadName"/>) that keeps a caster of its own
+    /// (<see cref="KeepsCaster"/>)? The one model <c>shadow.meshflags</c> 2 (heads) honours <c>shadow 0</c> on, so its hair and
+    /// face cards stop shadowing the face; a head left with nothing to cast casts as in v0.14.0, never not at all.</summary>
+    internal static bool HeadModel(ModelDef? model) => model != null && HeadName(model.Name) && KeepsCaster(model);
+
+    /// <summary>Does <paramref name="model"/> still cast a head's shadow with every <c>shadow 0</c> honoured: a <c>shadow 1</c>
+    /// mesh, drawn or a hidden <c>render 0</c> core, as big as <see cref="HeadCasterShare"/> of the head
+    /// (<see cref="CasterShare"/>), not just eyes, teeth, a strap or a speck of a core? Worked out once per model.</summary>
+    internal static bool KeepsCaster(ModelDef model)
+        => _keepsCaster.GetValue(model,
+               static m => new System.Runtime.CompilerServices.StrongBox<bool>(CasterShare(m) >= HeadCasterShare)).Value;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ModelDef,
+        System.Runtime.CompilerServices.StrongBox<bool>> _keepsCaster = new();
+
+    /// <summary>The share of the head its largest <c>shadow 1</c> mesh, drawn or hidden, makes up, by the middle side of each mesh's
+    /// vertex box (a hair card's length down the back is not a skull's size). The installed heads that keep only eyes, teeth
+    /// or a strap measure 0.07 to 0.14, the smallest whole face 0.55.</summary>
+    internal const float HeadCasterShare = 0.35f;
+
+    /// <summary><see cref="HeadCasterShare"/>'s measure over every mesh with faces that draws or casts (a walkmesh does neither).</summary>
+    internal static float CasterShare(ModelDef model)
+    {
+        float caster = 0f, all = 0f;
+        foreach (NodeDef nd in model.Nodes)
+        {
+            if (nd.Kind == NodeKind.Aabb || nd.Mesh is not { } m || m.Indices.Length == 0 || !(m.Render || HiddenCaster(model, m))) continue;
+            // a recipe without a draw is a hidden shadow 1 core, sized like any other mesh: a speck of one keeps no head
+            float mid = MiddleSide(m.Positions);
+            all = MathF.Max(all, mid);
+            if (m.Shadow) caster = MathF.Max(caster, mid);
+        }
+        return all > 0f ? caster / all : 0f;
+    }
+
+    /// <summary>The middle side of the vertex box of <paramref name="p"/>, the second largest of the three.</summary>
+    private static float MiddleSide(ReadOnlySpan<Vector3> p)
+    {
+        if (p.Length == 0) return 0f;
+        Vector3 lo = p[0], hi = p[0];
+        foreach (Vector3 v in p) { lo = Vector3.Min(lo, v); hi = Vector3.Max(hi, v); }
+        Vector3 s = hi - lo;
+        return MathF.Max(MathF.Min(s.X, s.Y), MathF.Min(MathF.Max(s.X, s.Y), s.Z));
+    }
+
+    /// <summary>A part-based head's resref, case-blind: <c>p</c>, a gender and a race letter, the phenotype's digits,
+    /// <c>_head</c> and a number (<c>pmd0_head021</c>, <c>pfh0_head005</c>).</summary>
+    internal static bool HeadName(string? name)
+    {
+        if (name == null || name.Length < 10 || (name[0] | 0x20) != 'p' || !char.IsAsciiLetter(name[1]) || !char.IsAsciiLetter(name[2]))
+            return false;
+        int at = 3;
+        while (at < name.Length && char.IsAsciiDigit(name[at])) at++;
+        if (at == 3 || !name.AsSpan(at).StartsWith("_head", StringComparison.OrdinalIgnoreCase)) return false;
+        at += 5;
+        return at < name.Length && char.IsAsciiDigit(name[at]);
+    }
 
     /// <summary>Re-ask the mesh arena and the texture registry for every recipe whose answer was deferred.
     /// Called once per frame from the feed, so a mesh or texture that lands late joins its draws on the next
@@ -844,6 +981,7 @@ internal static unsafe partial class DrawRecipe
         if (nd.Kind == NodeKind.Skin) f |= RecipeFlag.Skinned;
         if (nd.Kind == NodeKind.AnimMesh) f |= RecipeFlag.AnimMesh;
         if (!mesh.Shadow) f |= RecipeFlag.NoShadow;
+        if (!mesh.Render) f |= RecipeFlag.CastOnly;
         if (mesh.Beaming) f |= RecipeFlag.Beaming;
         if (mesh.TileFade != 0) f |= RecipeFlag.Fades;
         if (FacesUp(mesh)) f |= RecipeFlag.FacesUp;
@@ -1210,4 +1348,7 @@ internal enum RecipeFlag : ushort
     /// <summary>The model's <c>transparencyhint</c> would have blended this part. Only a flat sheet acts on it
     /// (<see cref="AlloyClasses.SlotClass"/>): vanilla reads the hint as a child draw order, never a blend.</summary>
     HintBlended = 1 << 14,
+    /// <summary>A hidden <c>render 0</c> mesh that asks to cast (<see cref="DrawRecipe.Interns"/>): staged and cast
+    /// under <c>shadow.meshflags</c>, never drawn -- no colour, prepass, G-buffer, GUI, sky, beam or lightmap use.</summary>
+    CastOnly = 1 << 15,
 }

@@ -140,6 +140,9 @@ public sealed unsafe partial class AlloyRenderer
             ShSlot = sh.Slot, ShBuffer = sh.Buffer.Value, ShOffset = sh.Offset, ShBytes = sh.Bytes,
             Frame = _frameSeq, Seq = PostChainVk.Gen,
         };
+        // weather.puddlelayer: where a film's record says the lit stage mirrored the sky for want of a probe, that sky is what
+        // the resolve takes back out where the screen answers
+        SceneFog.FilmSky(out f.WxSky, out f.WxSkyUp);
         RustAlloySsrOut r = default;
         fixed (RustAlloySsrFrame* pf = &f)
             if (RustHost.cxrs_alloy_ssr_begin(vk.Handle, pf, &r) != RustHost.PassReady) return false;

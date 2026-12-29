@@ -47,7 +47,7 @@ pub mod kind {
     pub const FOG_SUM: u32 = 6;
 }
 
-/// What a shading dispatch reads (C# mirror `RustAlloyDispatchTerms`, 312 bytes).
+/// What a shading dispatch reads (C# mirror `RustAlloyDispatchTerms`, 316 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct DispatchTerms {
@@ -83,11 +83,13 @@ pub struct DispatchTerms {
     pub tiles: i32,
     /// `uSunMedia`.
     pub sun_media: f32,
+    /// `uHeadSkin` (`shadow.headskin`): [`kind::SHADE`], [`kind::RECORD`].
+    pub head_skin: f32,
     /// A [`kind`].
     pub kind: u32,
 }
 
-/// What the froxel table's build reads (C# mirror `RustAlloyTableTerms`, 156 bytes).
+/// What the froxel table's build reads (C# mirror `RustAlloyTableTerms`, 160 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct TableTerms {
@@ -99,12 +101,13 @@ pub struct TableTerms {
     pub bin_cap: i32,
     pub tally: i32,
     pub vol_live: i32,
-    /// `uProjXY`, `uZ`, `uReach`, `uLightFloor`, `uLightFar`.
+    /// `uProjXY`, `uZ`, `uReach`, `uLightFloor`, `uLightFar`, `uLightCarry` (`light.carrycap`).
     pub proj_xy: [f32; 2],
     pub z: [f32; 2],
     pub reach: f32,
     pub light_floor: [f32; 2],
     pub light_far: f32,
+    pub carry: f32,
     /// `uAtten`, `uHot`, `uRel`, `uPad`.
     pub atten: [f32; 2],
     pub hot: [f32; 2],
@@ -202,6 +205,7 @@ struct Locs {
     mover_occ: Loc,
     slot_light: Loc,
     sun_media: Loc,
+    head_skin: Loc,
     display_blend: Loc,
     rect: Loc,
     inv_vp: Loc,
@@ -229,6 +233,7 @@ struct Locs {
     reach: Loc,
     light_floor: Loc,
     light_far: Loc,
+    light_carry: Loc,
     vol_live: Loc,
     atten: Loc,
     hot: Loc,
@@ -319,6 +324,7 @@ impl Locs {
             mover_occ: p.loc("uMoverOccOn"),
             slot_light: p.loc("uSlotLight"),
             sun_media: p.loc("uSunMedia"),
+            head_skin: p.loc("uHeadSkin"),
             display_blend: p.loc("uDisplayBlend"),
             rect: p.loc("uRect"),
             inv_vp: p.loc("uInvVp"),
@@ -346,6 +352,7 @@ impl Locs {
             reach: p.loc("uReach"),
             light_floor: p.loc("uLightFloor"),
             light_far: p.loc("uLightFar"),
+            light_carry: p.loc("uLightCarry"),
             vol_live: p.loc("uVolLive"),
             atten: p.loc("uAtten"),
             hot: p.loc("uHot"),
@@ -371,6 +378,7 @@ impl Locs {
                 b.each_f32(self.slot_light, t.slots);
                 self.fogged(b, t.feat)?;
                 b.f32(self.sun_media, d.sun_media);
+                b.f32(self.head_skin, d.head_skin);
                 if d.kind == kind::RECORD {
                     self.record(b, d);
                 }
@@ -453,6 +461,7 @@ impl Locs {
         b.f32(self.reach, t.reach);
         b.vec2(self.light_floor, t.light_floor);
         b.f32(self.light_far, t.light_far);
+        b.f32(self.light_carry, t.carry);
         b.i32(self.bin_cap, t.bin_cap);
         b.i32(self.vol_live, t.vol_live);
         b.vec2(self.atten, t.atten);

@@ -333,9 +333,8 @@ public sealed partial class ChatWindow
         check.Expect(lw.MouseDown(100 + lw.TabW * 2 + 5, 105), "locked: move-handle press consumed");
         check.Expect(!lw.Dragging, "locked: no move grab");
         lw.MouseUp(0, 0);
-        check.Expect(lw.MouseDown(lw.X + lw.W - 2, lw.Y + lw.H - 2), "locked: resize-grip press consumed");
-        check.Expect(!lw.Dragging, "locked: no resize grab");
-        lw.MouseUp(0, 0);
+        check.Expect(!lw.MouseDown(lw.X + lw.W - 2, lw.Y + lw.H - 2), "locked: the corner draws no grip, so its press is the game's");
+        check.Expect(!lw.Dragging && !lw.MouseUp(0, 0), "locked: no resize grab, and the release is the game's too");
         check.Expect(lw.MouseDown(lw.X + lw.TabW * 1.5f, lw.Y + 5), "locked: tab press consumed");
         check.Expect(lw.ActiveTab == 1, "locked: tab switch works");
         check.Expect(!lw.TabDragActive, "locked: no tab drag");

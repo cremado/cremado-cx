@@ -54,8 +54,14 @@ public static unsafe partial class MeshArena
     internal static void Pump()
     {
         Device? on = Drawing();
+        // the drain and the send are each timed inside ArenaPump, and the bytes sent counted, for the spike ledger
+        long t0 = FrameZones.Now, sent = _device.Sent;
         DrainFrees(on);
+        FrameZones.Add(FrameZones.Zone.ArenaDrain, t0);
+        long t1 = FrameZones.Now;
         PumpOn(on);
+        FrameZones.Add(FrameZones.Zone.ArenaUpload, t1);
+        if (_device.Sent != sent) FrameZones.Count(FrameZones.Ev.ArenaKiB, (int)Math.Min((_device.Sent - sent) >> 10, int.MaxValue));
     }
 
     /// <summary>Everything a store holds that the device does not, store by store, then the ranges whose vertices moved.
@@ -98,7 +104,12 @@ public static unsafe partial class MeshArena
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int Upload(uint buffer, long offset, byte* bytes, long n)
     {
-        try { return _device.Pumped is { } on && on.Upload(new BufferId(buffer), offset, Native.Lent(bytes, checked((int)n))) ? 1 : 0; }
+        try
+        {
+            if (_device.Pumped is not { } on || !on.Upload(new BufferId(buffer), offset, Native.Lent(bytes, checked((int)n)))) return 0;
+            _device.Sent += n;
+            return 1;
+        }
         catch (Exception e)
         {
             Log?.Info($"MeshArena: an upload of {n} bytes failed and is sent again -- {e.Message}");

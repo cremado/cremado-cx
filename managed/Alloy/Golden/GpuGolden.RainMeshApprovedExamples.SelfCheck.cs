@@ -61,9 +61,14 @@ internal static partial class GpuGolden
         {
             float[]? compute = AlloyRenderer.VkWxCoverage(vk, log, Weather.WxPath.Compute, kind);
             float[]? mesh = AlloyRenderer.VkWxCoverage(vk, log, Weather.WxPath.Mesh, kind);
+            // v0.17.3 port (FIX3): a path whose image was refused is said as that path's refusal; before, a refused mesh
+            // image read as "of 0 px the compute path covers", though the compute path had drawn its field
+            check.Expect(compute != null, $"rain mesh A3 ({name}): the compute path's image was refused (logged above)");
+            check.Expect(mesh != null, $"rain mesh A3 ({name}): the mesh path's image was refused (logged above)");
+            if (compute == null || mesh == null) continue;
             int covered = 0, apart = 0;
-            float total = compute == null ? 0f : Sum(compute), off = 0f;
-            if (compute != null && mesh != null && mesh.Length == compute.Length)
+            float total = Sum(compute), off = 0f;
+            if (mesh.Length == compute.Length)
                 for (int i = 0; i < compute.Length; i++)
                 {
                     off += MathF.Abs(mesh[i] - compute[i]);

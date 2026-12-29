@@ -29,8 +29,12 @@ vec2 cxPixel;
 #define CX_PIXEL cxPixel
 #define CX_CLUSTER_XY ((cxPixel - uTile.xy) / uTile.zw)
 #define CX_CLUSTER_FRAG
+// shadow.headskin (#454): a head pixel's lamp lookups move toward the light, as the forward stage moved them
+#define CX_HEADSKIN 1
+uniform float uHeadSkin;
 
 #include "cx_pass.glsl"
+#include "cx_drawbuf.glsl"
 #include "cx_chartbuf.glsl"
 #include "cx_gbuf.glsl"
 #include "cx_shrec.glsl"
@@ -93,7 +97,7 @@ void CxShTileBox(out vec3 lo, out vec3 hi)
 
 /// <see cref="CxPointLight"/> reading pre-linearized colour and reach cutoff from the workgroup cache.
 /// <paramref name="conePad"/> widens the facing check by CX_SH_CONE_SIN at half resolution while leaving ndlRaw exact.
-bool CxShPointLight(vec4 pr, vec4 linRW, vec3 worldPos, vec3 N, float conePad,
+bool CxShPointLight(vec4 pr, vec4 linRW, vec3 worldPos, vec3 N, bool carried, float conePad,
                     out vec3 c, out float att, out float f2, out float ndlRaw, out float ndl)
 {
     c = vec3(0.0); att = 0.0; f2 = 0.0; ndlRaw = 0.0; ndl = 0.0;
@@ -120,10 +124,13 @@ bool CxShPointLight(vec4 pr, vec4 linRW, vec3 worldPos, vec3 N, float conePad,
         att += uHot.x * fade * t * t / at.x;
     }
     att = max(att, 0.0);
+    // P31, as CxPointLight: a carried light under light.carrycap, and no sphere wrap with light.carrywrap off
+    if (carried) att = CxCarryCeil(att, uCarry.x);
     float invD = inversesqrt(max(dd, 1e-8));
     vec3 L = d * invD;
     ndlRaw = dot(N, L);
     float s = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0);
+    if (carried && uCarry.y <= 0.0) s = 0.0;
     float surfFade = cxSurfFade.w > 0.0 ? clamp((dot(cxSurfFade.xyz, L) + conePad) * cxSurfFade.w, 0.0, 1.0) : 1.0;
     ndl = CxWrap(ndlRaw + conePad, max(s, uWrapN)) * surfFade;
     return true;
@@ -141,9 +148,9 @@ uint CxShRankTile(vec3 worldPos, vec3 N, float baked, float conePad, out ivec4 k
     {
         uint meta = sShMeta[k];
         if (baked > 0.5 && (meta & 0x80000000u) != 0u) continue;
-        int slot = int(meta & 0x7fffffffu);
+        int slot = int(meta & 0x3fffffffu);
         vec3 c; float att, f2, ndlRaw, ndl;
-        if (!CxShPointLight(sShPosR[k], sShLinRW[k], worldPos, N, conePad, c, att, f2, ndlRaw, ndl)) continue;
+        if (!CxShPointLight(sShPosR[k], sShLinRW[k], worldPos, N, (meta & 0x40000000u) != 0u, conePad, c, att, f2, ndlRaw, ndl)) continue;
         if (!(ndl > 0.0)) continue;
         cand++;
         CxShKeep(slot, ndlRaw, CxLightRank(att, c, f2), kf, ks, kn, k5);
@@ -179,6 +186,7 @@ void main()
         {
             cxRecvShadow = (g.flags & CX_GB_NOSHADOW) != 0u ? 0.0 : 1.0;
             cxFragNormal = (g.flags & CX_GB_NORMALMAP) != 0u;
+            cxHeadSkin = uDraw[g.slot].emi.w < -1.5 ? uHeadSkin : 0.0;   // the record's head mark, as the lit stage reads it
             // shadow.cubedist and the receiver's own flag, exactly as the walk computes them: a pixel that owes
             // no cube read at all gets no record, and the walk's own dfade then reads 1 for every light.
             float dfade = (uLocalPcss.w > 0.0 ? 1.0 - smoothstep(uLocalPcss.w * 0.75, uLocalPcss.w, viewDepth) : 1.0)
@@ -272,7 +280,8 @@ void main()
             {
                 sShPosR[idx] = pr;
                 sShLinRW[idx] = vec4(cLin, rw);
-                sShMeta[idx] = uint(slot) | (CxLightIsStatic(w) ? 0x80000000u : 0u);
+                // bit 31 a static light, bit 30 a carried one (P31), the cube slot under both
+                sShMeta[idx] = uint(slot) | (CxLightIsStatic(w) ? 0x80000000u : 0u) | (CxLightCarried(w) ? 0x40000000u : 0u);
             }
         }
     }

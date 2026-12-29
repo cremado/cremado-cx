@@ -35,7 +35,9 @@ internal static unsafe partial class LightmapBake
     /// gives now, its disk cache in <paramref name="cacheDir"/>: the stable rects' page bytes, null when it could not run,
     /// the rects the cache answered, and the bytes the bake's scratch took. With <paramref name="starved"/> one more rect
     /// waits for a page the pool never gets and every readback is refused, and the bake runs on until its scratch is freed.</summary>
-    internal static byte[]? FixtureBake(VkBackend vk, ExtenderLog log, string cacheDir, out int cacheHits, out long scratchBytes, bool starved = false)
+    // keep: the scratch stays for the next bake, as lightmap.scratchkeep leaves it
+    internal static byte[]? FixtureBake(VkBackend vk, ExtenderLog log, string cacheDir, out int cacheHits, out long scratchBytes, bool starved = false,
+                                        bool keep = false)
     {
         cacheHits = 0;
         scratchBytes = 0;
@@ -98,7 +100,7 @@ internal static unsafe partial class LightmapBake
         {
             Revoke();
             _bakePage = -1;
-            VkFreeScratch();
+            if (!keep) VkFreeScratch();
             // the sampler and the records buffer are Rust's, kept for the device's next bake
             if (_vkb.Layers > 0) VkFreePages();
             for (int k = 0; k < n; k++)

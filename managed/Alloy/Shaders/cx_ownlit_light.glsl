@@ -67,7 +67,7 @@
     vec3 sunSss = vec3(0.0);
 #else
     vec3 sun = CxSunLight(N, sunVis, sunFade, sunSpec);
-    vec3 sunSss = uAreaDiffuse * (sunVis * max(dot(N, uAreaDir) + uSss.x, 0.0) * uSss.y);
+    vec3 sunSss = uAreaDiffuse * (CxSunFill(sunVis) * max(dot(N, uAreaDir) + uSss.x, 0.0) * uSss.y);
 #endif
     vec3 pointSpec;
     // #308 follow-up: 1 on a creature fragment (skinmesh, or the dangly marker in feat.w) -- the
@@ -174,6 +174,23 @@
         specLight += CxFilmStatics(vWorld, N, V, vDepth, cxCoat, cxCoatRough, onMover) * dirOcc;
 #endif
     vec3 diffuse = (sun + sunSss + point) * dirOcc;
+#ifndef CX_DEFERRED_SUN
+    // P11 (weather.snowenergy): snow's scatter is light its face already had, carried past the terminator, not light
+    // added to it. Upstream stacks two such terms on the direct one over a 0.9 albedo, the subsurface leak (light.sss)
+    // above and the snow's own wrap (cx_wx_litprobe) below, so level snow under a high sun takes 2.5x its direct
+    // light, past white, and the shoulder flattens every mound, print and shadow in it. On snow the leak gives way to
+    // the snow's wrap, and the direct term pays for that wrap wherever it is the larger: at full cover the sun's share
+    // is max(direct, wrap), the direct term on the lit side and the wrap only past the terminator. uSnowEnergy is the
+    // knob times the daylight weight; 0 (the knob's 0, the night palette) skips this. The deferred sun never runs on a
+    // snow frame (cx_defsun_cs), so its form has no snow to take back from.
+    if (uSnowEnergy > 0.0 && wxSnow > 0.0)
+    {
+        // the wrap cx_wx_litprobe adds, per unit of cover (Weather.SnowEnergySelfCheck holds the two lines together):
+        // its normalised wrap, eased on the lit side, at three quarters of the scatter knob
+        vec3 wxScat = uAreaDiffuse * (CxSunFill(sunVis) * (max(dot(N, uAreaDir) + uSnowLight.x, 0.0) / (1.0 + uSnowLight.x) * (1.0 - sunRaw * 0.5)) * (uSnowLight.x * 0.75));
+        diffuse -= (sunSss * dirOcc + min(wxScat, sun * dirOcc)) * (uSnowEnergy * wxSnow);
+    }
+#endif
     // the 0.15 ambient floor and the sun-facing wrap are a content lighting fork's term, NOT stock: stock's
     // ambient is flat, AmbientLight *= materialFrontAmbient (inc_lighting.shd:512). The height map's
     // occlusion scales the AMBIENT, which is the term it is actually occluding

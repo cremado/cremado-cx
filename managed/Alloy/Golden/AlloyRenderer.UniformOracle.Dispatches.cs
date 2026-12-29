@@ -276,7 +276,7 @@ public sealed unsafe partial class AlloyRenderer
         var t = new RustAlloyTableTerms
         {
             View = r.View, GridX = 32, GridY = 18, GridZ = 24, LightCount = 37, BinCap = 48, Tally = st.Full ? 1 : 0, VolLive = st.Full ? 10 : 0,
-            ProjX = 1.1f, ProjY = 1.9f, Near = OracleNear, Far = OracleFar, Reach = 1.25f, Floor = 0.004f, Gain = 1.5f, LightFar = 90f,
+            ProjX = 1.1f, ProjY = 1.9f, Near = OracleNear, Far = OracleFar, Reach = 1.25f, Floor = 0.004f, Gain = 1.5f, LightFar = 90f, Carry = 1.75f,
             AttenX = 0.9f, AttenY = 1.7f, HotX = 0.3f, HotY = 0.7f, RelX = 0.06f, RelY = 0.08f, PadX = 0.02f, PadY = 0.03f,
         };
         r.To.Taps($"light table, {st.Name}", () => r.To.Check.Expect(VkClusterBlock(b, in t) >= 0, "the light table's block fits"));

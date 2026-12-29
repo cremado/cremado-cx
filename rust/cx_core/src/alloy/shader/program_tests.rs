@@ -64,7 +64,7 @@ fn ids_are_their_numbers() {
         assert_eq!(Id::of(n as u32), Some(*id));
     }
     assert_eq!(Id::of(IDS.len() as u32), None);
-    assert_eq!(Id::Halos as u32, 27);
+    assert_eq!(Id::Halos as u32, 28);
     assert_eq!(Variant::of(0xff), Some(Variant::PLAIN));
     assert_eq!(Variant::of(1), None);
 }
@@ -192,6 +192,30 @@ fn a_velocity_program_wants_last_frames_blade() {
     assert!(text(Id::GrassMotion, true, &mut Chain::of("cx_grass_vs", bare)).is_ok());
     assert!(text(Id::GrassMotion, false, &mut Chain::default()).is_ok());
     assert!(text(Id::GrassBladeMotion, false, &mut Chain::default()).is_ok());
+}
+
+/// The cut velocity program is the movers' own vertex text under its define, and reads the diffuse by the record's handle, so
+/// a sweep of many parts keeps one bind. The movers' program takes neither.
+#[test]
+fn the_cut_velocity_program_reads_its_coverage() {
+    let of = |id| text(id, false, &mut Chain::default()).unwrap();
+    let (movers, cut) = (of(Id::Motion), of(Id::MotionFeat));
+    assert_eq!(cut.vs, after_version(&movers.vs, "#define CX_MOTION_FEAT 1\n"));
+    assert!(!cut.fs.contains("uniform sampler2D uTex;") && cut.fs.contains("CxTexH"));
+    assert!(!movers.fs.contains("CX_MOTION_FEAT_CUT"));
+    assert!(cut.fs.contains("if (cover >= CX_MOTION_FEAT_CUT) { frag = CxMotionVec(vCur, vPrev); return; }"));
+}
+
+/// Under its cut that program moves a still point, and the sky on its dome, by the camera stage's own lines: a faint effect over
+/// still ground, and the ground beside it, are one motion.
+#[test]
+fn the_cut_velocity_program_moves_a_still_point_as_the_camera_stage_does() {
+    let still = |stage: &str| {
+        let s = own(stage);
+        let (from, to) = (s.find("    if (d <= 0.0 && uSkyDome.w > 0.0)").unwrap(), s.rfind("    frag = clamp(v, -uSize, uSize);").unwrap());
+        String::from(&s[from..to])
+    };
+    assert_eq!(still("cx_motionfeat_f"), still("cx_motioncam_f"));
 }
 
 /// The grass vertex text keeps no vertex input and reads every attribute its two streams would feed. Oracle: the shipped

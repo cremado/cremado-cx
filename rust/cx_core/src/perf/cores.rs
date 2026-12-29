@@ -50,7 +50,8 @@ pub const RESTYPE_MDL: u16 = 2002;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const RESTYPE_DDS: u16 = 2033;
 
-// `FrameZones.Zone` ordinals from `managed/Framework/FrameZones.cs`.
+// `FrameZones.Zone` ordinals from `managed/Framework/FrameZones.cs`; the tests of `cx_host::runtime::frame_zones`
+// read the C# enum and pin each of these.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const ZONE_ENROLL: usize = 0;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]

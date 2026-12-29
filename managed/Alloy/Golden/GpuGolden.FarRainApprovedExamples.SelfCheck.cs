@@ -28,7 +28,7 @@ internal static partial class GpuGolden
         check.Expect(have, $"{what}: cx_vfrain declares CxWxNearKeep, CxVfRain, CxVfDensity and CxVfScatter");
         if (!have) return default;
         string haze = FormattableString.Invariant($"float CxVfHaze(vec3 p) {{ return {FarRainHaze:R}; }}\n");
-        return vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 4) + haze + keep + veil + density + scatter + main,
+        return GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 4) + haze + keep + veil + density + scatter + main,
                                 "golden " + what);
     }
 

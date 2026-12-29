@@ -795,6 +795,7 @@ internal static unsafe partial class TexRegistry
         TexDecode.Ask ask = TexDecode.Ask.None;
         void If(bool on, TexDecode.Ask f) { if (on) ask |= f; }
         If(j.Kind == TexKind.Plt, TexDecode.Ask.Plt);
+        if (j.Kind == TexKind.Plt) ask |= PltImage.KeepLayersFor(j.Resref);
         If(j.Loc.ResType == TgaResType, TexDecode.Ask.Tga);
         // Never a preview for NWSync: SQLite + zstd already read and decompressed the entire file, so discarding its
         // top mips forces a second fetch and decompress after entering the area.
@@ -809,6 +810,7 @@ internal static unsafe partial class TexRegistry
         If(j.Arturo.On && j.Arturo.Distort != 0, TexDecode.Ask.Ripple);
         If(j.Kind == TexKind.Plain, TexDecode.Ask.Cut);
         If(Renderer.Bcn.Boot, TexDecode.Ask.Encode);
+        If(Renderer.WholeMaps.Boot, TexDecode.Ask.Whole);
         If(RasterReader.Owns, TexDecode.Ask.OwnTga);
         bool made = TexDecode.Run(raw, j.Resref, ask, j.GridX, j.GridY, out TexDecode.Picture p);
         PltImage.Count(in p);
@@ -1177,9 +1179,9 @@ internal static unsafe partial class TexRegistry
     internal static void Tick()
     {
         ApplyResets();
-        // The seven palettes, read where a resource read belongs: needed the first time a PLT record draws.
+        // The seven palettes, asked each frame until all are read (a slot can miss while the key tables fill).
         // PltVerify loads them itself when Alloy is off, which is why this does not force it.
-        if (Renderer.On && !PltPalettes.Loaded && _stand.Locate == null) PltPalettes.LoadDefaults();
+        if (Renderer.On && !PltPalettes.AllLoaded && _stand.Locate == null) PltPalettes.LoadMissing();
         while (true)
         {
             TexId r = cxrs_work_next_reminted();
@@ -1263,12 +1265,16 @@ internal static unsafe partial class TexRegistry
     internal static void Fail(int i, string why, LoadFailure failure = LoadFailure.ForGood)
     {
         string name; TexKind kind;
-        name = NameAt(i) ?? "?"; kind = _kind[i];
+        string? called = NameAt(i);
+        name = called ?? "?"; kind = _kind[i];
         cxrs_slots_fail(i, failure, _clk.Clock.NowMs);
+        // P60c: the name may be a material's, read as absent or never read when its parts were built; the next tick asks
+        if (failure == LoadFailure.ForGood && called != null) OverrideReset.Missing(called);
         if (_log is { } log && LoadFailedOnce(name))
             log.Always($"TexRegistry: \"{name}\" ({kind}) did not load -- {why}. "
                 + (failure != LoadFailure.ForGood ? "It is tried again; until it loads, a diffuse slot naming it draws the WHITE STAND-IN, a map slot draws unbound (stock)"
-                         : "For the rest of the session a diffuse slot naming it draws the WHITE STAND-IN, a map slot draws unbound (stock)"));
+                         : "For the rest of the session a diffuse slot naming it draws the WHITE STAND-IN, a map slot draws unbound (stock), "
+                           + "unless a material of that name, asked next frame, names another texture"));
     }
 
     /// <summary>The area changes, so what found no room may find it now: each such texture waits as after its first refusal.

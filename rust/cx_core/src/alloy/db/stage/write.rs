@@ -7,7 +7,7 @@
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering::Relaxed;
 
-use super::{Columns, FLAG_CREATURE, HOPS, NEVER_CULL, Pass, Record, Row, STAGED, Settled, Stage, wetted};
+use super::{Columns, FLAG_CREATURE, HOPS, NEVER_CULL, Pass, Record, Row, STAGED, Settled, Stage, rules, unfaded, wetted};
 use crate::alloy::async_jobs::mesh_lod_box_flags;
 use crate::alloy::db::arena::layout::sqrt;
 use crate::alloy::db::arena::shared::Seen;
@@ -49,6 +49,16 @@ const CASTER_STEP: f32 = 1e-2;
 /// The radius of a caster whose mesh has no bounds: across one tile.
 const NO_BOUNDS_RADIUS: f32 = 7.1;
 const SMALL_PROP: f32 = 2.5;
+/// The receiver that a creature's head is in [`Record::emissive`]: a creature to whoever asks for less than none.
+const HEAD_SKIN: f32 = -2.0;
+/// The alpha from which on a texel is drawn solid ahead of what blends.
+const SOLID_CUT: f32 = 0.99;
+/// The washes that are drawn nearer the eye than what they lie on, whole or split.
+const PULLED: core::ops::RangeInclusive<u8> = 1..=2;
+/// Where [`Row::blend`] says how much nearer, and that its object fades with no texel of the part left solid.
+pub(in crate::alloy::db) const LIFT_SHIFT: u32 = 20;
+pub(in crate::alloy::db) const LIFT_MASK: i32 = 15;
+pub(in crate::alloy::db) const FADED_SHIFT: u32 = 24;
 
 /// What C# says of a part it resolved.
 pub mod facts {
@@ -79,6 +89,14 @@ pub mod facts {
     pub const CASTS: u32 = 1 << 12;
     /// Its part is gone, and only its seat is still there: it casts nothing.
     pub const GONE: u32 = 1 << 13;
+    /// Its model says that it casts nothing, or no view would take its shadow.
+    pub const MUTE: u32 = 1 << 14;
+    /// It is there for its shadow alone: its record is written, and it is not drawn.
+    pub const CAST_ONLY: u32 = 1 << 15;
+    /// Its model is a head, which shades none of itself on a creature. Asked only of a record that is written from nothing.
+    pub const HEAD: u32 = 1 << 16;
+    /// Its content pair drops the game's fade of its object, as the game's own stage does.
+    pub const UNFADED: u32 = 1 << 17;
 }
 
 /// One part to stage in full. C# writes `why` as 0; back, it has a bit for every reason the record was written ([`why`]), if
@@ -92,6 +110,8 @@ pub struct Todo {
     pub feat: i32,
     /// How far its rig swings from where it rests.
     pub slack: f32,
+    /// The last word of [`Record::occ`].
+    pub lane: f32,
     pub why: u32,
 }
 
@@ -170,6 +190,8 @@ struct Frame {
     model: [f32; 16],
     dissolve: f32,
     alpha: f32,
+    /// What the camera's own fades took off it, for the casters.
+    given: f32,
     lit: bool,
     ambient: [f32; 3],
     diffuse: [f32; 3],
@@ -290,7 +312,7 @@ impl Stage {
             let dissolves = if cls <= BLENDED { p.dissolves.add(at.rank).read() != 0 } else { has(facts::DISSOLVES) };
             out.did.dissolve += i32::from(dissolves);
             let bare = if cls == BLENDED && has(facts::BARE) { NO_SHADOW_BIT } else { 0 };
-            let f = self.frame(p, c, at, todo.feat, if dissolves { 1.0 } else { 0.0 }, c.slots.add(at.slot).read() | bare);
+            let f = self.frame(p, c, at, todo.feat, if dissolves { 1.0 } else { 0.0 }, c.slots.add(at.slot).read() | bare, todo.facts);
 
             let gate = &*self.seats.gate.add(i);
             let enroll = gate.enroll.load(Relaxed);
@@ -299,12 +321,13 @@ impl Stage {
             let r = &mut *p.record.add(i);
             let (was_wet, was_hidden) = (r.ext[2][1], r.ext[2][3]);
             if stale {
-                self.write_stable(p, c, at, r, has(facts::EFFECT), &mut out.did);
+                self.write_stable(p, c, at, r, todo.facts, &mut out.did);
             }
             // hidden and not revealed: a word nobody wrote is 0, which has to mean explored
             let hidden = 1.0 - self.scene.part_reveal.add(at.part).read();
             let reveal = was_hidden != hidden;
             r.ext[2][3] = hidden;
+            let lanes = put_lanes(r, &f, todo.lane);
             let mut wet = false;
             if at.lit {
                 let want = self.wetness(p, (*p.params.add(i)).ext[2][1], at.object);
@@ -319,6 +342,7 @@ impl Stage {
             let reasons = if p.track != 0 || was_settled {
                 differs(r, &f, moved)
                     | if stale { why::STALE } else { 0 }
+                    | if lanes { why::ALPHA } else { 0 }
                     | if reveal { why::REVEAL } else { 0 }
                     | if wet { why::WET } else { 0 }
             } else {
@@ -330,7 +354,7 @@ impl Stage {
                 (out.did.before, out.did.after) = (glimpse(r), f.glimpse());
             }
             todo.why = if told { reasons } else { 0 };
-            let written = write_frame(r, &f, roll, stale || teleported, moved) | stale | reveal | wet | has(facts::RESTATED);
+            let written = write_frame(r, &f, roll, stale || teleported, moved) | stale | lanes | reveal | wet | has(facts::RESTATED);
             if written {
                 let still_box = self.write_box(p, c, at, &f.model, out);
                 self.write_bounds(p, c, at, todo, &f.model, out);
@@ -351,6 +375,10 @@ impl Stage {
             gate.rec_enroll.store(enroll, Relaxed);
 
             self.write_cast(p, c, at, enroll, todo.facts, out);
+            if has(facts::CAST_ONLY) {
+                (*self.settled[i].get()).valid = 0;
+                return;
+            }
             p.drawn_dissolving.add(at.rank).write(dissolves.into());
             let row = self.row(p, c, at, todo, cls, dissolves);
             p.row.add(at.rank).write(row);
@@ -366,11 +394,12 @@ impl Stage {
         }
     }
 
-    /// What this frame asks of the record, which samples the `maps`.
+    /// What this frame asks of the record, which samples the `maps`; of the `facts`, [`facts::UNFADED`] is read.
     ///
     /// # Safety
     /// As [`Self::write`].
-    unsafe fn frame(&self, p: &Pass, c: &Columns, at: At, feature: i32, dissolve: f32, maps: i32) -> Frame {
+    #[expect(clippy::too_many_arguments, reason = "the part, and what only its caller knows of it")]
+    unsafe fn frame(&self, p: &Pass, c: &Columns, at: At, feature: i32, dissolve: f32, maps: i32, facts: u32) -> Frame {
         let s = &self.scene;
         // SAFETY: a slot, part, recipe and object of the tables.
         unsafe {
@@ -380,13 +409,16 @@ impl Stage {
                 self.rock(p, o, &mut model);
             }
             let tint = self.tint(p, o);
-            let alpha = s.part_alpha.add(part).read() * s.part_fade.add(part).read() * self.object_alpha(p, o, tint[3], at.lit);
+            let own = self.drawn_alpha(p, o, tint[3], at.lit, facts);
+            let alpha = s.part_alpha.add(part).read() * s.part_fade.add(part).read() * own;
+            let given = if p.rules & rules::FADE_CASTS != 0 { 0.0 } else { (s.part_alpha.add(part).read() * own - alpha).max(0.0) };
             let feat = c.feat.add(i).read();
             let bone = p.bone.add(i).read();
             let mut f = Frame {
                 model,
                 dissolve,
                 alpha,
+                given,
                 lit: at.lit,
                 ambient: [0.0; 3],
                 diffuse: [0.0; 3],
@@ -464,6 +496,12 @@ impl Stage {
         unsafe { self.scene.object_alpha(o, alpha, lit, p.unseen_opacity, p.unseen_glow != 0) }
     }
 
+    /// The same for a part of it, which may not take the game's fade ([`facts::UNFADED`]).
+    unsafe fn drawn_alpha(&self, p: &Pass, o: usize, alpha: f32, lit: bool, facts: u32) -> f32 {
+        // SAFETY: as said.
+        unsafe { self.object_alpha(p, o, if facts & facts::UNFADED != 0 { unfaded(alpha) } else { alpha }, lit) }
+    }
+
     /// The word of a record of object `o` that says how wet it is.
     unsafe fn wetness(&self, p: &Pass, base: f32, o: usize) -> f32 {
         // SAFETY: as said.
@@ -475,11 +513,12 @@ impl Stage {
         wetted(base, unsafe { p.wet.add(root).read() })
     }
 
-    /// The half of the record that stays as it is for as long as the slot is this part's and nothing was thrown away.
+    /// The half of the record that stays as it is for as long as the slot is this part's and nothing was thrown away. Of the
+    /// `facts`, [`facts::EFFECT`] and [`facts::HEAD`] are read.
     ///
     /// # Safety
     /// As [`Self::write`].
-    unsafe fn write_stable(&self, p: &Pass, c: &Columns, at: At, r: &mut Record, effect: bool, did: &mut Wrote) {
+    unsafe fn write_stable(&self, p: &Pass, c: &Columns, at: At, r: &mut Record, facts: u32, did: &mut Wrote) {
         // SAFETY: as [`Self::frame`].
         unsafe {
             let i = at.slot;
@@ -492,12 +531,13 @@ impl Stage {
             }
             // tileset, object or creature: who receives contact shadows and snow, and how. An effect is no surface for either
             let tile = self.scene.obj_flags.add(at.object).read() & TILE != 0;
+            let creature = !tile && self.creature(at.part);
             r.emissive[3] = if tile {
                 did.tiles += 1;
                 1.0
-            } else if effect || self.creature(at.part) {
+            } else if facts & facts::EFFECT != 0 || creature {
                 did.creatures += 1;
-                -1.0
+                if creature && facts & facts::HEAD != 0 { HEAD_SKIN } else { -1.0 }
             } else {
                 did.objects += 1;
                 0.0
@@ -686,7 +726,7 @@ impl Stage {
         // SAFETY: as [`Self::frame`].
         unsafe {
             let (mut fading, mut faded) = (false, false);
-            let casts = enroll != 0 && facts & facts::GONE == 0 && self.shown(at) && {
+            let casts = enroll != 0 && facts & (facts::GONE | facts::MUTE) == 0 && self.shown(at) && {
                 fading = self.scene.part_fade.add(at.part).read() < 1.0;
                 let cls = c.cls.add(i).read();
                 let tint = (*self.scene.obj_tint.add(at.object))[3];
@@ -694,8 +734,9 @@ impl Stage {
                 faded = alpha < 1.0 && cls <= CUTOUT;
                 let tree = self.scene.part_lod_tree.add(at.part).read();
                 let lod_hidden = tree != 0 && i32::from(tree) != i32::from(self.scene.obj_lod_shown.add(at.object).read()) + 1;
-                // a decal lies on terrain that casts, and off a slope's by centimetres: it would shade what it lies on
-                !(fading || tint <= 0.0 || alpha <= 0.0 || lod_hidden || c.decal.add(i).read() != 0)
+                // a decal lies on terrain that casts, and off a slope's by centimetres: it would shade what it lies on. A fade of the
+                // camera's is the camera's: the part still stands there, and its record gives the casters back what was taken off it
+                !(fading && p.rules & rules::FADE_CASTS != 0 || tint <= 0.0 || alpha <= 0.0 || lod_hidden || c.decal.add(i).read() != 0)
                     && (cls <= CUTOUT || cls == BLENDED && (!at.posed || facts & facts::CASTS != 0))
             };
             let casts_was = c.cast_ok.add(i).read() != 0;
@@ -746,6 +787,13 @@ impl Stage {
             let feat = (*c.feat.add(i))[0] as i32;
             let (src, dst, wash, decal) = (c.src.add(i).read(), c.dst.add(i).read(), c.wash.add(i).read(), c.decal.add(i).read());
             let blends = cls != OPAQUE && cls != CUTOUT;
+            let lift = if PULLED.contains(&wash) { i32::from(c.wash_lift.add(i).read()) & LIFT_MASK } else { 0 };
+            let fades = |alpha: f32| self.drawn_alpha(p, at.object, alpha, at.lit, todo.facts) < 1.0;
+            let faded = cls == BLENDED
+                && at.lit
+                && p.rules & rules::NONE_FADED == 0
+                && (*p.record.add(i)).alpha < SOLID_CUT
+                && fades((*self.scene.obj_tint.add(at.object))[3]);
             let whole = has(facts::GROUND) || (*p.authored.add(at.object)).load(Relaxed) != 0;
             // the light of still geometry is baked: a mover would keep that of where it stood, and a copy of what bends its shape
             let still = self.scene.obj_flags.add(at.object).read() & (STATIC | SKY) == STATIC;
@@ -769,7 +817,10 @@ impl Stage {
                 tid: c.tid.add(i).read(),
                 slots: c.slots.add(i).read(),
                 feat,
-                blend: i32::from(wash) << 16 | if blends { i32::from(src) << 8 | i32::from(dst) } else { 0 },
+                blend: i32::from(faded) << FADED_SHIFT
+                    | lift << LIFT_SHIFT
+                    | i32::from(wash) << 16
+                    | if blends { i32::from(src) << 8 | i32::from(dst) } else { 0 },
                 level: if whole { 0 } else { self.level(p, i, at.part) },
                 range: if range >= 0 { range } else { -1 },
                 index_at: c.index_at.add(i).read(),
@@ -884,6 +935,14 @@ fn differs(r: &Record, f: &Frame, moved: bool) -> u32 {
     }
     say(r.feat[..2] != f.feat[..], why::FEAT);
     m
+}
+
+/// Writes what the casters read besides the rest, and says whether it was another.
+fn put_lanes(r: &mut Record, f: &Frame, lane: f32) -> bool {
+    let to = [0.0, 0.0, f.given, lane];
+    let other = r.occ != to;
+    r.occ = to;
+    other
 }
 
 /// Writes the words of `f` that `r` does not have, and says whether there were any. `roll` for the first time in a frame: the last

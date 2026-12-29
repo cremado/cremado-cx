@@ -55,12 +55,15 @@ internal struct PassBlock
     [FieldOffset(AlloyRenderer.PbLocalPlane)] public Vector2 LocalPlane;
     [FieldOffset(AlloyRenderer.PbProbeMips)] public float ProbeMips;
     [FieldOffset(AlloyRenderer.PbProbeGain)] public float ProbeGain;
-    [FieldOffset(AlloyRenderer.PbSceneEnv)] public int SceneEnv;
+    /// <summary><c>uSceneEnv</c>'s word: the night fill's share as float bits, which <c>CxSunFill</c> reads back.</summary>
+    [FieldOffset(AlloyRenderer.PbSceneEnv)] public float SunFill;
     [FieldOffset(AlloyRenderer.PbShBudget)] public float ShBudget;
     [FieldOffset(AlloyRenderer.PbLightFloor)] public float LightFloor;
     [FieldOffset(AlloyRenderer.PbFullModel)] public float FullModel;
     [FieldOffset(AlloyRenderer.PbSunPenum)] public float SunPenum;
     [FieldOffset(AlloyRenderer.PbSearchTaps)] public float SearchTaps;
+    [FieldOffset(AlloyRenderer.PbSunKeep)] public float SunKeep;
+    [FieldOffset(AlloyRenderer.PbSunDynBias)] public float SunDynBias;
     [FieldOffset(AlloyRenderer.PbBorderBox)] public Vector4 BorderBox;
     [FieldOffset(AlloyRenderer.PbBorderColor)] public Vector4 BorderColor;
     [FieldOffset(AlloyRenderer.PbTile)] public Vector4 Tile;
@@ -78,6 +81,11 @@ internal struct PassBlock
     [FieldOffset(AlloyRenderer.PbDayDim)] public float DayDim;
     [FieldOffset(AlloyRenderer.PbRelevance)] public Vector2 Relevance;
     [FieldOffset(AlloyRenderer.PbBounds)] public float Bounds;
+    [FieldOffset(AlloyRenderer.PbCarry)] public Vector2 Carry;
+    /// <summary><c>uMoverSoft</c>: <c>shadow.dynsoft</c>, 1 or 0.</summary>
+    [FieldOffset(AlloyRenderer.PbMoverSoft)] public float MoverSoft;
+    /// <summary><c>uMoverLift</c>: <c>shadow.dynfloor</c>, the share of a moving caster's debt a lamp keeps back; 0 = today's.</summary>
+    [FieldOffset(AlloyRenderer.PbMoverLift)] public float MoverLift;
 
     /// <summary>Fill all renderer-owned <c>CxPass</c> fields in Rust (bounds-checked and NaN/Inf-guarded).</summary>
     internal static unsafe bool Fill(

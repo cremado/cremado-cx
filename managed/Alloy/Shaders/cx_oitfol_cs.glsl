@@ -65,6 +65,7 @@ shared uint sBits[CX_FOL_TILE_LIGHTS / 32u];
 shared vec4 sTilePosR[CX_FOL_TILE_CAP];
 shared uvec2 sTileLinRW[CX_FOL_TILE_CAP];
 shared float sTileInvFade[CX_FOL_TILE_CAP];
+/// bits 0..13 = slot + 16, bit 14 = carried (P31), as cx_deferred_cs packs its own
 shared uint sTileMeta[CX_FOL_TILE_CAP];
 shared uint sN, sMinZ, sMaxZ, sZMask, sAnyMine;
 
@@ -186,8 +187,9 @@ void CxFolTilePreload(uint lane)
         sTilePosR[k] = vec4(pr.xyz, invRR);
         sTileLinRW[k] = uvec2(packHalf2x16(cLin.rg), packHalf2x16(vec2(cLin.b, rw)));
         sTileInvFade[k] = rw > 0.0 && rw < 65000.0 ? 1.0 / max(rw * 0.3, 1e-8) : 0.0;
-        int slot = CxLightSlot(int(cs.w));
-        sTileMeta[k] = uint(clamp(slot + 16, 0, 0x7fff));
+        int w = int(cs.w);
+        int slot = CxLightSlot(w);
+        sTileMeta[k] = uint(clamp(slot + 16, 0, 0x3fff)) | (CxLightCarried(w) ? 0x4000u : 0u);
     }
 }
 
@@ -231,11 +233,13 @@ vec3 CxFolWalkTile(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float rough, 
         vec2 lrw1 = unpackHalf2x16(pLinRW.y);
         float rw = lrw1.y;
         if (rw <= 0.0 || (invFade > 0.0 && f2 > rw)) continue;
-        int slot = int(meta & 0x7fffu) - 16;
+        int slot = int(meta & 0x3fffu) - 16;
+        bool carried = (meta & 0x4000u) != 0u;
         float invD = inversesqrt(max(dd, 1e-8));
         vec3 L = d * invD;
         float ndlRaw = dot(N, L);
-        float wWrap = max(uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
+        // P31, as CxPointLight: no sphere wrap for a carried light with light.carrywrap off
+        float wWrap = max(uWrap <= 0.0 || (carried && uCarry.y <= 0.0) ? 0.0 : clamp(uWrap * uFalloff.y * invD, 0.0, 1.0), uWrapN);
         float tWrap = wWrap <= 0.0 ? ndlRaw : (ndlRaw + wWrap) / (1.0 + wWrap);
         if (tWrap <= -CX_SOFTEN && slot != -2) continue;
         float rFade = 1.0 - f2;
@@ -248,6 +252,7 @@ vec3 CxFolWalkTile(vec3 worldPos, vec3 N, vec3 V, float viewDepth, float rough, 
             att += uHot.x * fade * t * t / at.x;
         }
         att = max(att, 0.0);
+        if (carried) att = CxCarryCeil(att, uCarry.x);   // P31: light.carrycap, as CxPointLight
         vec2 lrw0 = unpackHalf2x16(pLinRW.x);
         vec3 cLin = vec3(lrw0, lrw1.x);
         if (slot == -2) { acc += cLin * att; cxAmbWalk += cLin * att; continue; }
@@ -434,7 +439,7 @@ void main()
                  ? CxSunShadow(worldPos, N, sunGate, sunRaw) : 1.0;
     vec3 sunSpec;
     vec3 sun = CxSunLight(N, sunVis, 1.0, sunSpec);
-    vec3 sunSss = uAreaDiffuse * (sunVis * max(sunDot + uSss.x, 0.0) * uSss.y);
+    vec3 sunSss = uAreaDiffuse * (CxSunFill(sunVis) * max(sunDot + uSss.x, 0.0) * uSss.y);   // shadow.nightfill, as the lit stage
 
     // Point lights + baked ambient-class light volume + 1-slot cube shadow.
     bool wantSpec = cxFresnel > 0.0 || rough < 0.549;

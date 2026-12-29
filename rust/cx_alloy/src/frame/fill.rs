@@ -64,7 +64,7 @@ pub struct BindTerms {
     pub has_hl: u32,
 }
 
-/// What a pass's lit binds share past the [`FeatTerms`] (C# mirror `RustAlloyLitTerms`, 400 bytes).
+/// What a pass's lit binds share past the [`FeatTerms`] (C# mirror `RustAlloyLitTerms`, 408 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct LitTerms {
@@ -95,12 +95,15 @@ pub struct LitTerms {
     pub ao_cutout: f32,
     pub ao_map_off: f32,
     pub wx_cache: f32,
+    /// The fork's: `uSnowEnergy` (`weather.snowenergy`), `uTrackFar` (`weather.trackzoom`), `uHeadSkin` (`shadow.headskin`).
+    pub snow_energy: f32,
+    pub track_far: f32,
+    pub head_skin: f32,
     /// `uSsaoHalf`, `uLocalCubes`, `uLmPages`, `uLmMovers`.
     pub ssao_half: i32,
     pub cubes: i32,
     pub lm_pages: i32,
     pub lm_movers: i32,
-    pub _pad: i32,
 }
 
 /// Everything one fill reads.
@@ -127,6 +130,8 @@ struct WeatherLocs {
     cache: Loc,
     run: Loc,
     track_bounds: Loc,
+    snow_energy: Loc,
+    track_far: Loc,
 }
 
 /// Where a program keeps every term, resolved by name once.
@@ -150,6 +155,7 @@ struct Locs {
     decal_z: Loc,
     light_occ: Loc,
     material: Loc,
+    head_skin: Loc,
     weather: WeatherLocs,
     cover_esm: Loc,
     wx_map_xf: Loc,
@@ -186,6 +192,7 @@ impl Locs {
             decal_z: p.loc("uDecalZ"),
             light_occ: p.loc("uLightOcc"),
             material: p.loc("uMaterial"),
+            head_skin: p.loc("uHeadSkin"),
             weather: WeatherLocs {
                 weather: p.loc("uWeather"),
                 look: p.loc("uWeatherLook"),
@@ -198,6 +205,8 @@ impl Locs {
                 cache: p.loc("uWxCache"),
                 run: p.loc("uWxRun"),
                 track_bounds: p.loc("uTrackBounds"),
+                snow_energy: p.loc("uSnowEnergy"),
+                track_far: p.loc("uTrackFar"),
             },
             cover_esm: p.loc("uCoverEsmP"),
             wx_map_xf: p.loc("uWxMapXf"),
@@ -267,6 +276,7 @@ impl Locs {
         b.vec2(self.decal_z, l.decal_z);
         b.vec2(self.light_occ, l.light_occ);
         b.vec4(self.material, l.material);
+        b.f32(self.head_skin, l.head_skin);
         self.weather.write(b, l);
         b.vec4(self.cover_esm, l.cover_esm);
         b.vec4(self.wx_map_xf, l.wx_map_xf);
@@ -295,6 +305,8 @@ impl WeatherLocs {
         b.f32(self.cache, l.wx_cache);
         b.vec4(self.run, l.wx_run);
         b.vec4(self.track_bounds, l.track_bounds);
+        b.f32(self.snow_energy, l.snow_energy);
+        b.f32(self.track_far, l.track_far);
     }
 }
 

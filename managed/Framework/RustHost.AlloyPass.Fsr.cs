@@ -55,6 +55,8 @@ public static unsafe partial class RustHost
     internal static extern byte cxrs_alloy_fsr_take_reset(ulong epoch);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void cxrs_alloy_fsr_revoke();
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void cxrs_alloy_fsr_release(nint dev);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl), SuppressGCTransition]
     internal static extern float cxrs_alloy_fsr_frame_ms(byte ready, float deltaS);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl), SuppressGCTransition]

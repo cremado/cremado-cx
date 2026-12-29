@@ -15,6 +15,7 @@
 pub mod content_pool;
 pub mod content_programs;
 pub mod content_stage;
+mod fade;
 mod inline_lighting;
 pub mod renderer_contract;
 pub mod types;
@@ -23,6 +24,7 @@ pub mod world_impulses;
 
 pub use content_programs::*;
 pub use content_stage::*;
+pub use fade::ac_drops_fade;
 pub use renderer_contract::*;
 pub use types::*;
 pub use vanilla_shader::*;

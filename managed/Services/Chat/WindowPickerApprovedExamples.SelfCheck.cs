@@ -6,7 +6,8 @@ using static CX.Services.Chat.ChatExamplesKit;
 namespace CX.Services.Chat;
 
 /// <summary>The settings panel's window list: approved examples E30-E32 and E34. Oracle: the window names and the windows each
-/// panel edits, written by hand; a pick goes through the shell's own focus move, which every later press then edits.</summary>
+/// panel edits, written by hand; a pick goes through the shell's own focus move, which every later press then edits. E31's
+/// click lands at 700,510 on Window 2's tab bar, the 28 px band atop its 500,500 rect.</summary>
 internal static class WindowPickerApprovedExamples
 {
     internal static void SelfCheck(ExtenderLog log)
@@ -50,8 +51,8 @@ internal static class WindowPickerApprovedExamples
             s.Reset();
             check.Expect(row != null && !second.ClickThrough && layout.WindowAt(700, 650) == 1, "E31 unticked from Main's list, Window 2 takes the pointer again");
             check.Expect(TabBar(Build(second, Atlas(), false, hover: true), 500, 500), "E31 pointing at it shows its tab bar");
-            check.Expect(second.MouseDown(700, 650), "E31 a click on it lands on the window");
-            second.MouseUp(700, 650);
+            check.Expect(second.MouseDown(700, 510), "E31 a click on its tab bar lands on the window");
+            second.MouseUp(700, 510);
         }
 
         // Given the settings panel switched from Main to Window 2 through the window list

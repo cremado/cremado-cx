@@ -238,6 +238,7 @@ pub fn state(f: &FluidFxFrame) -> PipeState {
         blend: b,
         targets,
         alpha_to_coverage: 0,
+        fragment_size: 0,
         prewarmed: 0,
     }
 }

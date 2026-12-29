@@ -58,7 +58,7 @@ internal static unsafe class VoiceMenu
         {
             Focusable = false,
             CapturesPointer = true,
-            RaiseAboveNui = static () => ChatService.MainWindow?.AboveNui ?? false,
+            RaiseAboveNui = static () => ChatService.MainWindow?.OnTop ?? false,
             DrawContent = Draw,
             OnMouseButton = static (down, button, x, y) => button == UiInputService.SdlButtonLeft
                                                            && (down ? S.Panel.Press(x, y) : S.Panel.Release(x, y)),

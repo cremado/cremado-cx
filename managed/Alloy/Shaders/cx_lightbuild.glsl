@@ -20,6 +20,9 @@ uniform int uLightCount;
 uniform float uReach;
 // CX-188 budget: x = light.floor, y = the lit stage's master gain (uFalloff.x) -- the two terms of ReachCut
 uniform vec2 uLightFloor;
+// light.carrycap on the curve uLightFloor.y scales (the lit stage's uCarry.x): the ceiling a carried light's floor
+// importance takes; 0 = none
+uniform float uLightCarry;
 // light.fardist: camera distance past which a light's effective sphere is dropped from binning (0 = off)
 uniform float uLightFar;
 uniform int uBinCap;
@@ -42,8 +45,12 @@ const uint CAP = $CAP$u;
 const uint SORT = $SORT$u;
 const int DYNSPH = $DYNSPH$;
 const int CUBES = $CUBES$;
+// the carried bit over every other field of a light record's w (cx_lightfrag's CxLightCarried, AlloyLights.LightCarried)
+const int CX_LIGHT_CARRIED = 8388608;
 // Transient entry flags, stripped before the pass ends: a light index never reaches bit 28.
 const uint FLAG_LIVE = 0x80000000u, FLAG_CULL = 0x40000000u, FLAG_CAND = 0x20000000u, FLAG_VOL = 0x10000000u, IDX_MASK = 0x0fffffffu;
+// ...and, where there are more lights than CAP, an uncapped entry's strength at this froxel (Rank), over a 16-bit index
+const uint RANK_MASK = 0x0fff0000u;
 // float slack on both sides of the bounds: the lit stage measures in world space, this pass in view space
 const float SLACK = 1e-3;
 
@@ -105,9 +112,17 @@ float ReachCut(vec3 col)
 /// light.floor's perceptual cut.
 float ReachR(vec4 pr, vec3 col) { return pr.w * min(uReach, sqrt(ReachCut(col))); }
 
+/// cx_lightfrag's CxCarryCeil, character for character (AlloyLights.CarryCapSelfCheck holds the two together).
+float CxCarryCeil(float att, float cap)
+{
+    float k = cap * 0.5;
+    return cap <= 0.0 || att <= k ? att : k + k * (1.0 - exp(-(att - k) / k));
+}
+
 // cx_lightfrag's CxLightImportance at squared distance dd: non-increasing in dd, so the nearest point of a
-// box bounds it from above over the box and the farthest point from below.
-float Importance(vec4 pr, vec3 col, float dd, vec2 at)
+// box bounds it from above over the box and the farthest point from below. `carried` puts a carried light
+// under its ceiling, as the lit stage's reference does; false keeps the uncapped curve, a bound on both.
+float Importance(vec4 pr, vec3 col, float dd, vec2 at, bool carried)
 {
     float f2 = dd / max(pr.w * pr.w, 1e-8);
     if (f2 >= 1.0) return 0.0;
@@ -118,7 +133,9 @@ float Importance(vec4 pr, vec3 col, float dd, vec2 at)
         if (f2 > r2) return 0.0;
         fade *= min((r2 - f2) / (r2 * 0.3), 1.0);
     }
-    return fade / (at.x + at.y * f2) * dot(abs(col), vec3(0.299, 0.587, 0.114));
+    float v = fade / (at.x + at.y * f2);
+    if (carried) v = CxCarryCeil(uLightFloor.y * v, uLightCarry) / max(uLightFloor.y, 1e-8);
+    return v * dot(abs(col), vec3(0.299, 0.587, 0.114));
 }
 
 // cx_vanenv_f's CxVisionLight term for one light, also non-increasing in dd: that walk is a max with no
@@ -154,6 +171,21 @@ uint PartitionOut(uint base, uint a, uint b, uint flag)
     return m;
 }
 
+// A strength as an entry carries it: the float's exponent and top four mantissa bits, so ranks order as strengths do.
+uint Rank(float s) { return s > 0.0 ? floatBitsToUint(s) >> 19u << 16u : 0u; }
+
+// Where a full list's weakest entry sits, by the ranks its entries carry.
+uint Weakest(uint base)
+{
+    uint at = 0u, lowest = uClIdx[base] & RANK_MASK;
+    for (uint k = 1u; k < CAP; k++)
+    {
+        uint r = uClIdx[base + k] & RANK_MASK;
+        if (r < lowest) { at = k; lowest = r; }
+    }
+    return at;
+}
+
 void main()
 {
     if (gl_LocalInvocationIndex < 3u) sTally[gl_LocalInvocationIndex] = 0u;
@@ -172,6 +204,15 @@ void main()
     uint K = uBinCap <= 0 ? CAP : min(uint(uBinCap), SORT);
     float sc[SORT];
     bool full = false;
+    // A capped froxel fills two runs: its K strongest lamps, then up to K of the light volume's, which come last in the
+    // light order, as far as the list has room. A walk that reads the volume steps over those, so among the first K
+    // they would only push lamps out.
+    uint run = 0u;
+    bool volRun = false;
+    // An uncapped froxel leaves lights out only when more than CAP reach it. The table is sorted by the strength where
+    // the player stands, so what stays is chosen by the strength here.
+    bool ranked = uBinCap <= 0 && uint(uLightCount) > CAP && uLightCount <= 65536;
+    uint idxMask = ranked ? 0xffffu : IDX_MASK, weakest = CAP;
 
     if (act)
     {
@@ -265,35 +306,49 @@ void main()
                 vec4 cs = sLColW[j];
                 int i = baseL + j;
                 int w = int(cs.w);
+                if (w >= CX_LIGHT_CARRIED / 2) w -= CX_LIGHT_CARRIED;   // a carried light bins as any other: its slot and static fields lie under the bit
                 int set = (w - 128) / 512 - 1;
                 bool live = w < 128 || hotOn && HotReach(w - 256 - 512 * (set + 1), pr.xyz, fcw, fr);
                 uint entry = uint(i) | (live ? FLAG_LIVE : 0u) | FLAG_CAND | (uVolLive > 0 && i >= uVolLive - 1 ? FLAG_VOL : 0u);
+                float f2 = dd / (pr.w * pr.w);
+                float s = (1.0 - f2) / (at.x + at.y * f2) * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114));
                 if (uBinCap <= 0)
                 {
-                    if (n >= CAP) { dropped = 1u; full = true; break; }
+                    if (ranked) entry |= Rank(s);
+                    if (n >= CAP)
+                    {
+                        dropped = 1u;
+                        if (!ranked) { full = true; break; }
+                        if (weakest == CAP) weakest = Weakest(base);
+                        if ((entry & RANK_MASK) > (uClIdx[base + weakest] & RANK_MASK))
+                        {
+                            uClIdx[base + weakest] = entry;
+                            weakest = Weakest(base);
+                        }
+                        continue;
+                    }
                     uClIdx[base + n] = entry;
                     n++;
                     if (bound)
                     {
                         vec3 fv = max(abs(e - plo), abs(e - phi));
                         float df = dot(fv, fv);
-                        floorI = max(floorI, Importance(pr, cs.rgb, df, at));
+                        floorI = max(floorI, Importance(pr, cs.rgb, df, at, int(cs.w) >= CX_LIGHT_CARRIED / 2));
                         floorV = max(floorV, Vision(pr, cs.rgb, df, at));
                     }
                     continue;
                 }
-                float f2 = dd / (pr.w * pr.w);
-                float s = (1.0 - f2) / (at.x + at.y * f2) * dot(abs(cs.rgb), vec3(0.299, 0.587, 0.114));
-                uint kSlot;
-                if (n < K) kSlot = n++;
-                else if (s > sc[K - 1u]) { kSlot = K - 1u; dropped = 1u; }
+                if ((entry & FLAG_VOL) != 0u && !volRun) { volRun = true; run = n; K = min(K, CAP - n); }
+                uint top = base + run, kSlot = n - run;
+                if (kSlot < K) n++;
+                else if (K > 0u && s > sc[K - 1u]) { kSlot = K - 1u; dropped = 1u; }
                 else { dropped = 1u; continue; }
                 while (kSlot > 0u && sc[kSlot - 1u] < s)
                 {
-                    sc[kSlot] = sc[kSlot - 1u]; uClIdx[base + kSlot] = uClIdx[base + kSlot - 1u];
+                    sc[kSlot] = sc[kSlot - 1u]; uClIdx[top + kSlot] = uClIdx[top + kSlot - 1u];
                     kSlot--;
                 }
-                sc[kSlot] = s; uClIdx[base + kSlot] = entry;
+                sc[kSlot] = s; uClIdx[top + kSlot] = entry;
             }
         }
         barrier();
@@ -308,13 +363,13 @@ void main()
             for (uint k = 0u; k < n; k++)
             {
                 uint entry = uClIdx[base + k];
-                uint li = entry & IDX_MASK;
+                uint li = entry & idxMask;
                 vec4 pr = uLights[li * 2u];
                 vec4 cs = uLights[li * 2u + 1u];
                 vec3 e = (uView * vec4(pr.xyz, 1.0)).xyz;
                 vec3 nv = e - clamp(e, plo, phi);
                 float dn = dot(nv, nv);
-                float u = Importance(pr, cs.rgb, dn, at) * (1.0 + SLACK);
+                float u = Importance(pr, cs.rgb, dn, at, false) * (1.0 + SLACK);
                 float uv = Vision(pr, cs.rgb, dn, at) * (1.0 + SLACK);
                 if (u < floorI) entry &= ~FLAG_CAND;
                 if (u <= uRel.x * floorI && (uv < floorV || uv <= 0.0)) entry |= FLAG_CULL;
@@ -344,7 +399,7 @@ void main()
             volCand = min(liveCand - PartitionOut(base, 0u, liveCand, FLAG_VOL), 255u);
             volRest = min(live - PartitionOut(base, liveCand, live, FLAG_VOL), 255u);
         }
-        for (uint k = 0u; k < n; k++) uClIdx[base + k] &= IDX_MASK;
+        for (uint k = 0u; k < n; k++) uClIdx[base + k] &= idxMask;
 
         uClCount[id * 3u] = n | (live << 16u);
         uClCount[id * 3u + 1u] = liveCand << 16u | volRest << 8u | volCand;

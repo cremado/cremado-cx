@@ -64,12 +64,12 @@ internal static class StoreKnobs
         G.Section("Selling");
         QuickSell = G.Dropdown("quicksell", "Inventory quick-sell",
             new[] { QuickSellShiftRight, QuickSellShiftLeft, QuickSellCtrlLeft, QuickSellClick, QuickSellOff },
-            QuickSellShiftRight,
+            QuickSellOff,
             new[] { "Shift + Right-click", "Shift + Left-click", "Ctrl + Left-click", "Single Left-click", "Off" },
             help: "Shortcut to sell an item straight to an open merchant without dragging or using the radial menu. Works in both the stock inventory and CX inventory, including open bags.",
             changed: StoreService.SyncModes).AllowServer();
-        MultiSell = G.Toggle("multisell", "Shift+Left-click to sell multiple", true,
-            help: "Hold Shift and left-click a stacked item while a merchant store is open (or Shift+Right-click if quick-sell uses Shift+Left-click) to open a quantity picker and sell part or all of the stack.").AllowServer();
+        MultiSell = G.Toggle("multisell", "Shift+Left-click to sell multiple", false,
+            help: "Hold Shift and left-click a stacked item while a merchant store is open (or Shift+Right-click if quick-sell uses Shift+Left-click) to open a quantity picker and sell part or all of the stack. Off by default here: with the game's own inventory it can sell another item of the same kind, and a part split off a stack drops to the ground when the backpack is full.").AllowServer();
         GuardEquipped = G.Toggle("guardequipped", "Protect equipped items from quick-sell", true,
             help: "Prevents quick-sell and bulk-sell shortcuts from selling worn equipment so you never accidentally sell your gear.").AllowServer();
         Tooltips = G.Toggle("tooltips", "Show sell prices in inventory tooltips", true,

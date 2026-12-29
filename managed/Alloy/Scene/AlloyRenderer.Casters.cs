@@ -149,6 +149,44 @@ public sealed unsafe partial class AlloyRenderer
     }
     internal static bool CastOk(int slot) => _castOk[slot];
 
+    /// <summary>The caster views a slot's admission leaves out, beside <see cref="_castOk"/>: 0 for every view, else
+    /// <see cref="CasterGather.ViewNoShadow"/> (the cover alone) or <see cref="CasterGather.ViewNoCover"/> (the shadows alone).</summary>
+    private static readonly byte[] _castView = new byte[MaxOwned];
+
+    /// <summary>Publish the slot's views. A change is a touch, so the standing list's refresh restages the entry's set word.</summary>
+    private static void SetCastView(int i, byte view)
+    {
+        if (_castView[i] == view) return;
+        _castView[i] = view;
+        NoteCasterTouched(i);
+    }
+
+    /// <summary><see cref="SetCastView"/> from the fold, ahead of the colour build: the touch is appended, so the previous
+    /// build's list stays whole for the shadow bracket (<see cref="AppendCasterTouched"/>).</summary>
+    private static void SetCastViewFold(int i, byte view)
+    {
+        if (_castView[i] == view) return;
+        _castView[i] = view;
+        AppendCasterTouched(i);
+    }
+    internal static byte CastView(int slot) => _castView[slot];
+
+    /// <summary><c>weather.coverall</c>: the views a slot leaves out when the shadows' admission (<paramref name="meshCasts"/>,
+    /// <c>shadow.meshflags</c>) and the cover's (<paramref name="coverCasts"/>, v0.14.0's rule) disagree.</summary>
+    internal static byte CastViewOf(bool meshCasts, bool coverCasts)
+        => meshCasts == coverCasts ? (byte)0 : meshCasts ? CasterGather.ViewNoCover : CasterGather.ViewNoShadow;
+
+    /// <summary>A part's cast admission and <paramref name="view"/>, the views it leaves out. <paramref name="meshCasts"/> is the
+    /// shadows' whole rule, object flag included; under <paramref name="coverAll"/> the cover's rule is v0.14.0's: the object's
+    /// flag and no hidden cast-only mesh, and never for the cover alone a <paramref name="mover"/> (a creature's or a skinned part,
+    /// always dynamic, which the cover's still half never draws). A part either rule admits is admitted.</summary>
+    internal static bool CastAdmits(bool objCasts, bool meshCasts, bool castOnly, bool mover, bool coverAll, out byte view)
+    {
+        bool coverCasts = coverAll && objCasts && !castOnly && (meshCasts || !mover);
+        view = coverAll ? CastViewOf(meshCasts, coverCasts) : (byte)0;
+        return meshCasts || coverCasts;
+    }
+
     /// <summary>Cold diagnostic: what a caster slot IS -- its DB object's model, flags, scene (and whether that
     /// scene is a world one), position and the stored caster sphere.</summary>
     internal static string DescribeCasterSlot(int slot)
@@ -179,6 +217,8 @@ public sealed unsafe partial class AlloyRenderer
     }
     /// <summary>Off-device only: the caster self-check seeds admission for its synthetic slots.</summary>
     internal static void SelfCheckCastOk(int slot, bool ok) => _castOk[slot] = ok;
+    /// <summary>Off-device only: seeds a slot's place in the bone palette (0 and up reads as posed) and returns the one it had.</summary>
+    internal static int SelfCheckBone(int slot, int bone) { int was = _oBone[slot]; _oBone[slot] = bone; return was; }
     /// <summary>Off-device only: seeds a slot's stored caster sphere, which the vanish sweep reads as a
     /// departing caster's last known bounds.</summary>
     internal static void SelfCheckCasterSphere(int slot, float cx, float cy, float cz, float r)
@@ -448,5 +488,36 @@ public sealed unsafe partial class AlloyRenderer
         // CX-120 (R1-35): a DB slot's live matrix is its column -- there is nothing to compose and the
         // _oTri below is a sentinel that would fault if this diagnostic dereferenced it.
         live = _oDbPart[slot] >= 0 ? SceneDb.PartWorld[_oDbPart[slot]].Translation : Vector3.Zero;
+    }
+
+    /// <summary><c>shadow.dynlog</c>: how a caster slot's part casts: drawn as it stands, hidden from the camera by
+    /// its own fade or keyhole (a roof's ramp, a door, the dissolve round the player) while it casts on (shadow.fadecast
+    /// off), faded under 1 by the game (it casts dithered at its alpha), or a shadow-only mesh (render 0), which casts and
+    /// is never drawn. The first that holds, in that order from the last.</summary>
+    internal const int CastWhyDrawn = 0, CastWhyHidden = 1, CastWhyFaded = 2, CastWhyRender0 = 3;
+
+    /// <summary><see cref="CastWhyDrawn"/> and its siblings for ownership slot <paramref name="slot"/>; drawn for a
+    /// slot with no live part. Array reads only.</summary>
+    internal static int SlotCastWhy(int slot)
+    {
+        if ((uint)slot >= (uint)_oDbPart.Length) return CastWhyDrawn;
+        int part = _oDbPart[slot], recipe = _oDbRecipe[slot];
+        if (part < 0 || !SceneDb.Parts.LiveAt(part)) return CastWhyDrawn;
+        if (recipe >= 0 && (DrawRecipe.Flags(recipe) & RecipeFlag.CastOnly) != 0) return CastWhyRender0;
+        if (SceneDb.PartDissolve[part] < 1f || SceneDb.PartFade[part] < 1f) return CastWhyHidden;
+        return _castFaded[slot] ? CastWhyFaded : CastWhyDrawn;
+    }
+
+    /// <summary>The object ownership slot <paramref name="slot"/>'s part belongs to, as a <c>SceneDb</c> object index:
+    /// its creature's where it hangs on one (a weapon, a hat, a cloak), else its own; -1 for a slot with no live part.</summary>
+    internal static int SlotObj(int slot)
+    {
+        if ((uint)slot >= (uint)_oDbPart.Length) return -1;
+        int part = _oDbPart[slot];
+        if (part < 0 || !SceneDb.Parts.LiveAt(part)) return -1;
+        int c = CreatureObj(slot);
+        if (c >= 0) return c;
+        DbId o = SceneDb.PartObj[part];
+        return SceneDb.Objects.Valid(o) ? o.Index : -1;
     }
 }

@@ -31,10 +31,17 @@ internal static unsafe partial class CasterGatherVk
         public bool Checked;
         /// <summary>The stages did not build or the on-device check disagreed: the bake stands down, loudly.</summary>
         public bool Failed;
+        /// <summary>A recording that carried caster bounds, or source records, never ran (a bracket the colour frame did
+        /// not append): Rust counts them as sent, so the next send of each goes whole.</summary>
+        public bool SpheresLost, SourceLost;
         public RustAlloyGatherView View;
     }
 
     private static GatherVkState _s = new();
+
+    /// <summary>The two losses, cached: a list's done-work takes no allocation.</summary>
+    private static readonly Action<int, bool> _spheresLost = static (_, ran) => _s.SpheresLost |= !ran,
+                                              _sourceLost = static (_, ran) => _s.SourceLost |= !ran;
 
     /// <summary>Room for the fixture's uploads and dispatches; the frame's own list is the bracket's.</summary>
     private const int ArenaBytes = 8192;
@@ -170,8 +177,10 @@ internal static unsafe partial class CasterGatherVk
         if (slots <= 0) return;
         Adopt(vk);
         var a = Args(RustHost.GatherOpSpheres, slots);
-        if (full) a.Flags = RustHost.GatherFull;
-        Run(vk, cl, a, cast, (long)slots * sizeof(Sphere), dirty, out _);
+        if (full || _s.SpheresLost) a.Flags = RustHost.GatherFull;
+        if (!Run(vk, cl, a, cast, (long)slots * sizeof(Sphere), dirty, out _)) return;
+        _s.SpheresLost = false;
+        cl.WhenDone(_spheresLost, 0);
     }
 
     /// <summary>There is a published colour-cull generation to bind. A generation SHORTER than this frame's
@@ -197,9 +206,14 @@ internal static unsafe partial class CasterGatherVk
         var a = Args(RustHost.GatherOpBegin, drawN);
         a.Groups = groups;
         a.AppendFrom = appendFrom;
-        if (full) a.Flags = RustHost.GatherFull;
+        if (full || _s.SourceLost) a.Flags = RustHost.GatherFull;
         bool ok = Run(vk, cl, a, src, (long)Math.Max(drawN, 0) * sizeof(CasterSrcRec), dirtyRecs, out var o);
-        if (o.Upload == RustHost.GatherUploadSent) CasterGather.Uploads++;
+        if (o.Upload == RustHost.GatherUploadSent)
+        {
+            CasterGather.Uploads++;
+            _s.SourceLost = false;
+            cl.WhenDone(_sourceLost, 0);
+        }
         else if (o.Upload == RustHost.GatherUploadSkipped) CasterGather.UploadsSkipped++;
         return ok;
     }

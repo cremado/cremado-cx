@@ -67,15 +67,36 @@ public sealed class ChatLayout
         return (uint)fi < (uint)w.Length && w[fi].HasSendable && !w[fi].ClickThrough ? fi : -1;
     }
 
-    /// <summary>Index of the topmost window that takes the pointer at the point, or -1: the focused window (drawn
-    /// last) first, then the rest in reverse draw order.</summary>
-    public int WindowAt(float x, float y)
+    /// <summary>Index of the topmost window that takes the pointer at the point, or -1: windows drawn above NUI first,
+    /// then the rest, each side focused first then in reverse draw order. The window a wheel notch scrolls.</summary>
+    public int WindowAt(float x, float y) => TopAt(_windows, _focusedIndex, x, y);
+
+    /// <summary>Index of the window a left press at the point goes to, or -1 for the game: the focused window where it
+    /// takes the press (its strip and channel list reach past its frame), else the topmost window whose frame holds the
+    /// point, when it takes the press there. The empty background of the window on top leaves the press to the game.</summary>
+    public int PressAt(float x, float y) => PressAt(_windows, _focusedIndex, x, y);
+
+    /// <summary><see cref="PressAt(float, float)"/> over the snapshot <paramref name="w"/>, with <paramref name="fi"/> focused.</summary>
+    internal static int PressAt(ChatWindow[] w, int fi, float x, float y)
     {
-        ChatWindow[] w = _windows;
-        int fi = _focusedIndex;
-        if ((uint)fi < (uint)w.Length && w[fi].TakesPointer(x, y)) return fi;
-        for (int i = w.Length - 1; i >= 0; i--)
-            if (i != fi && w[i].TakesPointer(x, y)) return i;
+        int top = TopAt(w, fi, x, y);
+        // the focused window answers first unless a window drawn above NUI covers it from below NUI
+        bool focusedOnTop = (uint)fi < (uint)w.Length && (top < 0 || top == fi || !w[top].OnTop || w[fi].OnTop);
+        if (focusedOnTop && w[fi].TakesPress(x, y)) return fi;
+        return top >= 0 && top != fi && w[top].TakesPress(x, y) ? top : -1;
+    }
+
+    /// <summary><see cref="WindowAt"/> over the snapshot <paramref name="w"/>, with <paramref name="fi"/> focused: the
+    /// windows drawn above NUI first, as they are drawn over the rest, the focused one first within each side.</summary>
+    private static int TopAt(ChatWindow[] w, int fi, float x, float y)
+    {
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool above = pass == 0;
+            if ((uint)fi < (uint)w.Length && w[fi].OnTop == above && w[fi].TakesPointer(x, y)) return fi;
+            for (int i = w.Length - 1; i >= 0; i--)
+                if (i != fi && w[i].OnTop == above && w[i].TakesPointer(x, y)) return i;
+        }
         return -1;
     }
 

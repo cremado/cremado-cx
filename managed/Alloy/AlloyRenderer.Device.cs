@@ -100,7 +100,7 @@ public sealed unsafe partial class AlloyRenderer
     {
         if (_log == null || !_vram.Probed || AlloyDevice.VulkanMade is not VkBackend vk) return "";
         string line = FrameVram(vk) + "; " + TexRegistry.BudgetLine();
-        vk.DeviceLocalBytes(out long usage, out long budget, out _, out _);
+        vk.DeviceLocalBudget(out long usage, out long budget, out _);   // the budget alone: the line above walked the blocks once
         VramLadder.Period(usage >> 20, budget >> 20);
         BeginTexPeriod(vk);
         return line;

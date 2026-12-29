@@ -152,6 +152,45 @@ fn dangly_solvers_resist_nan_inf_zero_edges_and_extreme_dt() {
     }
 }
 
+/// Oracle: a rest pose with no wind, no tilt and no motion stays where it is, so the second step is settled. Into a cell
+/// the part keeps it writes nothing (a sentinel stays); into one it has just taken it writes that pose, the identity here.
+#[test]
+fn dangly_settled_step_writes_its_bones_only_into_a_fresh_cell() {
+    let p = DanglyStepParams {
+        part_world: mat4_identity(),
+        time: 1.0,
+        dt: 1.0 / 60.0,
+        cage: 1.0,
+        omega: 5.0,
+        zeta: 0.2,
+        cone: 1.2,
+        rest_down: Vec3F { x: 0.0, y: 0.0, z: -1.0 },
+        class_id: DANGLY_CLASS_SWAY,
+        shear: 1,
+        ..Default::default()
+    };
+    let rest = [v3_zero(), Vec3F { x: 0.0, y: 0.0, z: -0.5 }];
+    let sentinel = Mat4F { m: [7.0; 16] };
+    let mut hdr = DanglyStateHeader { prev_scale: 1.0, ..Default::default() };
+    let (mut sx, mut sv, mut pub_x, mut targ) = ([v3_zero(); 2], [v3_zero(); 2], [v3_zero(); 2], [v3_zero(); 2]);
+    let mut step = |fresh: u8, bones: &mut [Mat4F]| {
+        hdr.fresh = fresh;
+        dangly_joints_step(
+            &p, &rest, &[-1, 0], &[0.0, 0.3], &[], &[], &[-1, 1],
+            &mut hdr, &mut sx, &mut sv, &mut pub_x, &mut targ,
+            &[], &[], &[], &[], 0, &[], &[], &[], &[], 0,
+            &[], &[], &[], 0, bones,
+        )
+    };
+    assert!(step(0, &mut [sentinel; 2]), "the first step seeds and publishes");
+    let mut kept = [sentinel; 2];
+    assert!(!step(0, &mut kept));
+    assert_eq!(kept, [sentinel; 2]);
+    let mut taken = [sentinel; 2];
+    assert!(!step(1, &mut taken));
+    assert_eq!(taken, [mat4_identity(); 2]);
+}
+
 #[test]
 fn air_places_parsing_precedence_and_epoch_transitions() {
     // Tile count overflow/negative guard

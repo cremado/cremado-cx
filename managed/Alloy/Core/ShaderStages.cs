@@ -104,7 +104,7 @@ internal static class ShaderStages
         (DeferredLights.ShdCs,             Banner + Record),
         (AlloyRenderer.ShdDefSunCs,        Banner + Record),
         (AlloyRenderer.ShdOitFolCs,        Banner),
-        (DeferredShadows.ShdCs,            Banner),
+        (DeferredShadows.ShdCs,            Banner + Record),
         (MoverDebt.ShdCs,                  Banner),
         (MoverDebt.ApplyCs,                Banner),
         (FogVolume.ShdLightCs,             Banner),

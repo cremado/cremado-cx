@@ -138,6 +138,9 @@ public static class HotkeyStore
     public static void SelfCheck(ExtenderLog log)
     {
         var check = new Checker(log);
+        // the lazy load happens here when the cfg is already readable, so its line goes to cx.log and not into the
+        // probe's tap: which of the two comes first is boot timing, not anything this check is about
+        EnsureLoaded(log);
         var heard = new List<string>();
         var ear = new ExtenderLog { Tap = heard.Add };
         string ghost = new string('f', TokenLength);

@@ -45,7 +45,7 @@ internal static partial class GpuGolden
         check.Expect(read.Length > 0, "cx_ownlit_synth declares CxMapOrm");
         if (read.Length == 0) return;
 
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 4)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(3, 4)
             + Declaration(ShaderSource.Get("cx_slotbits.glsl"), "CX_SLOT_AO")
             + $"#define textureGrad(t, p, a, b) vec4({G(MapR)}, {G(MapG)}, {G(MapB)}, 1.0)\n" + read + """
             void main()

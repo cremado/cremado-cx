@@ -4,6 +4,24 @@ uniform samplerCubeArrayShadow uLocalShadow;
 // and the bake reads its one scratch cube. 0 = no cubes to sample (vanilla, no lights, not yet drawn).
 uniform int uLocalCubes;
 uniform float uLocalSoftWorld;   // #674 bake only: the disc is at least this wide in world units (one lightmap texel), else its cube-texel edge aliases against the page
+#ifdef CX_HEADSKIN
+// shadow.headskin (#454): the metres a creature head part's lookups move toward each light, which a stage built with
+// CX_HEADSKIN sets per fragment (cxHeadSkin) off the record's head mark (emi.w -2); 0 elsewhere. Its loose term, uHeadSkin,
+// is declared by that stage's own text and never here: the translator gathers a loose uniform past an #ifdef, which would
+// add it to the block of every stage this library is part of.
+#ifndef CX_HEADSKIN_VAR
+#define CX_HEADSKIN_VAR
+float cxHeadSkin = 0.0;
+#endif
+// The share of the light-to-point offset `d` a head part's compare depth keeps: the point moved cxHeadSkin toward the light
+// along its own ray, never past it; exactly 1 at 0. P60b (the P60 review's b1): only the compare depth takes it. Every gate
+// (the recorded shell, the carrier's band, the dyn page's band), the taps' rays, the bias and the disc read today's distance.
+float CxHeadSkinKeep(vec3 d)
+{
+    float len = length(d);
+    return cxHeadSkin > 0.0 && len > 0.0 ? max(len - cxHeadSkin, 0.0) / len : 1.0;
+}
+#endif
 
 // #305: the DYNAMIC pool -- movers only, re-baked every frame at reduced resolution, composed with
 // the static cube by min(): depth visibility is a min-of-blockers, so the two arrays compose exactly
@@ -192,6 +210,34 @@ float CxPenumbra(samplerCubeArray raw, float layer, vec3 d, vec3 u1, vec3 v1,
     return clamp((m - mb) / mb * src / texel, 0.0, uLocalSoft.x);
 }
 
+// #476: the moving-caster page's own disc. That page (shadow.dynsize, 256 by default) is coarser than the static
+// cube, and a creature's shadow on itself comes off it alone; read through one hardware tap -- the record's filter
+// never widened it, and the live one stood down under CX_LOCAL_DISC_MIN at contact -- its texels drew as stair-step
+// wedges along a hat brim's shadow on the band under it, which crawled as the page re-baked under the idle animation.
+// `vd` is that tap, kept as the disc's centre; `rWorld` is the radius the caller's filter wants, floored here at
+// CX_LOCAL_DYN_DISC_MIN of the page's own texels at distance `m`. A disc under #326's pixel budget on screen
+// (uLocalSoft.z) changes nothing a viewer can see and leaves the tap; softness 0 (sharp edges, fastest) leaves it too.
+// Each tap compares against the receiver's plane (CxTapDist) from `cm`, the distance the centre compared at.
+// shadow.dynsoft 0 (uMoverSoft 0, and every self-filled block) never comes here: the page is read as upstream reads it.
+const float CX_LOCAL_DYN_DISC_MIN = 1.0;
+float CxLocalDynSoft(float vd, vec3 d, vec3 u1, vec3 v1, vec3 N, float slope, float pg, float m, float cm, float near, float far,
+                     float rWorld, float viewDepth, float rot, int taps)
+{
+    float r = max(rWorld, CX_LOCAL_DYN_DISC_MIN * 2.0 * m / float(textureSize(uLocalDynShadow, 0).x));
+    if (taps <= 0 || uLocalSoft.x <= 0.0 || (uLocalSoft.z > 0.0 && r < viewDepth * uLocalSoft.z)) return vd;
+    mat2 disc = CxSpin(taps, rot, r);
+    vec2 dir = vec2(1.0, 0.0);
+    for (int i = 0; i < taps; i++)
+    {
+        vec2 o = disc * (sqrt(float(i) + 0.5) * dir);
+        dir = CxVogelTurn(dir);
+        vec3 dt = d + u1 * o.x + v1 * o.y;
+        float mt = CxTapDist(dt, d, CxShadowPlaneN(N), cm, CX_LOCAL_BIAS * (1.0 + slope), near);
+        vd += texture(uLocalDynShadow, vec4(dt, pg - 1.0), far / (far - near) * (1.0 - near / mt));
+    }
+    return vd / float(taps + 1);
+}
+
 // Visibility of world point `worldPos` from the light in cube slot `slot`, 0 (shadowed) .. 1 (lit).
 // The reference depth is the exact inverse of ShadowMath.LinearizeFaceDepth: for a 90deg face fitted
 // to [near, far], the window depth stored at major-axis distance m is far/(far-near) * (1 - near/m).
@@ -205,6 +251,9 @@ float CxLocalShadowQ(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onMove
     vec4 L = uLocalLight[slot];
     float far = L.w, near = uLocalPlane.x;
     vec3 d = worldPos - L.xyz;
+#ifdef CX_HEADSKIN
+    float keep = CxHeadSkinKeep(d);
+#endif
     float m = max(max(abs(d.x), abs(d.y)), abs(d.z));
     float pg = uLocalDynPage[slot];
 #if defined(CX_LOCAL_NO_DYN) || defined(CX_LIGHT_LITE)
@@ -243,6 +292,19 @@ float CxLocalShadowQ(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onMove
     // the still cube's own distance: a point inside its near plane compares as lit
     float ms = max(m, near);
     float ref = far / (far - near) * (1.0 - near / ms), dref = far / (far - dnear) * (1.0 - dnear / m);
+    // what the taps compare from: the still cube's distance and the moving page's
+    float cs = ms, cm = m;
+#ifdef CX_HEADSKIN
+    // shadow.headskin: a head part compares from that far toward the light; m and ms, which the dyn band, the searches and
+    // the discs read, stay today's
+    if (keep < 1.0)
+    {
+        cm = clamp(max(max(abs(d.x), abs(d.y)), abs(d.z)) * keep - CX_LOCAL_BIAS * (1.0 + slope), dnear, far);
+        cs = max(cm, near);
+        ref = far / (far - near) * (1.0 - near / cs);
+        dref = far / (far - dnear) * (1.0 - dnear / cm);
+    }
+#endif
     float vs = texture(uLocalShadow, vec4(d, float(slot)), ref);
     // #308 follow-up: the dyn tap stands down for a CREATURE fragment inside the carrier band --
     // see CX_LOCAL_DYN_NEAR. Ground and static receivers pass onMover 0 and are never gated.
@@ -305,21 +367,32 @@ float CxLocalShadowQ(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onMove
                 float mt = clamp(max(max(abs(dt.x), abs(dt.y)), abs(dt.z)) * s - CX_LOCAL_BIAS * (1.0 + slope), near, far);
                 rt = far / (far - near) * (1.0 - near / mt);
             }
-            else rt = far / (far - near) * (1.0 - near / CxTapDist(dt, d, CxShadowPlaneN(N), ms, CX_LOCAL_BIAS * (1.0 + slope), near));
+            else rt = far / (far - near) * (1.0 - near / CxTapDist(dt, d, CxShadowPlaneN(N), cs, CX_LOCAL_BIAS * (1.0 + slope), near));
             vs += texture(uLocalShadow, vec4(dt, float(slot)), rt);
         }
         vs /= float(taps + 1);
     }
-    if (dyn && rd >= CX_LOCAL_DISC_MIN)
+    // #476 (shadow.dynsoft): the page's disc at its own estimate, floored at a texel of the page rather than standing down
+    // under CX_LOCAL_DISC_MIN, where a creature's contact shadow on itself kept the bare tap. A search that found no blocker
+    // at all (rd 0) keeps the tap: no mover's shadow reaches this fragment for a disc inside its ring to find. So does a
+    // disc under #326's pixel budget on screen.
+    float rw = dtex * rd;
+    bool ddisc = rd >= CX_LOCAL_DISC_MIN;
+    if (uMoverSoft > 0.5)
     {
-        mat2 disc = CxSpin(taps, rot, dtex * rd);
+        rw = max(rw, CX_LOCAL_DYN_DISC_MIN * dtex);
+        ddisc = rd > 0.0 && !(uLocalSoft.z > 0.0 && rw < viewDepth * uLocalSoft.z);
+    }
+    if (dyn && ddisc)
+    {
+        mat2 disc = CxSpin(taps, rot, rw);
         vec2 dir = vec2(1.0, 0.0);
         for (int i = 0; i < taps; i++)
         {
             vec2 o = disc * (sqrt(float(i) + 0.5) * dir);
             dir = CxVogelTurn(dir);
             vec3 dt = d + u1 * o.x + v1 * o.y;
-            float mt = CxTapDist(dt, d, CxShadowPlaneN(N), m, CX_LOCAL_BIAS * (1.0 + slope), dnear);
+            float mt = CxTapDist(dt, d, CxShadowPlaneN(N), cm, CX_LOCAL_BIAS * (1.0 + slope), dnear);
             vd += texture(uLocalDynShadow, vec4(dt, pg - 1.0), far / (far - dnear) * (1.0 - dnear / mt));
         }
         vd /= float(taps + 1);
@@ -371,9 +444,19 @@ float CxLocalBakedVis(int slot, vec3 worldPos, vec3 N, float ndlRaw, float lmTex
     return vs / float(taps + 1);
 }
 
+// #487 (shadow.dynsoft): the soft mover read's disc rotation, in turns. Negative, as every stage leaves it, spins the disc by
+// CxShadowNoise and the taa phase as the live filter's does; the mover debt sets it per texel to one of four rotations
+// interleaved over 2x2 of its half-resolution texels, which cx_moverapply's bilinear upsample blends.
+float cxMoverRot = -1.0;
+
 // CX-56: the MOVERS' visibility alone from the light in `slot` -- its dyn page, no static map, unfaded;
 // 1.0 where the light holds no page. `soft` = a 4-tap disc one dyn texel wide (a baked receiver has no
 // static cube to min() it against, so the lone hardware tap shows its texel); false = the centre tap.
+// #487 (shadow.dynsoft, uMoverSoft): `soft` reads the page as the live filter reads it (#476): the page's own blocker search
+// sizes a Vogel disc, up to shadow.soft of its texels and floored at one, so contact stays hard and the shadow widens with
+// the gap behind its caster; a search that finds no mover keeps the tap, as does one whose every read finds one. The
+// 4-tap box was a penumbra one coarse texel wide whatever the distances: a boar's shadow on a desk two metres from a
+// candle drew as the page's ragged steps (Issues Log #487). No raw view, no taps or no softness keeps the box.
 float CxMoverVisQ(int slot, vec3 worldPos, vec3 N, float ndlRaw, bool soft)
 {
     if (uLocalCubes <= 0 || slot < 0 || slot >= uLocalCubes) return 1.0;
@@ -392,6 +475,18 @@ float CxMoverVisQ(int slot, vec3 worldPos, vec3 N, float ndlRaw, bool soft)
     float ref = far / (far - near) * (1.0 - near / m);
     if (!soft) return texture(uLocalDynShadow, vec4(d, pg - 1.0), ref);
     vec3 axis = abs(d.x) < 0.9 * m ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    int taps = min(int(uLocalPcss.z), CX_VOGEL_MAX);
+    if (uMoverSoft > 0.5 && uLocalPcss.x > 0.0 && uLocalSoft.x > 0.0 && taps > 0)
+    {
+        vec3 su = normalize(cross(axis, d)), sv = normalize(cross(d, su));
+        float vd = texture(uLocalDynShadow, vec4(d, pg - 1.0), ref);
+        float md = CxCubeDist(texture(uLocalDynShadowRaw, vec4(d, pg - 1.0)).r, near, far);
+        bool full;
+        float rd = CxPenumbra(uLocalDynShadowRaw, pg - 1.0, d, su, sv, m, md, near, far, t, N, slope, full);
+        if (full || rd <= 0.0) return vd;
+        float rot = cxMoverRot >= 0.0 ? cxMoverRot : fract(CxShadowNoise(worldPos) + uLocalPcss.y);
+        return CxLocalDynSoft(vd, d, su, sv, N, slope, pg, m, m, near, far, t * rd, 0.0, rot, taps);
+    }
     vec3 u1 = normalize(cross(axis, d)) * t, v1 = normalize(cross(d, u1)) * t;
     return 0.25 * (texture(uLocalDynShadow, vec4(d + u1 + v1, pg - 1.0), ref) + texture(uLocalDynShadow, vec4(d - u1 + v1, pg - 1.0), ref)
                  + texture(uLocalDynShadow, vec4(d + u1 - v1, pg - 1.0), ref) + texture(uLocalDynShadow, vec4(d - u1 - v1, pg - 1.0), ref));
@@ -432,6 +527,9 @@ float CxLocalShadowFast(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onM
     vec4 L = uLocalLight[slot];
     float far = L.w, near = uLocalPlane.x;
     vec3 d = worldPos - L.xyz;
+#ifdef CX_HEADSKIN
+    float keep = CxHeadSkinKeep(d);
+#endif
     float m = max(max(abs(d.x), abs(d.y)), abs(d.z));
     float pg = uLocalDynPage[slot];
     float dnear = pg > 0.5 ? CxDynNear(slot) : near;
@@ -448,10 +546,24 @@ float CxLocalShadowFast(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onM
     m = clamp(max(max(abs(d.x), abs(d.y)), abs(d.z)) - CX_LOCAL_BIAS * (1.0 + slope), dnear, far);
     float ms = max(m, near);
     float ref = far / (far - near) * (1.0 - near / ms), dref = far / (far - dnear) * (1.0 - dnear / m);
+    // what the taps compare from: the still cube's distance and the moving page's
+    float cs = ms, cm = m;
+#ifdef CX_HEADSKIN
+    // shadow.headskin: a head part compares from that far toward the light; m and ms, which the dyn band, the searches and
+    // the discs read, stay today's
+    if (keep < 1.0)
+    {
+        cm = clamp(max(max(abs(d.x), abs(d.y)), abs(d.z)) * keep - CX_LOCAL_BIAS * (1.0 + slope), dnear, far);
+        cs = max(cm, near);
+        ref = far / (far - near) * (1.0 - near / cs);
+        dref = far / (far - dnear) * (1.0 - dnear / cm);
+    }
+#endif
     float vs = texture(uLocalShadow, vec4(d, float(slot)), ref);
     bool dyn = pg > 0.5 && !(onMover > 0.5 && m < CX_LOCAL_DYN_NEAR * uLocalSoft.y);
     float vd = dyn ? texture(uLocalDynShadow, vec4(d, pg - 1.0), dref) : 1.0;
-    if (vd <= 0.0) return mix(1.0, 0.0, uLocalFade[slot]);
+    // a dark centre is the answer where the page is one tap; its disc may still find light past the edge
+    if (vd <= 0.0 && uMoverSoft <= 0.5) return mix(1.0, 0.0, uLocalFade[slot]);
     float v = min(vs, vd);
     int taps = min(int(uLocalPcss.z), maxTaps);
     // #326's screen-radius gate and the softness knobs, read exactly as the live filter reads them
@@ -470,7 +582,29 @@ float CxLocalShadowFast(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onM
         // every search read found a blocker: min()'s answer is the hardware tap's already
         if (full) return mix(1.0, v, uLocalFade[slot]);
     }
-    if (rs < CX_LOCAL_DISC_MIN) return mix(1.0, v, uLocalFade[slot]);
+    // #476 (shadow.dynsoft): the dyn page's own disc at the static disc's world radius, where this filter took the page as the
+    // bare hardware tap, which drew a hat's shadow on its band as stair steps. The gate above stands down only where the
+    // static disc (shadow.soft static texels) is under the pixel budget, and a dyn texel is under it there too while
+    // shadow.soft is at least cubesize/dynsize, which every quality rung keeps.
+    // #487: where this lane searches, the page's own search sizes its disc, as the live filter's does: the static search finds
+    // no blocker where only a mover stands, which left the disc at one dyn texel, the page's steps on a creature's shadow
+    // over the ground or a wall. A full search or an empty one keeps the tap.
+    if (dyn && uMoverSoft > 0.5)
+    {
+        float rw = texel * rs;
+        bool tap = false;
+        if (search && uLocalPcss.x > 0.0)
+        {
+            float dtex = 2.0 * m / float(textureSize(uLocalDynShadow, 0).x);
+            float md = CxCubeDist(texture(uLocalDynShadowRaw, vec4(d, pg - 1.0)).r, dnear, far);
+            bool dfull;
+            float rd = CxPenumbra(uLocalDynShadowRaw, pg - 1.0, d, u1, v1, m, md, dnear, far, dtex, N, slope, dfull);
+            tap = dfull || rd <= 0.0;
+            rw = dtex * rd;
+        }
+        if (!tap) vd = CxLocalDynSoft(vd, d, u1, v1, N, slope, pg, m, cm, dnear, far, rw, viewDepth, rot, taps);
+    }
+    if (rs < CX_LOCAL_DISC_MIN) return mix(1.0, min(vs, vd), uLocalFade[slot]);
     mat2 disc = CxSpin(taps, rot, texel * rs);
     vec2 dir = vec2(1.0, 0.0);
     for (int i = 0; i < taps; i++)
@@ -479,7 +613,7 @@ float CxLocalShadowFast(int slot, vec3 worldPos, vec3 N, float ndlRaw, float onM
         dir = CxVogelTurn(dir);
         // against the receiver's plane, as the live disc does (CxTapDist)
         vec3 dt = d + u1 * o.x + v1 * o.y;
-        float mt = CxTapDist(dt, d, CxShadowPlaneN(N), ms, CX_LOCAL_BIAS * (1.0 + slope), near);
+        float mt = CxTapDist(dt, d, CxShadowPlaneN(N), cs, CX_LOCAL_BIAS * (1.0 + slope), near);
         vs += texture(uLocalShadow, vec4(dt, float(slot)), far / (far - near) * (1.0 - near / mt));
     }
     return mix(1.0, min(vs / float(taps + 1), vd), uLocalFade[slot]);
@@ -498,6 +632,9 @@ float CxLocalShadowHardStatic(int slot, vec3 worldPos, vec3 N, float ndlRaw, flo
     vec4 L = uLocalLight[slot];
     float far = L.w, near = uLocalPlane.x;
     vec3 d = worldPos - L.xyz;
+#ifdef CX_HEADSKIN
+    float keep = CxHeadSkinKeep(d);
+#endif
     float m = max(max(abs(d.x), abs(d.y)), abs(d.z));
     if (far <= near || m <= near + CX_LOCAL_BIAS || m >= far) return 1.0;
     if (onMover > 0.5 && m < uLocalSoft.y) return 1.0;
@@ -509,6 +646,10 @@ float CxLocalShadowHardStatic(int slot, vec3 worldPos, vec3 N, float ndlRaw, flo
                        + CX_LOCAL_SLOPE_OFFSET * slope));
     m = clamp(max(max(abs(d.x), abs(d.y)), abs(d.z)) - CX_LOCAL_BIAS * (1.0 + slope), near, far);
     float ref = far / (far - near) * (1.0 - near / m);
+#ifdef CX_HEADSKIN
+    // shadow.headskin: a head part compares from that far toward the light
+    if (keep < 1.0) ref = far / (far - near) * (1.0 - near / clamp(max(max(abs(d.x), abs(d.y)), abs(d.z)) * keep - CX_LOCAL_BIAS * (1.0 + slope), near, far));
+#endif
     float vs = texture(uLocalShadow, vec4(d, float(slot)), ref);
     return mix(1.0, vs, uLocalFade[slot]);
 }

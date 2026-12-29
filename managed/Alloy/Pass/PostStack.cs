@@ -123,7 +123,7 @@ internal static unsafe partial class PostStack
 
     /// <summary>The hosted-chain stage, the one the stack drops and rebuilds on its own.</summary>
     private static readonly Stage _fbpost = Array.Find(_stages, static s => s.Name == "fbpost")!;
-    /// <summary>The taa, sharpen, vibrance and aa stages' places in <see cref="_stages"/>.</summary>
+    /// <summary>The taa, sharpen, vibrance and aa stages' places in <see cref="_stages"/> (gamma's and toon's are the Vulkan half's).</summary>
     private static readonly int TaaAt = Array.FindIndex(_stages, static s => s.Name == "taa"),
                                 SharpenAt = Array.FindIndex(_stages, static s => s.Name == "sharpen"),
                                 VibranceAt = Array.FindIndex(_stages, static s => s.Name == "vibrance"),
@@ -317,6 +317,18 @@ internal static unsafe partial class PostStack
             // The whole point: the same expression as inc_postpr_gam.shd, exponent Gamma/2.2, so a client at
             // 2.2 is the identity and every other value moves the Alloy frame exactly as it moves vanilla's.
             check.Expect(GammaStageFs.Contains("vec3(uGamma / 2.2)"), "gamma is pow(c, g/2.2), the stock stage's exponent");
+            // the resolve folds gamma with the stage's own exponent, then vibrance, after the LUT and ahead of its dither on both
+            // of its exits (post.fold 0 keeps both on their own passes)
+            string rf = PostChain.ResolveFs;
+            int fg = rf.IndexOf("c = pow(max(c, vec3(0.0)), vec3(uGamma / 2.2));", StringComparison.Ordinal);
+            int fv = rf.IndexOf("if (uVibrance != 0.0)", StringComparison.Ordinal);
+            int fo = rf.IndexOf("outc = CxFoldPost(outc);", StringComparison.Ordinal);
+            check.Expect(fg >= 0 && fv > fg
+                      && rf.Contains("CxDither(CxFoldPost(CxApplyLut(raw)), gl_FragCoord.xy, uDither)", StringComparison.Ordinal)
+                      && fo > rf.IndexOf("outc = CxApplyLut(outc);", StringComparison.Ordinal)
+                      && fo < rf.IndexOf("outc = CxDither(outc, gl_FragCoord.xy, uDither);", StringComparison.Ordinal),
+              "the resolve folds gamma then vibrance after the LUT, ahead of the dither on both exits");
+            check.Expect(Post.Fold.Default, "post.fold defaults on: the fold is upstream's default");
             // The option bits are the engine's own, written out here rather than restated from the consts:
             // POSTPROCESSING_GAMMA is 0x10 and POSTPROCESSING_TOON 0x20 (inc_postpr.shd, and the setter's
             // `or $0x20`), so a const that drifted off them fails instead of redefining the question.

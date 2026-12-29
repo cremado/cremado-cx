@@ -63,7 +63,7 @@ public sealed unsafe partial class AlloyRenderer
                 if ((uint)p >= SceneDb.MaxParts || !SceneDb.Parts.LiveAt(p)) continue;
                 if (!SceneDb.PartEnabled[p]) continue;
                 int recipe = SceneDb.PartRecipe[p];
-                if (recipe < 0) continue;
+                if (recipe < 0 || (DrawRecipe.Flags(recipe) & RecipeFlag.CastOnly) != 0) continue;
                 if (_drawN >= MaxOwned || _skyN >= MaxSkyDraws) { staged = -1; break; }
                 int skyRange = DrawRecipe.Range(recipe);
                 if (!MeshArena.Draw(skyRange, 0, out int baseVertex,
@@ -145,6 +145,7 @@ public sealed unsafe partial class AlloyRenderer
                 _skTexMask[_skyN] = texMask;
                 _skMtr[_skyN] = mtr;
                 _skObj[_skyN] = obj.Value;
+                _skPart[_skyN] = p; _skObjAt[_skyN] = o;
                 _skyN++; _drawN = n + 1; staged++;
             }
             // All-owned-or-none, as the engine path is: a role that cannot stage every one of its
@@ -153,7 +154,91 @@ public sealed unsafe partial class AlloyRenderer
             { _dbSkyRefused++; _drawN = _skyFirst; _skyN = 0; SceneFog.EndSky(); return; }
         }
         _dbSkyStaged = _skyN;
+        NoteSkyDome(focus, engineStaged);
         SceneFog.EndSky();
+    }
+
+    /// <summary>The dome this frame's sky parks (post.dlssskymv): its centre, the scene focus (the player), and its radius off its
+    /// own vertices (<see cref="SkyDomeRadius"/>), for the camera field's sky arm. Radius 0 when no sky was staged this frame or
+    /// its parts carry no vertices: the arm then keeps the far-plane point.</summary>
+    internal static Vector4 SkyDome => _skyDome.Seq == _frameSeq ? new Vector4(_skyDome.Centre, _skyDome.R) : default;
+
+    /// <summary>The CX sky engine's radius: it colours by the view's direction alone, so its sky stands at infinity whatever dome it
+    /// is drawn over. Far enough that no step of the eye shows, near enough for the stage's floats.</summary>
+    internal const float SkyDomeFar = 1e6f;
+
+    /// <summary>The dome's terms: its centre and radius, the frame they are for, the staged set the radius was measured on, and
+    /// the distances' scratch.</summary>
+    private sealed class SkyDomeState
+    {
+        public Vector3 Centre;
+        public float R;
+        public int Seq = -1;
+        public long Key = long.MinValue;
+        public float[] Dist = new float[1024];
+        public string? Said;
+    }
+
+    private static SkyDomeState _skyDome = new();
+    /// <summary>Each staged sky draw's part and its object's index (<c>_skObj</c> holds the object's handle), for the dome's
+    /// radius.</summary>
+    private static readonly int[] _skPart = new int[MaxSkyDraws], _skObjAt = new int[MaxSkyDraws];
+
+    /// <summary>The staged sky's dome: its centre this frame, and its radius again whenever the staged parts, their placement or
+    /// their objects' origins changed (a new sky, a cross-fade), said once each time. <paramref name="engine"/>: the CX sky
+    /// engine drew it (<see cref="SkyDomeFar"/>).</summary>
+    private static void NoteSkyDome(Vector3 focus, bool engine)
+    {
+        SkyDomeState s = _skyDome;
+        if (engine)
+        {
+            (s.Centre, s.R, s.Seq, s.Key) = (focus, SkyDomeFar, _frameSeq, long.MinValue);
+            return;
+        }
+        long key = _skyN;
+        for (int i = 0; i < _skyN; i++)
+        {
+            int p = _skPart[i], o = _skObjAt[i];
+            key = key * 31 + HashCode.Combine(p, SceneDb.PartRecipe[p], SceneDb.PartWorld[p], SceneDb.ObjPos[o]);
+        }
+        if (key != s.Key)
+        {
+            s.Key = key;
+            int n = 0;
+            float lo = float.MaxValue, hi = 0f;
+            for (int i = 0; i < _skyN; i++)
+            {
+                int p = _skPart[i], o = _skObjAt[i];
+                if (SceneDb.PartMeshDef[p] is not { } m) continue;
+                Matrix4x4 w = SceneDb.PartWorld[p];
+                Vector3 org = SceneDb.ObjPos[o];
+                foreach (Vector3 v in m.Positions)
+                {
+                    if (n == s.Dist.Length) Array.Resize(ref s.Dist, n * 2);
+                    float d = (Vector3.Transform(v, w) - org).Length();
+                    s.Dist[n++] = d;
+                    lo = MathF.Min(lo, d); hi = MathF.Max(hi, d);
+                }
+            }
+            s.R = SkyDomeRadius(s.Dist.AsSpan(0, n));
+            string line = n == 0 ? $"AlloyRenderer: [db sky] the dome for DLSS's sky motion: its {_skyN} part(s) carry no vertices -- the far-plane point stays"
+                                 : $"AlloyRenderer: [db sky] the dome for DLSS's sky motion: radius {s.R:F1} m about the player, the median of "
+                                   + $"{n} vertices of {_skyN} part(s) from {lo:F1} to {hi:F1} m from where they are parked";
+            // a sky whose parts turn every frame re-measures every frame; its line is said only when it reads otherwise
+            if (line != s.Said) { s.Said = line; _log?.Info(line); }
+        }
+        s.Centre = focus;
+        s.Seq = _frameSeq;
+    }
+
+    /// <summary>A dome's radius from its vertices' distances to where it is parked: their median, so a sun card far out or a
+    /// ring close in does not move it; 0 for none. Sorts <paramref name="d"/>.</summary>
+    internal static float SkyDomeRadius(Span<float> d)
+    {
+        if (d.Length == 0) return 0f;
+        d.Sort();
+        int h = d.Length / 2;
+        return d.Length % 2 == 1 ? d[h] : 0.5f * (d[h - 1] + d[h]);
     }
 
     /// <summary>The hosted program for a sky part's material: 0 for the plain unlit stage (no custom stage),

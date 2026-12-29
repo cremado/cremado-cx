@@ -70,6 +70,50 @@ fn caster_cadence_ladder_and_overflow_safety() {
     assert!(!caster_static_cap_holds(0, 10, true, false, false, 0));
 }
 
+/// `shadow.dyncap` 0, the shipped schedule, against v0.19.0's cap, over 40 lamps that all hold movers, the last of them carried.
+/// Oracle by hand: the 12 nearest and the carried one draw every frame and the other 27 every second one, so a frame draws 26
+/// or 27 pages and none is over one frame late. The cap's 8 a frame leave pages four frames late or more.
+#[test]
+fn an_uncapped_frame_leaves_no_lamps_movers_over_one_frame_late() {
+    const N: usize = 40;
+    let cands: [CasterDynBakeInput; N] = core::array::from_fn(|i| CasterDynBakeInput {
+        rank: i as i32,
+        slot: i as i32,
+        page: i as i32,
+        bake_mask: CASTER_ALL_FACES,
+        forced: u8::from(i == N - 1),
+        valid: 1,
+        _pad0: 0,
+        _pad1: 0,
+    });
+    // the most frames in a row each page went undrawn, and the pages the idlest and the busiest frame drew
+    let run = |cap: i32| {
+        let mut held = [0u8; CASTER_MAX_CUBES];
+        let (mut late, mut worst, mut pages) = ([0i32; N], [0i32; N], (i32::MAX, 0));
+        for f in 0..24 {
+            let mut act = [0u8; N];
+            let baked =
+                caster_select_dyn_bakes(&cands, &held, 12, f, cap, CASTER_DYN_FULL_NEAR, CASTER_DYN_HOLD_MAX, &mut act);
+            pages = (pages.0.min(baked), pages.1.max(baked));
+            for i in 0..N {
+                let drawn = act[i] == DYN_ACT_BAKE;
+                held[i] = if drawn { 0 } else { held[i] + u8::from(act[i] == DYN_ACT_HOLD_BUDGET) };
+                late[i] = if drawn { 0 } else { late[i] + 1 };
+                worst[i] = worst[i].max(late[i]);
+            }
+        }
+        (worst, pages)
+    };
+    let (worst, pages) = run(0);
+    for (i, &w) in worst.iter().enumerate() {
+        assert_eq!(w, i32::from((12..N - 1).contains(&i)), "rank {i}");
+    }
+    assert_eq!(pages, (26, 27));
+    let (capped, _) = run(CASTER_DYN_BAKE_CAP);
+    assert_eq!(capped[..4], [0; 4], "the cap never holds the four nearest");
+    assert!(capped.iter().any(|&w| w >= 4), "the cap holds others four frames: {capped:?}");
+}
+
 #[test]
 fn caster_combined_mode_select_dyn_bakes_and_admit() {
     // Pool exhausted with movers forces combined + rekey.

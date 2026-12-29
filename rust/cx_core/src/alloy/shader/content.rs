@@ -17,6 +17,7 @@ use super::overrides::{Source, swap};
 use super::scan::{self, Item};
 use super::source::{END_MARK, LIB_MARK, get, units};
 use super::splice::{MAX_STAGE_CHARS, RESREF_CHARS, Region, chain_text};
+use crate::alloy::core::ac_drops_fade;
 use crate::alloy::core::content_stage::{
     ac_alloy_branch, ac_brace_delta, ac_defined_cx_mask, ac_has_ident, ac_include_allowed, ac_indexed_rewrite,
     ac_own_copies, ac_split_main, ac_stage_branch, ac_stage_facts, ac_strip_comments_to_space, ac_strip_directives,
@@ -90,6 +91,9 @@ pub struct Half {
     pub unlit_post: bool,
     /// The post body writes the fragment's alpha, so a `Transparency 1` material blends off what the stage writes.
     pub sets_alpha: bool,
+    /// The fragment half's `main` writes the colour's alpha outright between the stock opener and its lighting call, which in
+    /// the engine drops the material's alpha, an object's fade with it.
+    pub drops_fade: bool,
     /// The fragment half writes `gl_FragDepth`, in OpenGL's window depth.
     pub writes_depth: bool,
     /// The fragment half names [`SELF_ILLUM`] or adds light after its own lighting call. Only then does its program zero and
@@ -713,6 +717,7 @@ pub fn translate(s: &Stage, chain: &mut Chain, log: &mut dyn Log) -> Half {
         reads_plt: facts.reads_plt != 0,
         reads_lights: facts.reads_lights != 0,
         cuts: facts.cuts != 0,
+        drops_fade: s.fragment && ac_drops_fade(&flat),
         no_keyhole: facts.no_keyhole != 0,
         self_illum: facts.self_illum != 0,
         writes_depth: facts.writes_depth != 0,

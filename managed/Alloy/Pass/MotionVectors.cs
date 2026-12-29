@@ -15,6 +15,8 @@ internal struct MotionCamBlock
 {
     public Matrix4x4 Reproj;
     public Vector2 Size, Jitter;
+    public Matrix4x4 InvVp, PrevVp;
+    public Vector4 SkyDome, SkyStep;
 
     /// <summary>The GLSL against this struct: a member moved in either file reads the size as the jitter.</summary>
     internal static void Pin(Checker check)
@@ -23,7 +25,8 @@ internal struct MotionCamBlock
         Std140.Pin(check, ShaderSource.Get("cx_motioncam_f.glsl"), "CxMotionCam", UboSlots.MotionCam, Unsafe.SizeOf<MotionCamBlock>(),
         [
             ("uReproj", Std140.At(ref b, ref b.Reproj)), ("uSize", Std140.At(ref b, ref b.Size)),
-            ("uJitter", Std140.At(ref b, ref b.Jitter)),
+            ("uJitter", Std140.At(ref b, ref b.Jitter)), ("uInvVP", Std140.At(ref b, ref b.InvVp)), ("uPrevVP", Std140.At(ref b, ref b.PrevVp)),
+            ("uSkyDome", Std140.At(ref b, ref b.SkyDome)), ("uSkyStep", Std140.At(ref b, ref b.SkyStep)),
         ]);
     }
 }
@@ -86,10 +89,11 @@ internal static unsafe partial class MotionVectors
     }
 
     /// <summary>The camera velocity, painted off the finished depth into the render-size velocity target, with the
-    /// movers, the grass and the precipitation over it: what TAA and FSR both reproject through. A camera that will
-    /// not invert paints zero motion for the frame. False when the pass did not build or its target was refused.</summary>
+    /// movers, the grass and the precipitation over it: what TAA, FSR and DLSS reproject through. A camera that will not
+    /// invert paints zero motion for the frame. <paramref name="dlss"/>: a frame DLSS rebuilds (<c>post.dlssskymv</c>,
+    /// <c>post.dlssfxmv</c>). False when the pass did not build or its target was refused.</summary>
     internal static bool Record(VkBackend vk, CommandList cl, int* viewport, Matrix4x4* vp, Matrix4x4* vpClean, ImageId depth,
-                                ExtenderLog log)
+                                ExtenderLog log, bool dlss = false)
     {
         var f = new RustAlloyMotionFrame
         {
@@ -100,6 +104,8 @@ internal static unsafe partial class MotionVectors
             Clock = AlloyRenderer.TimeOfDay,
             Jitter = new Vector2(PostChain.JitterX, PostChain.JitterY),
             Vp = *vp, VpClean = *vpClean,
+            Dome = AlloyRenderer.SkyDome,
+            SkyOnDome = dlss && Post.DlssSkyMv.V ? (byte)1 : (byte)0,
         };
         RustAlloyMotionOut o;
         int evictions = 0;
@@ -118,7 +124,7 @@ internal static unsafe partial class MotionVectors
                     {
                         ImageId vel = _view.Vel;
                         int w = f.W, h = f.H;
-                        AlloyRenderer.VkMoverMotion(vk, cl, vel, w, h, vp, o.Prev, log);
+                        AlloyRenderer.VkMoverMotion(vk, cl, vel, w, h, vp, o.Prev, log, dlss ? &o.Cam : null);
                         AlloyRenderer.VkGrassMotion(vk, cl, vel, w, h, vp, o.Prev);
                         AlloyRenderer.VkWeatherMotion(vk, cl, vel, w, h, vp, o.Prev, log);
                         AlloyRenderer.VkParticleMotion(vk, cl, vel, w, h, o.Prev, log);
@@ -164,6 +170,54 @@ internal static unsafe partial class MotionVectors
     /// previous clip w absorbs whatever w the inverse left -- and one divide gives the previous NDC.</summary>
     internal static string CameraFs => ShaderSource.Get("cx_motioncam_f.glsl");
 
+    /// <summary>The camera stage's vector at NDC <paramref name="ndc"/> and depth <paramref name="d"/>, on the CPU and in its own order, through
+    /// the matrices as uploaded (GLSL's <c>m * v</c> is <see cref="Vector4.Transform(Vector4, Matrix4x4)"/>). <paramref name="sky"/> takes
+    /// the dome arm for a depth-0 pixel: <paramref name="dome"/> is its centre and radius (0 = none), <paramref name="step"/> how far the
+    /// centre moved since last frame. Off the dome everything goes through the one folded reprojection, <c>inv * prev</c>.</summary>
+    internal static Vector2 CameraVecCpu(Vector2 ndc, float d, in Matrix4x4 inv, in Matrix4x4 prev, Vector2 jitter, Vector2 size, bool sky,
+                                         Vector4 dome = default, Vector3 step = default)
+    {
+        Vector2 v;
+        if (sky && d <= 0f && dome.W > 0f && SkyDomeCpu(ndc, inv, prev, jitter, size, dome, step, out v)) { }
+        else
+        {
+            Vector4 p = Vector4.Transform(new Vector4(ndc, d, 1f), inv * prev);
+            if (MathF.Abs(p.W) < 1e-6f) return Vector2.Zero;
+            v = (new Vector2(p.X, p.Y) / p.W - (ndc - jitter)) * 0.5f * size;
+        }
+        if (float.IsNaN(v.X) || float.IsNaN(v.Y) || float.IsInfinity(v.X) || float.IsInfinity(v.Y)) return Vector2.Zero;
+        return Vector2.Clamp(v, -size, size);
+    }
+
+    /// <summary>The stage's dome arm on the CPU: false where it falls through to the far-plane point (a ray that misses the
+    /// sphere); true with <paramref name="v"/> (0 for a point behind last frame's camera) otherwise.</summary>
+    private static bool SkyDomeCpu(Vector2 ndc, in Matrix4x4 inv, in Matrix4x4 prev, Vector2 jitter, Vector2 size, Vector4 dome, Vector3 step,
+                                   out Vector2 v)
+    {
+        v = Vector2.Zero;
+        Vector4 a = Vector4.Transform(new Vector4(ndc, 1f, 1f), inv), b = Vector4.Transform(new Vector4(ndc, 0f, 1f), inv);
+        Vector4 e = Vector4.Transform(new Vector4(0f, 0f, 1f, 0f), inv);
+        Vector3 eye = new Vector3(e.X, e.Y, e.Z) / e.W, dir = new Vector3(b.X, b.Y, b.Z) / b.W - new Vector3(a.X, a.Y, a.Z) / a.W;
+        Vector3 oc = eye - new Vector3(dome.X, dome.Y, dome.Z);
+        float qa = Vector3.Dot(dir, dir), qb = Vector3.Dot(oc, dir), qc = Vector3.Dot(oc, oc) - dome.W * dome.W, disc = qb * qb - qa * qc;
+        float q = -(qb + (qb >= 0f ? MathF.Sqrt(MathF.Max(disc, 0f)) : -MathF.Sqrt(MathF.Max(disc, 0f))));
+        float t = qb >= 0f ? qc / q : q / qa;
+        if (!(disc >= 0f && q != 0f && t > 0f)) return false;
+        Vector4 p = Vector4.Transform(new Vector4(eye + t * dir - step, 1f), prev);
+        if (!(p.W > 1e-6f)) return true;
+        v = (new Vector2(p.X, p.Y) / p.W - (ndc - jitter)) * 0.5f * size;
+        return true;
+    }
+
+    /// <summary>A reversed-depth perspective with a finite far plane, as CX's view draws through (NDC z 1 at
+    /// <paramref name="near"/>, 0 at <paramref name="far"/>), sheared by <paramref name="jitter"/> in NDC.</summary>
+    internal static Matrix4x4 ReversedProjection(float fovY, float aspect, float near, float far, Vector2 jitter)
+    {
+        float ys = 1f / MathF.Tan(fovY * 0.5f), xs = ys / aspect;
+        (float a, float b) = WorldDepth.Decode(near, far);
+        return new Matrix4x4(xs, 0f, 0f, 0f, 0f, ys, 0f, 0f, -jitter.X, -jitter.Y, b, -1f, 0f, 0f, a, 0f);
+    }
+
     /// <summary>The convention as a LIBRARY, for the stages that correct the field while they draw their own
     /// class -- grass and particles. One text, so a late writer cannot disagree with the two stages above.</summary>
     internal static string MotionOut => ShaderSource.Get("cx_motionout.glsl");
@@ -198,7 +252,119 @@ internal static unsafe partial class MotionVectors
           && RustHost.cxrs_alloy_motion_abi_size(1) == (nuint)sizeof(RustAlloyMotionOut)
           && RustHost.cxrs_alloy_motion_abi_size(2) == (nuint)Unsafe.SizeOf<MotionCamBlock>(),
           "the frame, the answer and the block are the size Rust reads and writes");
+        SkyDomeCheck(check);
+        var d = new System.Collections.Generic.List<float>();
+        for (int i = 0; i < 120; i++) d.Add(87f);
+        for (int i = 0; i < 4; i++) d.Add(300f);
+        for (int i = 0; i < 8; i++) d.Add(5f);
+        float r = AlloyRenderer.SkyDomeRadius(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(d));
+        check.Expect(r == 87f && AlloyRenderer.SkyDomeRadius([]) == 0f,
+          FormattableString.Invariant($"the dome's radius is its vertices' median distance from where it is parked: {r:F1} m, not the sun card's 300 or the ring's 5"));
         log.Info(check.Ok ? "MotionVectors.SelfCheck: passed" : "MotionVectors.SelfCheck: FAILED");
         return check.Ok;
+    }
+
+    /// <summary>One camera of the dome cases: where the eye is, where it looks, and the player the dome is parked on.</summary>
+    internal readonly record struct SkyCam(Vector3 Eye, Vector3 Look, Vector3 Focus);
+
+    /// <summary>The CPU's own reprojection of a sky pixel (post.dlssskymv's oracle), in double and off the cameras' own terms
+    /// (no matrix is inverted): the pixel's ray through the clean NDC <c>ndc - jitter</c> leaves the sphere of radius
+    /// <paramref name="radius"/> around this frame's player; last frame that point of the dome sat one player step back, and
+    /// last frame's camera saw it at its own NDC. Render pixels, prev minus current, as the stages write it.</summary>
+    internal static Vector2 SkyTruth(Vector2 ndc, Vector2 jitter, in SkyCam now, in SkyCam was, double radius, double fovY, Vector2 size)
+    {
+        double ty = Math.Tan(fovY * 0.5), tx = ty * size.X / size.Y;
+        static (double, double, double) D(Vector3 v) => (v.X, v.Y, v.Z);
+        static (double, double, double) Sub((double, double, double) a, (double, double, double) b) => (a.Item1 - b.Item1, a.Item2 - b.Item2, a.Item3 - b.Item3);
+        static double Dot((double, double, double) a, (double, double, double) b) => a.Item1 * b.Item1 + a.Item2 * b.Item2 + a.Item3 * b.Item3;
+        static (double, double, double) Cross((double, double, double) a, (double, double, double) b)
+            => (a.Item2 * b.Item3 - a.Item3 * b.Item2, a.Item3 * b.Item1 - a.Item1 * b.Item3, a.Item1 * b.Item2 - a.Item2 * b.Item1);
+        static (double, double, double) Unit((double, double, double) a) { double l = Math.Sqrt(Dot(a, a)); return (a.Item1 / l, a.Item2 / l, a.Item3 / l); }
+        static ((double, double, double) F, (double, double, double) R, (double, double, double) U) Basis(in SkyCam c)
+        {
+            var f = Unit(Sub(D(c.Look), D(c.Eye)));
+            var r = Unit(Cross(f, (0.0, 0.0, 1.0)));
+            return (f, r, Cross(r, f));
+        }
+        var (f1, r1, u1) = Basis(now);
+        double cx = ndc.X - jitter.X, cy = ndc.Y - jitter.Y;
+        var dir = (f1.Item1 + cx * tx * r1.Item1 + cy * ty * u1.Item1, f1.Item2 + cx * tx * r1.Item2 + cy * ty * u1.Item2,
+                   f1.Item3 + cx * tx * r1.Item3 + cy * ty * u1.Item3);
+        var oc = Sub(D(now.Eye), D(now.Focus));
+        double a = Dot(dir, dir), b = Dot(oc, dir), c = Dot(oc, oc) - radius * radius;
+        double t = (-b + Math.Sqrt(b * b - a * c)) / a;
+        var step = Sub(D(now.Focus), D(was.Focus));
+        var x = (now.Eye.X + t * dir.Item1 - step.Item1, now.Eye.Y + t * dir.Item2 - step.Item2, now.Eye.Z + t * dir.Item3 - step.Item3);
+        var (f0, r0, u0) = Basis(was);
+        var rel = Sub(x, D(was.Eye));
+        double z = Dot(rel, f0);
+        double px = Dot(rel, r0) / z / tx, py = Dot(rel, u0) / z / ty;
+        return new Vector2((float)((px - cx) * 0.5 * size.X), (float)((py - cy) * 0.5 * size.Y));
+    }
+
+    /// <summary>A camera's view-projection as the frame builds it: look-at, z up, the reversed projection sheared by the jitter.</summary>
+    internal static Matrix4x4 SkyCamVp(in SkyCam c, float fovY, Vector2 size, float near, float far, Vector2 jitter)
+        => Matrix4x4.CreateLookAt(c.Eye, c.Look, Vector3.UnitZ) * ReversedProjection(fovY, size.X / size.Y, near, far, jitter);
+
+    /// <summary>The sky arm (post.dlssskymv) on the CPU through the stage's own arithmetic against <see cref="SkyTruth"/>, the
+    /// eye 10 m behind the player, seven camera moves under domes of 80 m and 200 m and the CX sky engine's, at infinity: within
+    /// 0.01 px everywhere, never worse than the far-plane arm (beyond 0.005 px of float noise where that is exact too); with no
+    /// dome staged, and off the sky, that arm's very vector.</summary>
+    private static void SkyDomeCheck(Checker check)
+    {
+        var size = new Vector2(2226f, 1196f);
+        const float Near = 0.1f, Far = 80f, Fov = MathF.PI / 3f;
+        check.Expect(CameraFs.Contains("if (d <= 0.0 && uSkyDome.w > 0.0)") && CameraFs.Contains("vec4 p = uPrevVP * vec4(eye + t * dir - uSkyStep.xyz, 1.0);")
+                  && CameraFs.Contains("(p.xy / p.w - (ndc.xy - uJitter)) * 0.5 * uSize"),
+          "the sky arm (post.dlssskymv) is gated by the dome's radius alone, the jitter taken out as for any point");
+        Vector3 focus = new(10f, 30f, 0f);
+        static float Deg(float d) => d * MathF.PI / 180f;
+        static SkyCam Behind(Vector3 f, float dist, float yaw, float pitch)
+            => new(f + new Vector3(-MathF.Sin(yaw) * MathF.Cos(pitch), -MathF.Cos(yaw) * MathF.Cos(pitch), MathF.Sin(pitch)) * dist, f, f);
+        SkyCam c0 = Behind(focus, 10f, 0f, Deg(35f));
+        Vector3 walk = new(0.05f, 0.03f, 0f);
+        (string What, SkyCam Now, Vector2 Jitter)[] cases =
+        [
+            ("a walk", new SkyCam(c0.Eye + walk, c0.Look + walk, c0.Focus + walk), Vector2.Zero),
+            ("an orbit of 0.75 degrees", Behind(focus, 10f, Deg(0.75f), Deg(35f)), Vector2.Zero),
+            ("a zoom of 0.15 m", Behind(focus, 9.85f, 0f, Deg(35f)), Vector2.Zero),
+            ("a tilt of 0.5 degrees", Behind(focus, 10f, 0f, Deg(35.5f)), Vector2.Zero),
+            ("an orbit while walking", Behind(focus + walk, 10f, Deg(0.5f), Deg(35f)), Vector2.Zero),
+            ("a turn in place", new SkyCam(c0.Eye, c0.Eye + Vector3.Transform(c0.Look - c0.Eye, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, Deg(0.5f))), c0.Focus),
+             Vector2.Zero),
+            ("the jitter alone", c0, new Vector2(0.0004f, -0.0003f)),
+        ];
+        Matrix4x4 prev = SkyCamVp(c0, Fov, size, Near, Far, Vector2.Zero);
+        foreach (float radius in (ReadOnlySpan<float>)[80f, 200f, AlloyRenderer.SkyDomeFar])
+            foreach (var (what, now, jitter) in cases)
+            {
+                Matrix4x4.Invert(SkyCamVp(now, Fov, size, Near, Far, jitter), out Matrix4x4 inv);
+                var dome = new Vector4(now.Focus, radius);
+                Vector3 step = now.Focus - c0.Focus;
+                float worst = 0f, stockWorst = 0f, moved = 0f;
+                for (int gy = 0; gy < 7; gy++)
+                    for (int gx = 0; gx < 9; gx++)
+                    {
+                        var ndc = new Vector2(-0.9f + gx * 0.225f, -0.9f + gy * 0.3f) + jitter;
+                        Vector2 truth = SkyTruth(ndc, jitter, now, c0, radius, Fov, size);
+                        Vector2 arm = CameraVecCpu(ndc, 0f, inv, prev, jitter, size, sky: true, dome, step);
+                        Vector2 stock = CameraVecCpu(ndc, 0f, inv, prev, jitter, size, sky: false);
+                        worst = MathF.Max(worst, Vector2.Distance(arm, truth));
+                        stockWorst = MathF.Max(stockWorst, Vector2.Distance(stock, truth));
+                        moved = MathF.Max(moved, truth.Length());
+                    }
+                check.Expect(worst < 0.01f && (worst <= stockWorst || worst < 0.005f),
+                  FormattableString.Invariant($"{what} under a {radius:F0} m dome: the sky arm is {worst:G3} px off the CPU's reprojection (the sky moves up to {moved:F2} px), the stock arm {stockWorst:G3} px"));
+            }
+        // no dome staged (an interior, a refused sky): the stock arm's very vector; and a pixel off the sky likewise
+        SkyCam orbit = Behind(focus, 10f, Deg(0.75f), Deg(35f));
+        Matrix4x4.Invert(SkyCamVp(orbit, Fov, size, Near, Far, Vector2.Zero), out Matrix4x4 invO);
+        var at = new Vector2(0.3f, 0.4f);
+        Vector2 none = CameraVecCpu(at, 0f, invO, prev, Vector2.Zero, size, sky: true, default, default);
+        Vector2 noneStock = CameraVecCpu(at, 0f, invO, prev, Vector2.Zero, size, sky: false);
+        Vector2 off = CameraVecCpu(at, 0.37f, invO, prev, Vector2.Zero, size, sky: true, new Vector4(focus, 80f), default);
+        Vector2 offStock = CameraVecCpu(at, 0.37f, invO, prev, Vector2.Zero, size, sky: false);
+        check.Expect(none.X.Equals(noneStock.X) && none.Y.Equals(noneStock.Y) && none.Length() > 0f && off.X.Equals(offStock.X) && off.Y.Equals(offStock.Y),
+          "with no dome staged, and off the sky, the arm is the stock arm's very vector");
     }
 }

@@ -78,7 +78,7 @@ pub struct SsrArm {
     pub _pad: [u8; 3],
 }
 
-/// One frame's terms (C# mirror `RustAlloySsrFrame`, 280 bytes). Matrices are row-major `System.Numerics` order.
+/// One frame's terms (C# mirror `RustAlloySsrFrame`, 304 bytes). Matrices are row-major `System.Numerics` order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct SsrFrame {
@@ -116,6 +116,10 @@ pub struct SsrFrame {
     pub pl_on: u8,
     pub last_try: u8,
     pub _pad: [u8; 2],
+    /// `weather.puddlelayer`: the sky a water film mirrors with no probe (`SceneFog.FilmSky`), at the horizon and
+    /// overhead. A record that says it mirrored that sky has it taken back out where the screen answers.
+    pub wx_sky: [f32; 3],
+    pub wx_sky_up: [f32; 3],
 }
 
 /// What a call answers (C# mirror `RustAlloySsrOut`, 52 bytes).
@@ -839,6 +843,8 @@ fn encode(
         rs.loc("uColShift"),
         rs.loc("uPlane"),
         rs.loc("uFrame"),
+        rs.loc("uWxSky"),
+        rs.loc("uWxSkyUp"),
     ];
     let on = !r.pl_mip.is_null();
     let rb = rs.fill(e, arena, |b| {
@@ -852,6 +858,8 @@ fn encode(
         b.i32(rl[7], r.col_shift);
         b.vec4(rl[8], if on { [f.pl_z, 1.0, 0.0, 0.0] } else { [0.0; 4] });
         b.i32(rl[9], f.frame);
+        b.vec3(rl[10], f.wx_sky);
+        b.vec3(rl[11], f.wx_sky_up);
     });
     let hl = [hs.loc("uInvProj"), hs.loc("uPrevVpView"), hs.loc("uHistOn")];
     let hb = hs.fill(e, arena, |b| {

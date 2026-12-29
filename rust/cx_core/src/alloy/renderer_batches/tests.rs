@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn pod_sizes_and_layouts_match_csharp_and_shaders() {
     assert_eq!(size_of::<DrawRecordPod>(), DRAW_BYTES);
-    assert_eq!(DRAW_BYTES, 288);
+    assert_eq!(DRAW_BYTES, 304);
     assert_eq!(size_of::<CullSrcRecPod>(), 40);
     assert_eq!(size_of::<StaticWatchPod>(), 12);
     assert_eq!(size_of::<ParamRowPod>(), 120);
@@ -177,7 +177,7 @@ fn sort_u64_radix_check(data: &mut [u64], work: &mut [u64]) {
 fn cut_census_boundaries_and_cull_relocation_work() {
     let base = BatchCutKeyPod {
         gob_key: 0, vao: 1, tex: 10, feat: 2, cls: CLASS_OPAQUE as i32, blend: 0,
-        mode: 4, lit: 1, dis: 0, no_cull: 0, a2c: 0, decal: 0, fluid: 0, _pad1: 0, _pad2: 0,
+        mode: 4, lit: 1, dis: 0, no_cull: 0, a2c: 0, decal: 0, fluid: 0, faded: 0, _pad2: 0,
     };
     let d0 = classify_batch_cut(0, &base, &base, false);
     assert_eq!(d0.should_cut, 1);

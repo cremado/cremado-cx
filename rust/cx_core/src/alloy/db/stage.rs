@@ -61,6 +61,9 @@ pub struct Record {
     pub prev: [f32; 16],
     /// The material's further terms; the second word of the last says how wet the part is, the fourth how hidden.
     pub ext: [[f32; 4]; 3],
+    /// What the casters read besides (the fork's): two unused, the alpha that the camera's own fades took off the part, and how far
+    /// what is on a creature's head casts from beyond itself, below 0 for the rest of a creature and 0 for whoever is none.
+    pub occ: [f32; 4],
 }
 
 /// A slot's material row.
@@ -242,7 +245,17 @@ pub struct Pass {
     pub any_bobs: u8,
     /// The pass has lights; without them a lit part is not drawn.
     pub lighting: u8,
+    /// What C# chooses for the pass: bits of [`rules`].
+    pub rules: u8,
     pub levels: Levels,
+}
+
+/// The bits of [`Pass::rules`].
+pub mod rules {
+    /// What a fade of the camera's takes off a part, of its tile or its door, it takes off its shadow too.
+    pub const FADE_CASTS: u8 = 1 << 0;
+    /// Who fades as a whole is not told from the rest in its row: the recorded passes do not know it.
+    pub const NONE_FADED: u8 = 1 << 1;
 }
 
 /// A bone palette, whose words are only compared.
@@ -295,6 +308,10 @@ pub struct Columns {
     pub moved_at: *mut i32,
     /// The frame a dangly part's last pose is of.
     pub dangly_at: *const i32,
+    /// How many steps nearer the eye than the others a wash is drawn, 15 at most.
+    pub wash_lift: *const u8,
+    /// It is there for its shadow alone, and no pass draws it.
+    pub cast_only: *const u8,
 }
 
 /// The scene database as the stage reads it. The columns have a row for every part or object there can be.
@@ -405,6 +422,13 @@ impl Scene {
         let d = unsafe { self.obj_unseen.add(self.root(o)).read() };
         if d.amount <= 0.0 { alpha } else { unseen_alpha(d.amount, d.on != 0, alpha, lit, opacity, glows) }
     }
+}
+
+/// The alpha that a part takes of its object's `alpha` when its content pair drops the game's fade, as the game's own stage does: all
+/// of it while the object is half there. Whoever is not there at all stays so.
+#[inline]
+pub(super) fn unfaded(alpha: f32) -> f32 {
+    if alpha > 0.0 && alpha < 1.0 { 1.0 } else { alpha }
 }
 
 /// How much an object is dimmed for not being seen.

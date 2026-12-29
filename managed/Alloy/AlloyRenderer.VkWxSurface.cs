@@ -358,7 +358,7 @@ public sealed unsafe partial class AlloyRenderer
     /// 8 MiB staging pool block.</summary>
     private const int TrackUploadChunkRows = 256;
 
-    /// <summary>The print field, uploading only the dirty row spans whenever a print landed since the last frame.</summary>
+    /// <summary>The print field, uploading only the rows the prints since the last frame touched.</summary>
     private static void VkWxTrack(VkBackend vk, VkWxSurfState s)
     {
         bool fresh = false;
@@ -372,10 +372,9 @@ public sealed unsafe partial class AlloyRenderer
             if (s.Track.IsNull) return;
             fresh = true;
         }
-        ReadOnlySpan<TrackTexel> field = Weather.TakeTrackDirtyVk(fresh, out int y0, out int h0, out int y1, out int h1);
+        ReadOnlySpan<TrackTexel> field = Weather.TakeTrackDirtyVk(fresh, out ReadOnlySpan<(int Y, int N)> runs);
         if (field.IsEmpty) return;
-        UploadTrackSpan(vk, s.Track, field, t, y0, h0);
-        UploadTrackSpan(vk, s.Track, field, t, y1, h1);
+        foreach ((int y, int n) in runs) UploadTrackSpan(vk, s.Track, field, t, y, n);
     }
 
     private static void UploadTrackSpan(VkBackend vk, ImageId img, ReadOnlySpan<TrackTexel> field, int size, int y, int rows)

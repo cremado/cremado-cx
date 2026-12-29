@@ -122,6 +122,11 @@ internal static class CameraKnobs
           && ActionCam.HideHudCursor.Tier == Tier.User && ActionCam.HideHudCursor.Changed == MouseLookService.SyncAction,
           "actioncam.hidehudcursor is a User toggle defaulting on that syncs cursor visibility on change");
         check.Expect(KnobGroup.Find("walk.enabled") == null, "the step guard has no off switch: it is not a preference");
+        check.Expect(KnobGroup.Find("topdown.overwindows") == CameraModes.TopDown.OverWindows && CameraModes.TopDown.OverWindows.Default
+          && CameraModes.TopDown.OverWindows.Tier == Tier.Advanced
+          && CameraModes.TopDown.OverWindows.ShowIf?.Invoke() == true && CameraModes.Chase.OverWindows.ShowIf?.Invoke() == false
+          && CameraModes.Driving.OverWindows.ShowIf?.Invoke() == false,
+          "topdown.overwindows (#486) is an Advanced toggle defaulting on, shown on the top-down panel only");
         log.Info(check.Ok ? "CameraKnobs.SelfCheck: passed" : "CameraKnobs.SelfCheck: FAILED");
     }
 }
@@ -141,6 +146,9 @@ public sealed class CameraModeKnobs
     public readonly Knob<float> Rate, DeadZone, Idle, Grace, IdleRate, Hz, Turn, KeyTurn;
     /// <summary>Mouse-look and the action camera, per mode; read through the <see cref="MouseLook"/> facade.</summary>
     public readonly Knob<bool> Look, Right, Invert, Action, AltToggle, HeadTrack, Assist, AutoTarget, Feedback;
+    /// <summary>A middle press over a window turns the camera. Declared in every mode so the rows stay one shape;
+    /// only top-down reads it (the mode where CX keeps the press), so only its panel shows it.</summary>
+    public readonly Knob<bool> OverWindows;
     public readonly Knob<float> Sens, HeadYaw, HeadPitch;
     public readonly Knob<int> Threshold, AssistPx;
     public readonly Knob<string> CursorKey;
@@ -203,7 +211,7 @@ public sealed class CameraModeKnobs
         Turn = G.Slider("turn", "Heading turn rate", 0f, 3600f, 30f, 540f, "deg/s", Tier.ChatOnly, help: "0 = snap.").AllowServer();
         G.Section("Mouse-look");
         Look = G.Toggle("mouselook", "Enable CX mouse-look", true, changed: MouseLookService.MasterChanged,
-                        help: "Locks the cursor in place while dragging the camera so turning never stops at screen edges. Off uses the game's original middle-drag camera.").AllowServer();
+                        help: "Locks the cursor in place while dragging the camera so turning never stops at screen edges. In top-down the game does not get the middle press, whose armed orbit would hold the view until the release, unless the camera is not the player's to turn (a dialog, a cutscene) or a modal CX window is up; a clear-view search or a server clamp no longer ends a drag. Off uses the game's original middle-drag camera.").AllowServer();
         Right = G.Toggle("right", "Right-drag to look", false,
                          help: "Hold right-click and drag to rotate the camera. A quick right-click without dragging still opens the radial menu.").AllowServer();
         Sens = G.Slider("sens", "Mouse sensitivity", 0.05f, 20f, 0.05f, 1f, "x",
@@ -212,6 +220,9 @@ public sealed class CameraModeKnobs
                           help: "Reverses up-and-down mouse movement so dragging up tilts the camera down. Off uses standard vertical look.").AllowServer();
         Threshold = G.Slider("threshold", "Click-to-drag threshold", 0, 100, 1, 4, "px", Tier.ChatOnly,
                              help: "Pixels of movement before a right press becomes a look instead of a click.").AllowServer();
+        OverWindows = G.Toggle("overwindows", "Middle-drag over windows", true, Tier.Advanced,
+                               help: "A middle-button drag that starts over a game window (the inventory, a container) or a CX window (the chat) still turns the camera; the window, which has no use for the middle button, never gets the press. A server's own windows keep their presses, and so does a drag already under way. Off: the window takes the press and the camera does not turn, as in the stock game. Top-down only.").AllowServer();
+        OverWindows.ShowIf = () => mode == 1;
         G.Section("Action camera");
         Action = G.Toggle("action", "Action camera", false, changed: MouseLookService.ActionChanged,
                           help: "Hides the cursor behind a center crosshair so mouse movement steers and aims clicks. Hold the cursor key for menus, or bind a toggle in Camera » Photo & Action.").AllowServer();

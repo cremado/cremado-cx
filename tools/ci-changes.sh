@@ -31,6 +31,7 @@ both=(
   .github/actions/build-cache/action.yml
   .cargo/config.toml
   tools/ci-changes.sh
+  tools/paths.py
 )
 # Read only by the Linux build. LICENSE and third_party/ are above because licenses.sh copies their notices.
 linux=(

@@ -17,7 +17,7 @@ internal static partial class GpuGolden
         check.Expect(face.Length > 0, "face normal: cx_lightfrag declares CxFaceNormal");
         if (face.Length == 0) return;
 
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + face + CaseBlocks(4, 3) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + face + CaseBlocks(4, 3) + """
             void main()
             {
                 int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;

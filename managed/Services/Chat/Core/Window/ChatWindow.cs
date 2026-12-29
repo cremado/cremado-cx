@@ -110,6 +110,12 @@ public sealed partial class ChatWindow
     public bool ClickThrough;
     /// <summary>The window draws over NUI windows and takes the clicks where they overlap.</summary>
     public bool AboveNui;
+    /// <summary>A line is being typed in it under a server window that covers it: over NUI until the line closes, whatever
+    /// <see cref="AboveNui"/> says.</summary>
+    // Fork
+    public volatile bool Lifted;
+    /// <summary>Over NUI now: by the player's setting, or for the line being typed.</summary>
+    public bool OnTop => AboveNui || Lifted;
 
     /// <summary>Pass-1 wrap cache: block heights + content height, keyed on (width, content, settings).
     /// Volatile swap so concurrent builds see a consistent snapshot.</summary>
@@ -124,6 +130,10 @@ public sealed partial class ChatWindow
     /// to route portrait clicks to the tell flow. Empty when portraits are off or suppressed.</summary>
     // ponytail: stale line PlayerId goes dead after relog; rects die with store.Clear at session boundaries
     public volatile PortraitHit[] PortraitHits = System.Array.Empty<PortraitHit>();
+
+    /// <summary>The rows a right press opens a note on or folds one away, written by Build each rebuild (<see cref="NoteAt"/>).</summary>
+    // Fork
+    public volatile NoteHit[] NoteHits = System.Array.Empty<NoteHit>();
 
     /// <summary>Index into <see cref="PortraitHits"/> the pointer is over, or -1. Set by the motion path;
     /// Build reads it to highlight the hovered frame.</summary>
@@ -293,6 +303,9 @@ public sealed partial class ChatWindow
     public bool HasTabRow => _tabs.Length > 1;
     /// <summary>The whole header: the grab bar and the tab row, each only when the window has it.</summary>
     public float HeaderH => WinGrabH + (HasTabRow ? WinTabBarH : 0f);
+    /// <summary>The band at the window's top whose presses are the window's: the grab bar and the tab row, or with no tab
+    /// row a strip as deep as one, which moves the window in its place.</summary>
+    public float TopBandH => WinGrabH + WinTabBarH;
     /// <summary>Maximum tab width (when few tabs). Tabs shrink to share the bar evenly.</summary>
     public static float MaxTabW => 120f * Metrics.Scale;
     public float WinMaxTabW => 120f * ChromeScale;
@@ -470,16 +483,16 @@ public sealed partial class ChatWindow
     private float _gx, _gy;             // tab-grab anchor: pointer at mouse-down
     private int _dragTabIdx;             // tab index being dragged
 
-    /// <summary>The move and resize: the tab bar's background moves the window (a tab does not), and with no tab row its
-    /// whole body does, once the pointer has travelled <see cref="TabDragThreshold"/> so a click never nudges it; the bottom-right
+    /// <summary>The move and resize: the tab bar's background moves the window (a tab does not), and with no tab row the
+    /// strip where it would be does (<see cref="TopBandH"/>), once the pointer has travelled <see cref="TabDragThreshold"/> so a click never nudges it; the bottom-right
     /// <see cref="WinResizeGrip"/> corner resizes it, the far edge on the grid, flush with the screen edge or a
     /// neighbouring window within the magnet, and at least the minimum. With <c>chat.stretchtop</c> on, the
     /// grab bar over the tab row stretches the window upward from its still bottom edge, no higher than the screen's
-    /// top. A locked window still stretches by its grab bar; its grip only eats the press, and a press on its
+    /// top. A locked window still stretches by its grab bar; its corner is the game's (<see cref="TakesPress(float, float)"/>), and a press on its
     /// tab bar falls through to the tab path. The chat clamps nothing (a
     /// window may hang off the screen), and its own regions set the cursor.</summary>
     private readonly WindowFrame _frame;
-    /// <summary>Pixel distance the pointer must travel from a press on a tab, or on a body that moves its window, before the
+    /// <summary>Pixel distance the pointer must travel from a press on a tab, or on a top strip that moves its window, before the
     /// drag activates.</summary>
     private const float TabDragThreshold = 6f;
 
@@ -525,7 +538,7 @@ public sealed partial class ChatWindow
             Cursor = FrameCursor.None,
             ThresholdResizes = false,
             InclusiveThreshold = true,
-            MoveHandle = (mx, my) => !HasTabRow || (my <= Y + HeaderH && TabAt(mx, my) < 0),
+            MoveHandle = (mx, my) => my <= Y + TopBandH && TabAt(mx, my) < 0,
         };
     }
 
@@ -635,26 +648,74 @@ public sealed partial class ChatWindow
 
     private bool Contains(float mx, float my) => mx >= X && mx <= X + W && my >= Y && my <= Y + H;
 
-    /// <summary>True when a press, wheel or hover at the point belongs to this window rather than the game.</summary>
+    /// <summary>True when a wheel notch or the hover at the point belongs to this window rather than the game: anywhere
+    /// in its frame unless it is click-through. A left press is narrower, <see cref="TakesPress(float, float)"/>.</summary>
     public bool TakesPointer(float mx, float my) => !ClickThrough && Contains(mx, my);
 
-    /// <summary>Full UI hit-test: frame + input strip + open channel dropdown.</summary>
-    public bool HitTestFull(float mx, float my)
+    /// <summary>True when a left press at the point is this window's, which is also where the pointer counts as over its UI:
+    /// the top band (<see cref="TopBandH"/>), the gear, the scrollbar while one draws, an unlocked window's resize grip, a
+    /// portrait still showing, and while typing the strip, or with the channel list open the frame and the list. Anywhere else, the empty background
+    /// included, and all over a click-through window, the press and the cursor are the game's.</summary>
+    public bool TakesPress(float mx, float my) => TakesPress(mx, my, System.DateTime.UtcNow);
+
+    /// <summary><see cref="TakesPress(float, float)"/> at <paramref name="now"/>, the time that says whether a portrait has faded.</summary>
+    internal bool TakesPress(float mx, float my, System.DateTime now)
     {
         if (ClickThrough) return false;
-        if (Contains(mx, my)) return true;
-        if (!FooterVisible) return false;
-        if (ChannelListOpen)
+        if (FooterVisible && ChannelListOpen) return Contains(mx, my) || ChannelItemAt(mx, my) >= 0;
+        if (!Contains(mx, my)) return false;
+        return my <= Y + TopBandH || OverGear(mx, my) || (FooterVisible && OverStrip(mx, my)) || OverScrollbar(mx, my)
+               || (!Locked && OverResizeGrip(mx, my)) || PortraitAt(mx, my, now, out _) >= 0;
+    }
+
+    /// <summary>True when the pointer is over the one-row input strip, which is live only while <see cref="FooterVisible"/>.</summary>
+    private bool OverStrip(float mx, float my) => mx >= X && mx < X + W && my >= StripTop && my < StripTop + WinFooterH;
+
+    /// <summary>True when the pointer is over the scrollbar, which draws only while the history overflows the body.</summary>
+    public bool OverScrollbar(float mx, float my)
+    {
+        if (ContentH <= ViewH || ViewH <= 0f) return false;
+        ScrollbarRect(out float x0, out float y0, out float x1, out float y1);
+        return mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
+    }
+
+    /// <summary>Index into <see cref="PortraitHits"/> of the portrait drawn at the point at <paramref name="now"/>, or -1, with
+    /// it in <paramref name="hit"/>: inside the body, which clips the draw, and not yet faded out (all show while scrolled).
+    /// With <paramref name="tips"/> the speaker's name in a line drawn without its portrait counts too: a hover, never a press.</summary>
+    public int PortraitAt(float mx, float my, System.DateTime now, out PortraitHit hit, bool tips = false)
+    {
+        hit = default;
+        PortraitHit[] ph = PortraitHits;
+        if (ph.Length == 0) return -1;
+        BodyRect(out float bx, out float by, out float bw, out float bh, HeaderShown);
+        if (mx < bx || mx >= bx + bw || my < by || my >= by + bh) return -1;
+        bool scrolled = Active.ScrollPx != 0f;
+        for (int i = 0; i < ph.Length; i++)
         {
-            int rows = 0;
-            foreach (Channel ch in SendChannels) if (CanSelect(ch)) rows++;
-            for (int i = 0; i < rows; i++)
-            {
-                float top = ChannelItemTop(i);
-                if (mx >= X && mx < X + WinDropdownW && my >= top && my < top + WinFooterH) return true;
-            }
+            PortraitHit h = ph[i];
+            if (h.TipOnly && !tips) continue;
+            if (mx < h.X || mx >= h.X + h.W || my < h.Y || my >= h.Y + h.H) continue;
+            if (!scrolled && ChatAnim.FadeAlpha(now, h.Ts, LastScroll, AnimEnabled, HoldSec, FadeSec) <= 0f) continue;
+            hit = h;
+            return i;
         }
-        return false;
+        return -1;
+    }
+
+    /// <summary>The note whose row is drawn at the point at <paramref name="now"/>, or null: inside the body, as
+    /// <see cref="PortraitAt"/>, and not yet faded out. A left press there is still the game's.</summary>
+    // Fork
+    public HeldLines? NoteAt(float mx, float my, System.DateTime now)
+    {
+        NoteHit[] nh = NoteHits;
+        if (nh.Length == 0 || ClickThrough) return null;
+        BodyRect(out float bx, out float by, out float bw, out float bh, HeaderShown);
+        if (mx < bx || mx >= bx + bw || my < by || my >= by + bh) return null;
+        bool scrolled = Active.ScrollPx != 0f;
+        foreach (NoteHit h in nh)
+            if (mx >= h.X && mx < h.X + h.W && my >= h.Y && my < h.Y + h.H
+                && (scrolled || ChatAnim.FadeAlpha(now, h.Ts, LastScroll, AnimEnabled, HoldSec, FadeSec) > 0f)) return h.Held;
+        return null;
     }
 
     /// <summary>Grow the rect to the current scaled minimum. Called when Metrics.Scale or per-window Scale changes so a
@@ -773,10 +834,9 @@ public sealed partial class ChatWindow
         return (i >= 0 && i < n && mx >= X && mx < X + n * tw) ? i : -1;
     }
 
-    /// <summary>
-    /// Pointer press. Returns true if it lands on the window (the shell then consumes it, so the click
-    /// doesn't fall through to the 3D world). Grabs move/resize, or switches tab.
-    /// </summary>
+    /// <summary>Pointer press: true when the window takes it (<see cref="TakesPress(float, float)"/>, or any press while its
+    /// channel list is open, which closes the list), so the shell keeps it from the 3D world. Grabs move, resize or the
+    /// scrollbar, or switches tab; a press it does not take leaves nothing for its release to answer to.</summary>
     public bool MouseDown(float mx, float my)
     {
         // The gear icon (opens the settings window) is claimed by the shell before this runs -- see
@@ -794,11 +854,10 @@ public sealed partial class ChatWindow
                 return true;
             }
             if (OverDropdownButton(mx, my)) { ChannelListOpen = true; UiSound.PlayButton(); _pressConsumed = true; return true; }
-            if (mx >= X && mx < X + W && my >= StripTop && my < StripTop + WinFooterH)
-            { _pressConsumed = true; return true; }                // click in the input strip: consume, no-op
+            if (OverStrip(mx, my)) { _pressConsumed = true; return true; }   // click in the input strip: consume, no-op
         }
 
-        if (!TakesPointer(mx, my)) { _pressConsumed = false; return false; }
+        if (!TakesPress(mx, my)) { _pressConsumed = false; return false; }   // outside, click-through, or the empty background
         _pressConsumed = true;
         // Scrollbar track stops one ResizeGrip above the bottom (see SyncBar), so thumb and grip never share the
         // bottom-right corner -- both stay grabbable regardless of test order.
@@ -819,7 +878,7 @@ public sealed partial class ChatWindow
             if (!Locked) { _grab = Grab.TabHold; _dragTabIdx = tab; _gx = mx; _gy = my; }
             return true;
         }
-        return true;   // press inside the body/footer or on a locked bar: consume so the world doesn't get it
+        return true;   // the scrollbar track, a portrait or a locked window's top band: taken, a no-op here
     }
 
     /// <summary>Pointer motion. Consumed (true) only mid-drag, where it moves/resizes the window.</summary>

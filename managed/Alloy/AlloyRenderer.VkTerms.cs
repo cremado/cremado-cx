@@ -76,6 +76,7 @@ public sealed unsafe partial class AlloyRenderer
         l.DecalZ = new Vector2(DecalLayer.Z0, DecalLayer.Z1);
         l.LightOcc = new Vector2(Lighting.HiddenLights.V ? 1f : 0f, GlossyRough);
         l.Material = MaterialModel;
+        l.HeadSkin = Shadows.HeadSkin.V;   // P60: how far a creature's head part moves its own shadow lookups toward the light
         Weather.LitTerms(ref l, _capturing, ref tracks);
         l.CoverEsm = Weather.EsmTerms(_vkc.Oit);
         Weather.MapTerms(_capturing, out l.WxMapXf, out l.WxMapP);

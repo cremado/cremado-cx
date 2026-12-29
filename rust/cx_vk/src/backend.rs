@@ -19,6 +19,10 @@ use crate::error::{FaultLog, LineBuf, Outcome, Refusal};
 use crate::types::{DeviceCaps, DeviceFeatures, OpenParams};
 use crate::{device, execute, pipeline, resources, toolchain};
 
+/// A device with no driver, for tests.
+#[cfg(test)]
+pub(crate) mod fake;
+
 /// A hash map keyed with FxHash (`rustc-hash`) over `hashbrown`: every map in this crate.
 pub(crate) type FxMap<K, V> = hashbrown::HashMap<K, V, rustc_hash::FxBuildHasher>;
 

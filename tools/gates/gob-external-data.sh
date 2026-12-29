@@ -18,8 +18,14 @@ allowed=(
   managed/Alloy/Seam/Facade.SelfCheck.cs
   managed/Alloy/Seam/ObjectSlots.cs
   managed/Alloy/Seam/StringSlots.cs
+  # compare it with null, to know that there is an object, and never follow it
+  managed/Alloy/Db/HitTest.cs
+  # a check's own shell, whose pointer is that shell
+  managed/Alloy/Db/HitTest.Fixture.cs
   # follow it: a creature
   rust/cx_host/src/services/anim/pose.rs
+  # follow it: a creature, by the flag that the external data type sets (ObjectSlots.NoteKind)
+  managed/Alloy/Scene/SeeThroughSolid.cs
   # follow it: a placeable
   managed/Alloy/CreatureParity.cs
   managed/Alloy/Scene/PlaceableHold.cs

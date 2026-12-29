@@ -3,6 +3,12 @@
 #define CX_LIT_MATERIAL 1   // ADR 0026: the light loop folds the material's own lobe in (CxLoopSpec)
 #define CX_SUN_SOFT 1   // CX-49: the LIT surface is the one sun receiver that takes the blocker search + disc
 #define CX_SKY_VIEW 1   // CX-290: ...and the one that scales the area ambient by the sky its point can see
+#if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE) && !defined(CX_HEADSKIN)
+// shadow.headskin (#454): the metres a creature head part's shadow lookups move toward each light (cx_localshadow,
+// cx_sunshadow). Read off the record's head mark (emi.w -2) in cx_ownlit_synth; 0 leaves every lookup where it was.
+#define CX_HEADSKIN 1
+uniform float uHeadSkin;
+#endif
 in vec2 vUV;
 in vec3 vWorld;
 in vec3 vNrm;
@@ -178,6 +184,10 @@ bool CxDecalOn(float z, float d, float dip, float above)
 }
 #endif
 #include "cx_oitout.glsl"
+// #484: uOitGob's bit for a faded batch outside the accumulation (a hiding character's part): a content stage's coverage
+// floors at the fade there (cx_ownlit_tail). The word is 0 in the accumulation (OitPass.Dedupes is off), and in every
+// other draw no stage reads it.
+const int CX_BLEND_GHOST = 4;
 #include "cx_slotbits.glsl"
 #include "cx_border.glsl"
 #if !defined(CX_GLOW_WRITE) && !defined(CX_OIT_FOLIAGE)

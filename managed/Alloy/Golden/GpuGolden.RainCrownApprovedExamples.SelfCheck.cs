@@ -28,7 +28,7 @@ internal static partial class GpuGolden
         if (!have) return;
         string terms = FormattableString.Invariant(
             $"const float CX_GOLD_LIFE = {Weather.SplashLifeSec:R};\nconst float CX_GOLD_BLUR = {Weather.Blur.Default:R};\nconst float CX_GOLD_SPEED = {Weather.RainSpeed.Default:R};\n");
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, CrownOut) + terms
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, CrownOut) + terms
             + standing + hit + drop + """
             float Lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
             const vec3 cxR = vec3(1.0, 0.0, 0.0), cxU = vec3(0.0, 0.0, 1.0), cxV = vec3(0.0, -1.0, 0.0), cxK = vec3(0.0);
@@ -111,7 +111,7 @@ internal static partial class GpuGolden
             """, "golden rain crown");
         float[] cases = [0f];
         float[]? got = pipe.IsNull ? null : RunCases(vk, log, pipe, 1, cases, CrownOut, "golden rain crown");
-        vk.Destroy(pipe);
+        GoldDestroy(vk, pipe);
         check.Expect(got != null, "rain crown: the stage was refused (logged above)");
         if (got == null) return;
         log.Info(FormattableString.Invariant(

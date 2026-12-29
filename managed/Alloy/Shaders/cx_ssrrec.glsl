@@ -10,6 +10,10 @@ const vec2 CX_SSR_WEIGHT = vec2(0.005, 0.01);
 /// How far (a share of view depth) a record's depth may sit off the frame's before a later draw is judged to have
 /// covered it without a record of its own -- a hosted program, the sky -- or the attachment holds nothing.
 const float CX_SSR_RECORD = 0.01;
+/// What the roughness lane carries past the roughness, which never reaches it (cx_reflrec's cxReflSky): the lit stage
+/// mirrored the sky there on a water film for want of a probe, and the weight lane holds the weight grey in r and the
+/// light that sky took in g.
+const float CX_SSR_SKY = 2.0;
 
 /// A unit normal onto the octahedron, unfolded to [-1, 1]^2.
 vec2 CxOctEncode(vec3 n)
@@ -81,8 +85,10 @@ bool CxRecRead(sampler2D recN, sampler2D recW, sampler2D hiZ, ivec2 p, out vec3 
     // the neighbours only where the plain test fails: the trace's march calls this once per candidate hit
     if (!(e < CX_SSR_RECORD) && !(e < CX_SSR_RECORD + CxHiZSlack(hiZ, p, k))) return false;
     n = CxOctDecode(r.xy);
-    rough = r.z;
+    bool sky = r.z >= CX_SSR_SKY;
+    rough = sky ? r.z - CX_SSR_SKY : r.z;
     w = texelFetch(recW, p, 0).rgb;
+    if (sky) w = vec3(w.r);
     return true;
 }
 
@@ -91,16 +97,27 @@ bool CxRecReadCapped(sampler2D recN, sampler2D recW, sampler2D hiZ, ivec2 p, flo
 {
     vec4 r = texelFetch(recN, p, 0);
     n = vec3(0.0); rough = 1.0; w = vec3(0.0);
-    if (!(r.w > 0.0) || !(r.z < cap)) return false;
+    // a record that mirrored the sky (CX_SSR_SKY) is read as CxRecRead reads it: its roughness past the flag, its weight grey
+    bool sky = r.z >= CX_SSR_SKY;
+    float rz = sky ? r.z - CX_SSR_SKY : r.z;
+    if (!(r.w > 0.0) || !(rz < cap)) return false;
     vec3 cw = texelFetch(recW, p, 0).rgb;
+    if (sky) cw = vec3(cw.r);
     if (!(max(cw.r, max(cw.g, cw.b)) > CX_SSR_WEIGHT.x)) return false;
     float k = texelFetch(hiZ, p, 0).r;
     float e = abs(r.w * k - 1.0);
     if (!(e < CX_SSR_RECORD) && !(e < CX_SSR_RECORD + CxHiZSlack(hiZ, p, k))) return false;
     n = CxOctDecode(r.xy);
-    rough = r.z;
+    rough = rz;
     w = cw;
     return true;
+}
+
+/// The light the lit stage mirrored the sky in at full-res texel p for want of a probe, per unit of the record's weight
+/// (CX_SSR_SKY), or -1 where it mirrored none. Asked once CxRecRead took the record.
+float CxRecSky(sampler2D recN, sampler2D recW, ivec2 p)
+{
+    return texelFetch(recN, p, 0).z >= CX_SSR_SKY ? texelFetch(recW, p, 0).g : -1.0;
 }
 
 /// How much of a record's reflection the pass may swap in: weight faded in over CX_SSR_WEIGHT, roughness faded out

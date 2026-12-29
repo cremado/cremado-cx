@@ -165,6 +165,35 @@ internal static unsafe class MtrFeed
     /// is said loudly rather than counted alone.</summary>
     private static int _unreadable;
 
+    /// <summary>The engine's own read of a material, which <see cref="Read"/> takes when the container read refuses one, and
+    /// how many it answered. A self-check stands its own in (<see cref="EngineReadForCheck"/>).</summary>
+    private sealed class EngineReadState
+    {
+        public Func<string, byte[]?>? Read = static name => ResLocate.EngineRead(name, ".mtr");
+        public int Took;
+    }
+    private static readonly EngineReadState _engineRead = new();
+
+    /// <summary>The engine's own read of material <paramref name="name"/>, or null; a fault reads as nothing and is said.</summary>
+    private static byte[]? EngineMtr(string name)
+    {
+        try { return _engineRead.Read?.Invoke(name); }
+        catch (Exception e)
+        {
+            _log?.Info($"MtrFeed: the engine's own read of '{name}'.mtr faulted -- {e.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>For a self-check: the engine's read <see cref="Read"/> falls back on, swapped for <paramref name="read"/>;
+    /// answers the one it replaced, which the caller puts back.</summary>
+    internal static Func<string, byte[]?>? EngineReadForCheck(Func<string, byte[]?>? read)
+    {
+        Func<string, byte[]?>? was = _engineRead.Read;
+        _engineRead.Read = read;
+        return was;
+    }
+
     /// <summary>Wire both halves. A client where the lookup cannot answer keeps the parser's hint unwired,
     /// which is the loud case the parse already counts.</summary>
     internal static void Attach(ExtenderLog log)
@@ -355,6 +384,17 @@ internal static unsafe class MtrFeed
         try
         {
             data = TexRegistry.ReadResourceBytes(name, MtrResType, out string? why);
+            // P60c: on v0.14.0 the container read refused a material the engine holds resident (it read the model naming it a
+            // moment before), and that refusal stood as "no such file" for the session: the bitmap drew as a texture, the white
+            // stand-in wherever no texture has the material's name (a snow bush's cards). v0.17.3's read takes a resident one
+            // (allowResident), so this stays as the fallback for a refusal that still comes (an NWSync or handle refusal, say):
+            // the engine's own read answers, and the [mtr] line counts each one it took.
+            if (data == null && why != null && EngineMtr(name) is { Length: > 0 } own)
+            {
+                data = own;
+                why = null;
+                _engineRead.Took++;
+            }
             if (data == null && why != null)
             {
                 unreadable = true;
@@ -400,6 +440,17 @@ internal static unsafe class MtrFeed
         // ...and whatever was built while it was missing works it out again; a reread is an override's own reset
         if (late) OverrideReset.Landed(name);
         return true;
+    }
+
+    /// <summary>GAME thread: a texture named <paramref name="name"/> did not load. When a material of that name is held as
+    /// absent, refused or never asked, it is read again now and answered either way; true when that found one the parts built
+    /// from the name never had, which the caller works out again for them (<see cref="OverrideReset"/>).</summary>
+    internal static bool Reask(string name)
+    {
+        if (!_armed || name.Length == 0) return false;
+        lock (Gate) if (_bytes.TryGetValue(name, out byte[]? had) && had != null) return false;
+        Read(name);
+        lock (Gate) return _bytes.TryGetValue(name, out byte[]? now) && now != null;
     }
 
     private static void ReadNative(string half)
@@ -503,6 +554,7 @@ internal static unsafe class MtrFeed
         if (!_armed) return "";
         lock (Gate)
             return $"[mtr] {_hint.Count} known, {_loaded} read, {_absent} absent, {_misses} asked early"
-                   + (_dropped != 0 ? $", {_dropped} dropped" : "") + (_unreadable != 0 ? $", {_unreadable} UNREADABLE" : "");
+                   + (_dropped != 0 ? $", {_dropped} dropped" : "") + (_unreadable != 0 ? $", {_unreadable} UNREADABLE" : "")
+                   + (_engineRead.Took != 0 ? $", {_engineRead.Took} through the engine's own read" : "");
     }
 }

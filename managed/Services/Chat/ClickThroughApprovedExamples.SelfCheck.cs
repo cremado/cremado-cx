@@ -6,8 +6,9 @@ using static CX.Services.Chat.ChatExamplesKit;
 namespace CX.Services.Chat;
 
 /// <summary>Click-through windows: approved examples E14-E16 and E18-E21. Oracle: window rects written by hand, a click
-/// and wheel at 700,650 inside the 500,500-900,800 window, and its tab bar as the full-width 28 px band at its top. E14
-/// draws the worst case, Auto-hide header and outline both off; E20 saves Main as window 0, as the shell does.</summary>
+/// and wheel at 700,650 inside the 500,500-900,800 window, and its tab bar as the full-width 28 px band at its top, where
+/// E21's click lands at 700,510 (an ordinary window's empty body is the game's too). E14 draws the worst case, Auto-hide
+/// header and outline both off; E20 saves Main as window 0, as the shell does.</summary>
 internal static class ClickThroughApprovedExamples
 {
     internal static void SelfCheck(ExtenderLog log)
@@ -40,7 +41,7 @@ internal static class ClickThroughApprovedExamples
             var win = layout.AddWindow(Window(500, 500))!;
             win.ClickThrough = true;
             layout.FocusedIndex = 1;
-            check.Expect(layout.WindowAt(700, 650) == -1 && !win.HitTestFull(700, 650), "E15 the click is over no chat window");
+            check.Expect(layout.WindowAt(700, 650) == -1 && !win.TakesPress(700, 650), "E15 the click is over no chat window");
             check.Expect(!win.MouseDown(700, 650), "E15 the window does not keep the press, so the game gets it");
             win.MouseUp(700, 650);
         }
@@ -116,8 +117,8 @@ internal static class ClickThroughApprovedExamples
             s.Reset();
             check.Expect(!win.ClickThrough && layout.WindowAt(700, 650) == 1, "E21 unticked, the pointer over it is over the window again");
             check.Expect(TabBar(Build(win, atlas, false, hover: true), 500, 500), "E21 unticked, hovering shows its tab bar");
-            check.Expect(win.MouseDown(700, 650), "E21 unticked, a click lands on the window");
-            win.MouseUp(700, 650);
+            check.Expect(win.MouseDown(700, 510), "E21 unticked, a click on its tab bar lands on the window");
+            win.MouseUp(700, 510);
         }
 
         if (check.Ok) log.Info("ClickThroughApprovedExamples.SelfCheck: passed");

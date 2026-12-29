@@ -86,6 +86,9 @@ pub mod flags {
     /// Writes the reactive mask (declares `fragReact`): the mask lane of [`targets::PARTICLES`] and
     /// [`targets::PARTICLES_GLOW`] takes coverage over coverage, where a program that does not has it masked.
     pub const REACT: u8 = 16;
+    /// Shades once per block of the glow layer's rate ([`super::WorldFrame::glow_rate`]): its stock programs, whose material
+    /// samples take the bias that gives a block's derivatives back a pixel's mip.
+    pub const COARSE: u8 = 32;
 }
 
 /// How a batch draws with no vertex input ([`WorldBatch::plain`]).
@@ -235,7 +238,10 @@ pub struct WorldFrame {
     pub viewport_y: i32,
     /// The screen's [`Format`] (for [`targets::SCREEN`]).
     pub screen: u8,
-    pub _pad: [u8; 3],
+    /// The fragment shading rate of the glow layer's [`flags::COARSE`] programs: 2 or 4 shade once per block; 0 or 1 shade
+    /// every pixel.
+    pub glow_rate: u8,
+    pub _pad: [u8; 2],
     /// The depth bias a batch whose raster enables it draws under: its slope factor and its constant, set once as
     /// the pass opens; both 0 sets none.
     pub bias: [f32; 2],
@@ -646,6 +652,7 @@ pub fn pipe_state(f: &WorldFrame, b: &WorldBatch, prog_flags: u8) -> Option<Pipe
     let mut blend = [AttachmentBlend::default(); MAX_COLORS];
     let mut raster = RasterState { cull: CullMode::Back as u8, ..RasterState::default() };
     let mut a2c = 0;
+    let mut fragment_size = 0;
     let one = |t: &mut AttachmentFormats, fmt: Format| {
         t.color_count = 1;
         t.colors[0] = fmt as u8;
@@ -668,7 +675,13 @@ pub fn pipe_state(f: &WorldFrame, b: &WorldBatch, prog_flags: u8) -> Option<Pipe
             let react = prog_flags & flags::REACT != 0;
             blend[1] = if react { blend_of(BlendFactor::One, BlendFactor::OneMinusSrcColor) } else { masked(ColorMask::all()) };
         }
-        targets::GLOW | targets::MASK => one(&mut t, Format::Rgba8),
+        targets::GLOW => {
+            one(&mut t, Format::Rgba8);
+            if prog_flags & flags::COARSE != 0 && f.glow_rate > 1 {
+                fragment_size = f.glow_rate;
+            }
+        }
+        targets::MASK => one(&mut t, Format::Rgba8),
         targets::VELOCITY => one(&mut t, Format::Rg16F),
         targets::COVER => {
             one(&mut t, Format::Rgba16F);
@@ -787,6 +800,7 @@ pub fn pipe_state(f: &WorldFrame, b: &WorldBatch, prog_flags: u8) -> Option<Pipe
         blend,
         targets: t,
         alpha_to_coverage: a2c,
+        fragment_size,
         prewarmed: 1,
     })
 }

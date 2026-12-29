@@ -82,10 +82,11 @@ uint CxShRank(vec3 worldPos, vec3 N, float viewDepth, float baked, float conePad
         if (slot < 0) continue;
         if (CxLightIsStatic(w) && baked > 0.5) continue;   // inPages, as above
         vec3 c, L; float att, f2, ndlRaw, ndl;
-        if (!CxPointLight(pr, cs.rgb, worldPos, N, c, L, att, f2, ndlRaw, ndl)) continue;
+        if (!CxPointLight(pr, cs.rgb, worldPos, N, CxLightCarried(w), c, L, att, f2, ndlRaw, ndl)) continue;
         if (!(ndl > 0.0) && conePad > 0.0)
         {
             float s = uWrap <= 0.0 ? 0.0 : clamp(uWrap * uFalloff.y / max(sqrt(f2) * pr.w, 1e-4), 0.0, 1.0);
+            if (CxLightCarried(w) && uCarry.y <= 0.0) s = 0.0;   // light.carrywrap off, as CxPointLight
             float surfFade = cxSurfFade.w > 0.0 ? clamp((dot(cxSurfFade.xyz, L) + conePad) * cxSurfFade.w, 0.0, 1.0) : 1.0;
             ndl = CxWrap(ndlRaw + conePad, max(s, uWrapN)) * surfFade;
         }
@@ -98,7 +99,7 @@ uint CxShRank(vec3 worldPos, vec3 N, float viewDepth, float baked, float conePad
 
 /// The kept lanes' visibilities: lane 0 keeps full PCSS (blocker search up to 10u & <=25m view depth + 4-tap fast disc),
 /// lane 1 keeps a static + dynamic hardware 2x2 PCF tap, and weak lanes 2..3 take a static-only hardware 2x2 PCF tap
-/// (skipping uLocalDynShadow on the weaker casters). The budget's dissolve is folded in.
+/// (skipping uLocalDynShadow on the weaker casters; shadow.dynsoft keeps them, below). The budget's dissolve is folded in.
 /// <paramref name="rot"/> is the disc's rotation in turns.
 vec4 CxShTapRecord(ivec4 ks, vec4 kn, vec4 kw, float rDrop, vec3 worldPos, vec3 N, float onMover, float viewDepth,
                    float rot)
@@ -112,9 +113,21 @@ vec4 CxShTapRecord(ivec4 ks, vec4 kn, vec4 kw, float rDrop, vec3 worldPos, vec3 
     }
     vec4 vis;
     vis.x = ks.x < 0 || kw.x <= 0.0 ? 1.0 : CxLocalShadowFast(ks.x, worldPos, N, kn.x, onMover, viewDepth, rot, search0, CX_LOCAL_FAST_TAPS);
-    vis.y = ks.y < 0 || kw.y <= 0.0 ? 1.0 : CxLocalShadowQ(ks.y, worldPos, N, kn.y, onMover, viewDepth, false);
-    vis.z = ks.z < 0 || kw.z <= 0.0 ? 1.0 : CxLocalShadowHardStatic(ks.z, worldPos, N, kn.z, onMover);
-    vis.w = ks.w < 0 || kw.w <= 0.0 ? 1.0 : CxLocalShadowHardStatic(ks.w, worldPos, N, kn.w, onMover);
+    // shadow.dynsoft (uMoverSoft; #476, #487): the lanes past the first keep the moving casters' shadows as v0.17.3 drew them.
+    // Upstream's tiers read the second lamp's through one hardware tap, which draws the page's texels on a creature's shadow,
+    // and the weaker two's not at all, which ends that shadow along the line where its lamp drops to third. Without disc taps
+    // CxLocalShadowFast reads each map once, with CxLocalSide, which CxLocalShadowQ lacks; on a lamp with no moving page that is
+    // CxLocalShadowHardStatic's own answer.
+    bool movers = uMoverSoft > 0.5;
+    vis.y = ks.y < 0 || kw.y <= 0.0 ? 1.0
+          : movers ? CxLocalShadowFast(ks.y, worldPos, N, kn.y, onMover, viewDepth, rot, false, 2)
+          : CxLocalShadowQ(ks.y, worldPos, N, kn.y, onMover, viewDepth, false);
+    vis.z = ks.z < 0 || kw.z <= 0.0 ? 1.0
+          : movers ? CxLocalShadowFast(ks.z, worldPos, N, kn.z, onMover, viewDepth, rot, false, 0)
+          : CxLocalShadowHardStatic(ks.z, worldPos, N, kn.z, onMover);
+    vis.w = ks.w < 0 || kw.w <= 0.0 ? 1.0
+          : movers ? CxLocalShadowFast(ks.w, worldPos, N, kn.w, onMover, viewDepth, rot, false, 0)
+          : CxLocalShadowHardStatic(ks.w, worldPos, N, kn.w, onMover);
     // the dissolve, folded into the record itself: skipped outright when nothing was dropped, so a frame with no
     // budget carries exactly the visibilities the filter returned
     return rDrop > 0.0 ? mix(vec4(1.0), vis, kw) : vis;

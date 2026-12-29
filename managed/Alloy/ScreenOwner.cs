@@ -61,9 +61,45 @@ internal static unsafe class ScreenOwner
         FrameRegistry.Global.Register(FramePhase.PostPresent, 1000, OnLowLatencySleep, "ScreenOwner.latencySleep", log);
     }
 
+    /// <summary>What the present remembers: the last state of <see cref="Renderer.LowLatencyLive"/> said in cx.log (1 on, 0 off,
+    /// 2 the knob is on but CX's own frame cap holds the driver's pacing off; -1 before the first frame), and the upload staging
+    /// blocks the last present left.</summary>
+    private sealed class PresentState { public int LatencySaid = -1, Staging; }
+
+    private static readonly PresentState _shown = new();
+
+    /// <summary>Whether the driver's low-latency pacing runs this frame (<see cref="Renderer.LowLatencyLive"/>); a change
+    /// into or out of the frame cap's hold is said once.</summary>
+    private static bool LowLatencyNow()
+    {
+        bool knob = Renderer.LowLatency.V;
+        int cap = General.FpsCap.V;
+        bool live = Renderer.LowLatencyWanted(knob, cap);
+        int state = live ? 1 : knob ? 2 : 0;
+        if (state != _shown.LatencySaid)
+        {
+            if (state == 2)
+                _log?.Info($"ScreenOwner: low-latency pacing stands aside while general.fpscap is {cap}: CX's own frame cap paces the frames");
+            else if (_shown.LatencySaid == 2)
+                _log?.Info(live ? "ScreenOwner: low-latency pacing runs again (general.fpscap off)" : "ScreenOwner: low-latency pacing off (alloy.lowlatency off)");
+            _shown.LatencySaid = state;
+        }
+        return live;
+    }
+
+    /// <summary>The spike ledger's staging flags (<c>general.spikeledger</c>), after the present, whose submit frees blocks: the
+    /// backend makes and frees them, so a count other than the last present's is this frame's doing.</summary>
+    private static void NoteStaging(VkBackend vk)
+    {
+        if (!General.SpikeLedger.V) return;
+        int blocks = vk.Staging.Blocks;
+        if (blocks != _shown.Staging) FrameZones.Flag(blocks > _shown.Staging ? FrameZones.Spike.StagingMade : FrameZones.Spike.StagingFreed);
+        _shown.Staging = blocks;
+    }
+
     private static void OnBeginRenderSubmit()
     {
-        if (Owned && AlloyDevice.VulkanMade is VkBackend vk) vk.BeginRenderSubmit(Renderer.LowLatency.V);
+        if (Owned && AlloyDevice.VulkanMade is VkBackend vk) vk.BeginRenderSubmit(LowLatencyNow());
     }
 
     private static void OnLowLatencySleep()
@@ -71,7 +107,7 @@ internal static unsafe class ScreenOwner
         if (Owned && AlloyDevice.VulkanMade is VkBackend vk)
         {
             long t0 = FrameZones.Now;
-            vk.LowLatencySleep(Renderer.LowLatency.V);
+            vk.LowLatencySleep(LowLatencyNow());
             FrameZones.Add(FrameZones.Zone.Pace, t0);
         }
     }
@@ -118,13 +154,14 @@ internal static unsafe class ScreenOwner
             if (_reset != null) _reset();
             return true;
         }
-        if (_log == null || AlloyDevice.Vulkan(_log) is not VkBackend vk || !vk.Present(_interval != null ? _interval() : 1, _log, Renderer.LowLatency.V))
+        if (_log == null || AlloyDevice.Vulkan(_log) is not VkBackend vk || !vk.Present(_interval != null ? _interval() : 1, _log, LowLatencyNow()))
         {
             AlloyGate.Fail("Vulkan could not present the frame to the window (logged above) -- the window keeps its last frame");
             RustHost.P19RendererScreenNotePresent(2);
             if (_reset != null) _reset();
             return true;
         }
+        NoteStaging(vk);
         if (_reset != null) _reset();
         if (RustHost.P19RendererScreenNotePresent(0))
         {
@@ -137,7 +174,7 @@ internal static unsafe class ScreenOwner
     /// <summary>Vulkan presents the screen now, outside the frame's own present: a notice put up ahead of a blocking
     /// compile. False (logged by the device) when it could not.</summary>
     internal static bool PresentVulkanNow()
-        => _log != null && AlloyDevice.Vulkan(_log) is VkBackend vk && vk.HasScreen && vk.Present(_interval != null ? _interval() : 1, _log, Renderer.LowLatency.V);
+        => _log != null && AlloyDevice.Vulkan(_log) is VkBackend vk && vk.HasScreen && vk.Present(_interval != null ? _interval() : 1, _log, LowLatencyNow());
 
     internal static string Stats()
     {

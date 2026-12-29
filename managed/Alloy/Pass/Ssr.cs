@@ -20,6 +20,13 @@ internal static class Ssr
         check.Expect(Array.TrueForAll(Lighting.SsrDetail.Values, v => v is >= 0 and <= 2), "every light.ssrdetail choice has its ray budget");
         check.Expect(!trace.Contains(" uColor;") && !trace.Contains("samplerCube uProbe;") && !trace.Contains(" uPlanar;"),
           "the trace fetches no colour, probe or mirror: it writes the hit and its pdf alone");
+        // weather.puddlelayer's sky flag (cx_ssrrec): the trace's own record reader takes a film that mirrored the sky as
+        // CxRecRead does, and the dry scan's literal (cx_core::alloy::shader::stages) is the flag's value
+        string dry = SlotPrograms.Text(RustHost.PassSsr, RustHost.SsrSlotDry, new ProgAt(8)).Cs;
+        check.Expect(trace.Contains("float rz = sky ? r.z - CX_SSR_SKY : r.z;") && trace.Contains("if (!(r.w > 0.0) || !(rz < uSsr.x)) return false;")
+                     && trace.Contains("if (sky) cw = vec3(cw.r);") && ShaderSource.Get("cx_ssrrec.glsl").Contains("const float CX_SSR_SKY = 2.0;")
+                     && dry.Contains("bool sky = r.z >= 2.0;"),
+          "the trace reads a film's sky record past the flag, its weight grey, and the dry scan's 2.0 is that flag");
         log.Info(check.Ok ? "Ssr.SelfCheck: passed" : "Ssr.SelfCheck: FAILED");
     }
 }

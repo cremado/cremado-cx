@@ -22,6 +22,11 @@ pub mod ui;
 pub mod workshop;
 pub mod world;
 
+/// Serialises the unit tests that drive the shared input globals (pointer capture's hold, the mouse-look drag, the UI
+/// input callbacks and the global log), which `cargo test` would otherwise run on parallel threads.
+#[cfg(test)]
+pub(crate) static INPUT_TEST_LOCK: crate::platform::sync::SpinMutex<()> = crate::platform::sync::SpinMutex::new(());
+
 /// Load a chained hook next-slot pointer (`*mut isize` stored in an [`AtomicPtr`]) as fn pointer `T`.
 ///
 /// # Safety

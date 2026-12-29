@@ -44,7 +44,8 @@ const REQUIRED_CLASSES: [&str; 7] = [
 ];
 
 const MODE_COUNT: usize = 3;
-const MODE_TOP_DOWN: i32 = 1;
+/// `CClientOptions` camera mode of the top-down camera (`MODES[1]`).
+pub const MODE_TOP_DOWN: i32 = 1;
 /// Seconds the camera takes to rise or sink to another body's height.
 const LIFT_EASE: f32 = 0.2;
 const PHASE_POST_PRESENT: usize = 2;
@@ -89,6 +90,8 @@ pub struct ModeKnobs {
     pub head_track: KnobRef,
     pub head_yaw: KnobRef,
     pub head_pitch: KnobRef,
+    /// A middle press over a window with no use for the middle button still turns the camera.
+    pub over_windows: KnobRef,
 }
 
 macro_rules! mode_knobs {
@@ -133,6 +136,7 @@ macro_rules! mode_knobs {
             head_track: KnobRef::new(concat!($prefix, ".headtrack").as_bytes()),
             head_yaw: KnobRef::new(concat!($prefix, ".headyaw").as_bytes()),
             head_pitch: KnobRef::new(concat!($prefix, ".headpitch").as_bytes()),
+            over_windows: KnobRef::new(concat!($prefix, ".overwindows").as_bytes()),
         }
     };
 }
@@ -330,6 +334,19 @@ pub fn mode_right_drag(mode: i32) -> bool {
     mode_ref(mode).is_some_and(|m| m.right.bool_or(false))
 }
 
+/// `<mode>.overwindows`: a middle press over a stock panel or a CX window still starts a look, where CX keeps the
+/// press (top-down). Default on.
+#[inline]
+pub fn mode_over_windows(mode: i32) -> bool {
+    mode_ref(mode).is_some_and(|m| m.over_windows.bool_or(true))
+}
+
+/// The engine's camera yaw as the last Control read it (the `[camera]` line's `yaw`), for the `[midpress]` lines.
+#[inline]
+pub fn engine_yaw() -> f32 {
+    STATE.lock().yaw
+}
+
 #[inline]
 pub fn mode_sens(mode: i32) -> f32 {
     mode_ref(mode).map_or(1.0, |m| m.sens.f32_or(1.0))
@@ -451,6 +468,8 @@ pub fn gate() -> u8 {
     GATE_ATOMIC.load(Ordering::Acquire) as u8
 }
 
+/// A gate the drive, the free camera and the action camera stand down for -- dialog, cutscene, clear-view, attach,
+/// a server lock.
 #[inline]
 pub fn gate_up() -> bool {
     live() && gate_blocks_mouse_look(gate())
@@ -1414,4 +1433,13 @@ pub fn reset_for_test() {
     APP_MGR_SYM.store(core::ptr::null_mut(), Ordering::Release);
     NEXT_CONTROL.store(core::ptr::null_mut(), Ordering::Release);
     TURN_ORIG.store(core::ptr::null_mut(), Ordering::Release);
+}
+
+/// Off-device: the layer's live verdict as the last Control left it (`live`, `gate`, camera `mode`).
+#[cfg(test)]
+pub(crate) fn test_set_verdict(live: bool, gate: u8, mode: i32) {
+    LIVE_ATOMIC.store(live, Ordering::Release);
+    PROBE_OK_ATOMIC.store(live, Ordering::Release);
+    GATE_ATOMIC.store(gate as i32, Ordering::Release);
+    MODE_ATOMIC.store(mode, Ordering::Release);
 }

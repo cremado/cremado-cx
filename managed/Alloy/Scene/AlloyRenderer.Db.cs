@@ -265,13 +265,15 @@ public sealed unsafe partial class AlloyRenderer
     /// <c>.lod</c> (<see cref="DbAuthoredLod"/>), or ground a decal sheet lies on (<see cref="DbDecalGround"/>).</summary>
     internal static bool DbBaseRunOnly(int i) => DbAuthoredLod(i) || DbDecalGround(i);
 
-    /// <summary>May the lightmap bake take this DB slot? Lit, still geometry of a Static object (a tile or a
+    /// <summary>May the lightmap bake take this DB slot? Lit, still, drawn geometry of a Static object (a tile or a
     /// Static placeable) and nothing else -- a baked mover would keep the light of wherever it stood when it
-    /// enrolled, and a charted copy of a dangly, skinned or animmesh range is its vertices frozen at the offer.</summary>
+    /// enrolled, a charted copy of a dangly, skinned or animmesh range is its vertices frozen at the offer, and a
+    /// hidden shadow mesh is never seen.</summary>
     internal static bool DbBakeable(int i)
     {
         if (!DbSlot(i) || !_oLit[i] || TileHlod.IsProxySlot(i)) return false;
-        if (_oDbRecipe[i] < 0 || (DrawRecipe.Flags(_oDbRecipe[i]) & (RecipeFlag.Dangly | RecipeFlag.Skinned | RecipeFlag.AnimMesh)) != 0) return false;
+        if (_oDbRecipe[i] < 0 || (DrawRecipe.Flags(_oDbRecipe[i]) & (RecipeFlag.Dangly | RecipeFlag.Skinned | RecipeFlag.AnimMesh
+                                                                     | RecipeFlag.CastOnly)) != 0) return false;
         DbId o = SceneDb.PartObj[_oDbPart[i]];
         return SceneDb.Objects.Valid(o) && (SceneDb.ObjFlags[o.Index] & (ObjFlag.Static | ObjFlag.Sky)) == ObjFlag.Static;
     }
@@ -344,11 +346,12 @@ public sealed unsafe partial class AlloyRenderer
 
     /// <summary>May a split blended body accumulate material inputs in OIT and light once per pixel? Stock-shader,
     /// lit, textured, non-PLT, non-env, non-emissive, bare-matte soft-alpha bodies with matching ambient/diffuse and
-    /// standard SrcAlpha/OneMinusSrcAlpha blending.</summary>
+    /// standard SrcAlpha/OneMinusSrcAlpha blending, and nothing on a <paramref name="creature"/>: that pass has no word for
+    /// one, so a cloak's fur would take other shadows than the cloak it is on.</summary>
     internal static bool FoliageOitEligible(bool lit, bool hasTex, bool plt, bool softAlpha, bool env, int feat,
                                             int src, int dst, int slots, in ParamRow p,
-                                            in Vector3 amb, in Vector3 dif, in Vector3 emi)
-        => lit && hasTex && !plt && softAlpha && !env
+                                            in Vector3 amb, in Vector3 dif, in Vector3 emi, bool creature = false)
+        => lit && hasTex && !plt && softAlpha && !env && !creature
            && !ShaderFeatures.IsContent(feat)
            && src == DrawRecipe.BlendSrcAlpha && dst == DrawRecipe.BlendInvSrcAlpha
            && ((slots | p.SlotFlags) & FoliageDisallowBits) == 0
@@ -392,7 +395,8 @@ public sealed unsafe partial class AlloyRenderer
         Vector3 emi = SceneDb.PartSelfIllum[part] + (SceneDb.Objects.Valid(po) ? Highlight.DrawEmissive(po.Index) : Vector3.Zero);
         return FoliageOitEligible((rf & RecipeFlag.Lit) != 0, !diffuse.IsNull, plt, soft, env, feat,
                                   DrawRecipe.Src(recipe), DrawRecipe.Dst(recipe), DrawRecipe.Slots(recipe),
-                                  in p, new Vector3(a4.X, a4.Y, a4.Z), new Vector3(d4.X, d4.Y, d4.Z), in emi)
+                                  in p, new Vector3(a4.X, a4.Y, a4.Z), new Vector3(d4.X, d4.Y, d4.Z), in emi,
+                                  creature: !_recorded.On && CreatureOf(po) >= 0)
              ? WashFoliage : WashBody;
     }
 
@@ -572,7 +576,8 @@ public sealed unsafe partial class AlloyRenderer
         // exactly the case `_oMx` names.
         _oMx[i] = true;
         _oLit[i] = (rf & RecipeFlag.Lit) != 0 && _lighting;
-        if ((rf & RecipeFlag.Lit) != 0 && (of & (ObjFlag.Static | ObjFlag.Sky)) == ObjFlag.Static && !TileHlod.IsProxyPart(part))
+        if ((rf & (RecipeFlag.Lit | RecipeFlag.CastOnly)) == RecipeFlag.Lit && (of & (ObjFlag.Static | ObjFlag.Sky)) == ObjFlag.Static
+            && !TileHlod.IsProxyPart(part))
             MeshArena.WantBake(DrawRecipe.Range(recipe));
         DbWriteObjectTerms(i, part, recipe);
         int slotFlags = _oParam[i].SlotFlags;
@@ -585,6 +590,7 @@ public sealed unsafe partial class AlloyRenderer
         _oWash[i] = wash;
         if (wash != 0) DbNoteWash(recipe, rf, of, _oLit[i], cls, decal, wash, env, slotFlags, footprints);
         _oNoCull[i] = (rf & RecipeFlag.TwoSided) != 0;
+        _oCastOnly[i] = (rf & RecipeFlag.CastOnly) != 0;
         _oBucket[i] = 0;
         // No gob pointer exists in DB mode; the questions it answered are columns.
         _oGob[i] = IntPtr.Zero;
@@ -711,7 +717,9 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The slot's class: <see cref="DbClass"/>'s, but an env-mapped instance takes <see cref="AlloyClasses.EnvClass"/>, and an
     /// opaque PLT with no env map cuts, or blends where it wears a graded colour (<see cref="PltClass"/>). <c>Material::GetIsOpaque</c>
     /// @0x4c6190 answers opaque for an env-mapped gob unasked; else it asks <c>HasAlpha</c>, which every PLT answers yes
-    /// (alpha mean 0.5), so the palette alpha is coverage -- palette row 61 is alpha 0 throughout, the "ragged cloak" colour.</summary>
+    /// (alpha mean 0.5), so the palette alpha is coverage -- palette row 61 is alpha 0 throughout, the "ragged cloak" colour.
+    /// Unless the PLT's own <c>.txi</c> says <c>blending punchthrough</c>, which the engine's material reads for a
+    /// PLT as for any texture: then it cuts in every colour (Haze's vfx_featherhat1, vfx_featherhat2, vfx_piratehat).</summary>
     private static byte DbClsOf(int part, int recipe, bool wash, bool decal)
     {
         byte cls = DbClass(recipe, wash, decal);
@@ -722,15 +730,37 @@ public sealed unsafe partial class AlloyRenderer
         // ponytail: the shadow keeps the solid silhouette -- the caster cut samples the pair texture, whose alpha
         // is 1; resolve the palette in cx_castmaskcut if a ragged cloak's shadow ever matters.
         bool plt = TexRegistry.KindOf(diffuse) == TexKind.Plt;
-        return PltClass(cls, plt, plt && DbEnvMapped(part, diffuse), plt && DbPltGraded(part, diffuse));
+        bool env = plt && DbEnvMapped(part, diffuse);
+        bool graded = plt && DbPltGraded(part, diffuse);
+        // #493: the .txi's word is filed on the slot at the texture's offer (TexRegistry.TxiMaterial), before the PLT lands
+        bool punch = graded && !env && Renderer.PltPunch.Boot && TexRegistry.TxiPunchthrough(diffuse);
+        if (punch) DbNotePltPunch(diffuse);
+        return PltClass(cls, plt, env, graded, punch);
     }
 
     /// <summary>An opaque recipe's class once its diffuse is known. A PLT with no env map takes its alpha from the
     /// palette, so it cuts at 0.2 as bucket 3 does, and blends where a row it wears is graded
-    /// (<see cref="PltPalettes.GradedRows"/>): vanilla blends that part, and a cutout drew its 0.2..1 shades solid.</summary>
-    internal static byte PltClass(byte cls, bool plt, bool envMapped, bool graded)
+    /// (<see cref="PltPalettes.GradedRows"/>): vanilla blends that part, and a cutout drew its 0.2..1 shades solid.
+    /// <paramref name="punch"/>: the PLT's <c>.txi</c> says <c>blending punchthrough</c>, so the engine draws it
+    /// (ONE, ZERO) with its depth mask on under the 0.2 test (<c>Material::SetBlendingMode</c> @0x5c5c50), whatever its
+    /// rows hold: a cutout, as <see cref="TexRegistry.Graded"/> already answers for a plain texture.</summary>
+    internal static byte PltClass(byte cls, bool plt, bool envMapped, bool graded, bool punch = false)
         => cls != (byte)AlloyClass.Opaque || !plt || envMapped ? cls
-           : graded ? (byte)AlloyClass.Blended : (byte)AlloyClass.Cutout;
+           : graded && !punch ? (byte)AlloyClass.Blended : (byte)AlloyClass.Cutout;
+
+    /// <summary>The texture slots already named by <see cref="DbNotePltPunch"/>.</summary>
+    private static readonly bool[] _pltPunchSaid = new bool[TexRegistry.MaxSlots];
+
+    /// <summary>One cx.log line per PLT the punch-through keeps a cutout although it wears a graded colour, so a
+    /// session's log names the worn pieces the rule reached. Diagnostic only: a reused slot index stays quiet.</summary>
+    private static void DbNotePltPunch(TexId diffuse)
+    {
+        int i = diffuse.Index;
+        if ((uint)i >= (uint)_pltPunchSaid.Length || _pltPunchSaid[i]) return;
+        _pltPunchSaid[i] = true;
+        _log?.Info($"AlloyRenderer: [pltpunch] '{TexRegistry.ResrefOf(diffuse)}' wears a graded palette colour and its .txi says "
+                   + "blending punchthrough: drawn as a cutout, solid as the game draws it (#493; alloy.pltpunch 0 blends it)");
+    }
 
     /// <summary>Does a layer the PLT uses resolve, on this part, to a graded row? Its own rows where it has them,
     /// else its object's.</summary>
@@ -988,6 +1018,9 @@ public sealed unsafe partial class AlloyRenderer
         int first = SceneDb.ObjPartFirst[o], n = SceneDb.ObjPartCount[o];
         int withMesh = 0, withRecipe = 0, seated = 0, withRange = 0, drawn = 0, skins = 0, skinned = 0;
         string firstBad = "", tex = "";
+        // Fork (#475): one line per textured part when the object has more than one. tex0 alone names the first part's
+        // recipe texture, which hid a second PLT part drawing another texture (the hat's split plume).
+        System.Collections.Generic.List<string>? partLines = null;
         for (int k = 0; k < n; k++)
         {
             int p = first + k;
@@ -1000,6 +1033,19 @@ public sealed unsafe partial class AlloyRenderer
             int rec = SceneDb.PartRecipe[p];
             if (rec < 0) { if (firstBad.Length == 0) firstBad = $"part {k} '{PartTree.NameOf(p)}' has NO RECIPE"; continue; }
             withRecipe++;
+            {
+                TexId d0 = DrawRecipe.Tex(rec, 0);
+                int ov = SceneDb.PartTexId[p * 4];
+                bool own = SceneDb.PartPltOwn[p];
+                DbId po = SceneDb.PartObj[p];
+                int row7 = own ? SceneDb.PartPltRow[p * SceneDb.PltLayers + 7]
+                         : SceneDb.Objects.Valid(po) ? SceneDb.ObjPltRow[po.Index * SceneDb.PltLayers + 7] : -1;
+                (partLines ??= new System.Collections.Generic.List<string>()).Add(
+                    $"part {k} '{PartTree.NameOf(p)}' recipe tex0={(d0.IsNull ? "(none)" : TexRegistry.ResrefOf(d0))}"
+                    + $" slot0={(ov == 0 ? "(the model's)" : TexRegistry.ResrefOf(new TexId((uint)ov)))}"
+                    + $" mtr={SceneDb.PartMtr[p]?.Name ?? "-"} cls={(AlloyClass)DbClsOf(p, rec, false, false)}"
+                    + $" rows={(own ? "part" : "object")} row7={row7}");
+            }
             if (tex.Length == 0)
             {
                 TexId d = DrawRecipe.Tex(rec, 0);
@@ -1027,6 +1073,9 @@ public sealed unsafe partial class AlloyRenderer
                    + $"anim='{CX.Alloy.Db.DbAnim.CurrentAnimation(obj) ?? "-"}'"
                    + (CX.Alloy.Db.DbAnim.IsAnimating(obj) ? "" : " NOT ANIMATING") + tex
                    + (firstBad.Length > 0 ? $" | FIRST REFUSAL: {firstBad}" : ""));
+        if (partLines is { Count: > 1 })
+            foreach (string line in partLines)
+                _log?.Info($"AlloyRenderer: [db pc] {new string(' ', depth * 2 + 4)}{line}");
     }
 
     /// <summary>A DB slot's BASE index range, for a consumer that would otherwise walk the VDO item tables.
@@ -1111,12 +1160,13 @@ public sealed unsafe partial class AlloyRenderer
         return true;
     }
 
-    /// <summary>Cast admission and fade state for DB slot <paramref name="i"/>, shared by the fold
-    /// (<see cref="DbStage"/>, <see cref="DbReclassified"/>, <see cref="DbRefreshObjectCast"/>) and the colour
-    /// walk (<see cref="StageDbPart"/>) so off-frustum static casters match visible ones.</summary>
-    private static bool DbCastAdmission(int i, int part, int o, bool lit, out bool fading, out bool faded)
+    /// <summary>Cast admission and fade state for DB slot <paramref name="i"/>, for the edges that ask ahead of any stage
+    /// (<see cref="DbReclassified()"/>, <see cref="DbRefreshObjectCast"/>). Rust's stage has the same rule (<c>stage/write.rs</c>,
+    /// <c>write_cast</c>), so off-frustum static casters match visible ones. <paramref name="view"/> is the caster views it
+    /// leaves out (<see cref="CastAdmits"/>); a cast on a diffuse still loading is flagged in <paramref name="c"/>.</summary>
+    private static bool DbCastAdmission(int i, int part, int o, bool lit, out bool fading, out bool faded, out byte view, ref StageCounters c)
     {
-        fading = false; faded = false;
+        fading = false; faded = false; view = 0;
         if (_gate[i].EnrollGen == 0 || _gate[i].RecEnroll != _gate[i].EnrollGen) return false;
         DbId obj = SceneDb.PartObj[part];
         if (!SceneDb.Objects.Valid(obj) || obj.Index != o) return false;
@@ -1128,7 +1178,11 @@ public sealed unsafe partial class AlloyRenderer
         Vector4 tint = SceneDb.ObjTint[o];
         float castAlpha = SceneDb.PartAlpha[part] * Unseen.Alpha(o, tint.W, lit);
         faded = castAlpha < 1f && _oCls[i] <= (byte)AlloyClass.Cutout;
-        if (fading || tint.W <= 0f || castAlpha <= 0f) return false;
+        // shadow.meshflags and weather.coverall
+        if (!ViewsAdmit(i, part, _oDbRecipe[i], CreatureObj(i) >= 0, out view, ref c)) return false;
+        // shadow.fadecast 0 (P4): the camera's own fade (a tile's roof ramp, a door) is the camera's, and the part still
+        // stands in the world and casts, at its own alpha (the record's occ.z gives the fade back to the masked casters)
+        if ((fading && Shadows.FadeCast.V) || tint.W <= 0f || castAlpha <= 0f) return false;
         if (SceneDb.LodHidden(SceneDb.PartLodTree[part], SceneDb.ObjLodShown[o])) return false;
         // Ground decals (roads, splotches, dirt/shadow overlays) decorate opaque terrain that already casts; on
         // sloped tiles opposite quad diagonals lift the sheet centimetres above the ground, so admitting it casts a
@@ -1153,11 +1207,16 @@ public sealed unsafe partial class AlloyRenderer
         DbId obj = SceneDb.PartObj[part];
         int o = SceneDb.Objects.Valid(obj) ? obj.Index : -1;
         bool fading = false, faded = false;
-        bool castOk = o >= 0 && DbCastAdmission(i, part, o, _oLit[i], out fading, out faded);
+        byte view = 0;
+        var guess = default(StageCounters);
+        bool castOk = o >= 0 && DbCastAdmission(i, part, o, _oLit[i], out fading, out faded, out view, ref guess);
+        // a cast on a diffuse still loading: the bake waits for it, as the stage's counters fold says (DbCastGuessesLanded)
+        if (guess.CastGuessed) NoteCastGuess();
         _oFading[i] = fading;
         if (faded != _castFaded[i]) { _castFaded[i] = faded; CasterGen++; }
         if (castOk != _castOk[i]) System.Threading.Interlocked.Increment(ref castOk ? ref _dbCastOn : ref _dbCastOff);
         SetCastOk(i, castOk);
+        SetCastViewFold(i, castOk ? view : (byte)0);
     }
 
     /// <summary>Re-evaluate cast admission for all seated parts of object <paramref name="o"/> on visibility or scene changes.</summary>
@@ -1476,10 +1535,29 @@ public sealed unsafe partial class AlloyRenderer
                          && CasterTouchedSlot(0) == otherSlot && CasterTouchedSlot(1) == slot,
                          "DbStage appends fold mover touches without discarding prior colour-build entries");
 
-            SceneDb.PartFade[pi] = 0.5f;
-            check.Expect(DbStage(slot) && !CastOk(slot), "tilefading under 1 revokes cast admission in DbStage");
-            SceneDb.PartFade[pi] = 1f;
-            check.Expect(DbStage(slot) && CastOk(slot), "restoring PartFade == 1 restores cast admission in DbStage");
+            // shadow.fadecast (P4) pinned each way, and put back whatever happens: upstream's two clauses are its rule (1);
+            // ours (0, the default) keeps a camera-faded part casting, the fade given back in the record's occ.z
+            bool fadeCastWas = Shadows.FadeCast.V;
+            try
+            {
+                Shadows.FadeCast.V = true;
+                SceneDb.PartFade[pi] = 0.5f;
+                check.Expect(DbStage(slot) && !CastOk(slot), "tilefading under 1 revokes cast admission in DbStage");
+                DbRefreshObjectCast(pi, 1);
+                check.Expect(!CastOk(slot), "...and where an edge asks ahead of the stage");
+                SceneDb.PartFade[pi] = 1f;
+                check.Expect(DbStage(slot) && CastOk(slot), "restoring PartFade == 1 restores cast admission in DbStage");
+                Shadows.FadeCast.V = false;
+                SceneDb.PartFade[pi] = 0.5f;
+                check.Expect(DbStage(slot) && CastOk(slot) && _dData[slot].Occ.Z > 0f,
+                             $"shadow.fadecast 0: a tilefading part keeps casting in DbStage, its fade given back in occ.z ({_dData[slot].Occ.Z})");
+                DbRefreshObjectCast(pi, 1);
+                check.Expect(CastOk(slot), "...and where an edge asks ahead of the stage");
+                SceneDb.PartFade[pi] = 1f;
+                check.Expect(DbStage(slot) && CastOk(slot) && _dData[slot].Occ.Z == 0f,
+                             "shadow.fadecast 0: back at PartFade == 1 the part still casts and gives nothing back");
+            }
+            finally { Shadows.FadeCast.V = fadeCastWas; }
 
             SceneDb.PartReveal[pi] = 0f;
             _gate[slot].RecGen = _recEpoch - 1;
@@ -1522,6 +1600,32 @@ public sealed unsafe partial class AlloyRenderer
             SceneDb.PartLodTree[pi] = 0;
             SceneDb.ObjLodShown[oi] = 0;
             check.Expect(DbStage(slot) && CastOk(slot), "restoring enabled/unmerged/active LOD restores cast admission");
+
+            // no pass stages who is there for its shadow alone, so the fold puts its texture where a masked caster samples it
+            TexId cut = TexRegistry.AllocForCheck("cx_dbstage_cut");
+            int wasTex = SceneDb.PartTexId[pi * 4];
+            try
+            {
+                const uint Cut = 0xC0FFEE11u;   // not-an-offset: a stand-in handle value, never dereferenced
+                SceneDb.PartTexId[pi * 4] = (int)cut.Value;
+                _oCastOnly[slot] = true;
+                DbTexDirty(slot);
+                check.Expect(DbStage(slot) && CastOk(slot) && _dTexH[slot][0] != Cut && _recTexStamp[slot] == 0,
+                             "a hidden caster casts while its texture is on its way, and asks for it again");
+                TexRegistry.Land(cut, 4244u, 16, Cut);
+                DbTexDirty(slot);
+                check.Expect(DbStage(slot) && _dTexH[slot][0] == Cut && _recTid[slot] == 4244 && _recTexStamp[slot] == TexRegistry.InvalidateSerial,
+                             $"the fold gives a hidden caster its texture ({_dTexH[slot][0]:X}, by the name {_recTid[slot]})");
+            }
+            finally
+            {
+                SceneDb.PartTexId[pi * 4] = wasTex;
+                _oCastOnly[slot] = false;
+                DbTexDirty(slot);
+                (_dTexH[slot], _recTid[slot]) = (default, 0);
+                TexRegistry.Release(cut);
+                TexRegistry.Forget("cx_dbstage_cut");
+            }
 
             // what the player's options and the scene say is asked at every stage, not kept from the one before
             Unseen.Look dressed = Unseen.Dress;

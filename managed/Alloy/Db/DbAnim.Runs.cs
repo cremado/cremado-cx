@@ -153,6 +153,7 @@ public static unsafe partial class DbAnim
         // A null, empty or literal "NULL" name is "stop everything", and it answers 1.
         if (string.IsNullOrEmpty(name) || string.Equals(name, "NULL", StringComparison.OrdinalIgnoreCase))
         {
+            if (_lightOnly[i]) ProbeQueueGone(i, LightRunCase.Stopped);
             ClearQueue(i);
             Moved(i);
             SceneDb.Objects.Mark(i, Dirty.Anim);
@@ -191,6 +192,7 @@ public static unsafe partial class DbAnim
             reTime = _rTime[rs];
             reBlend = _rBlend[rs];
             reFade = _rFade[rs];
+            if (_lightOnly[i] && (flags & RunFlags.EndOnly) != 0) ProbeEnd(i, rs, LightRunCase.EndOnly);
             Remove(i, reuse, count: false);
             if ((flags & RunFlags.EndOnly) != 0)
             {
@@ -247,6 +249,7 @@ public static unsafe partial class DbAnim
         _rRate[s] = _speed[i] * speed;
         _rPrev[s] = _rTime[s];
         if ((flags & RunFlags.Trace) != 0) _traced++;
+        if (_lightOnly[i]) ProbePlay(i, anim, s, reused != null, reTime);
 
         Moved(i);
         SceneDb.Objects.Mark(i, Dirty.Anim);
@@ -260,6 +263,7 @@ public static unsafe partial class DbAnim
             while (_runN[i] > idx + 1)
             {
                 AnimDef? old = _rAnim[Slot(i, idx + 1)];
+                if (_lightOnly[i]) ProbeEnd(i, Slot(i, idx + 1), LightRunCase.Evicted);
                 Remove(i, idx + 1);
                 Lifecycle(obj, DonePrefix, old);
                 if (!Still(obj, idx, anim, out s)) return 1;
@@ -315,6 +319,7 @@ public static unsafe partial class DbAnim
     private static bool Advance(DbId obj, float dt, int n)
     {
         int i = obj.Index;
+        if (_lightOnly[i]) _lightSteps[i]++;
         for (int k = n - 1; k >= 0; k--)
         {
             if (k >= _runN[i]) continue;
@@ -329,6 +334,7 @@ public static unsafe partial class DbAnim
             _rPrev[s] = ph.Prev;
             if (ph.RemoveAndDone != 0)
             {
+                if (_lightOnly[i]) ProbeEnd(i, s, LightRunCase.Finished);
                 // Removed FIRST, then the event -- so a handler that walks the queue cannot see the run it is
                 // being told about.
                 Remove(i, k);
@@ -390,7 +396,11 @@ public static unsafe partial class DbAnim
             if (wr.Crossfaded != 0) _crossfades++;
             if (wr.EvictOlder != 0)
             {
-                while (_runN[i] > k + 1) Remove(i, k + 1);
+                while (_runN[i] > k + 1)
+                {
+                    if (_lightOnly[i]) ProbeEnd(i, Slot(i, k + 1), LightRunCase.Evicted);
+                    Remove(i, k + 1);
+                }
                 w = _rBlend[s];
             }
 

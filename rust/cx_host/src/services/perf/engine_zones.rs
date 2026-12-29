@@ -4,6 +4,7 @@
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr, Ordering};
 
+use cx_core::framework::frame_zones::ZONE_PACE;
 use cx_core::perf::cores::{
     EV_DEMANDS, RES_SOURCE_BUCKETS, RESTYPE_MDL, ZONE_AI, ZONE_ALLOY, ZONE_BCN, ZONE_DEMAND,
     ZONE_ENROLL, ZONE_GUI, ZONE_IMAGE, ZONE_NET, ZONE_PRESENT, ZONE_RES, ZONE_SEAM, ZONE_SHADOW,
@@ -15,7 +16,7 @@ use crate::engine::engine_gen::views::{CKeyTableEntry, CRes};
 use crate::engine::engine_gen::{SymId, fns};
 use crate::runtime::frame_zones;
 use crate::runtime::service::HostContext;
-use crate::services::{read_slot, read_trampoline};
+use crate::services::{read_slot, read_trampoline, store_opt_fn};
 
 const IMAGE_PRIORITY: i32 = 100;
 const DEMAND_PRIORITY: i32 = 100;
@@ -40,6 +41,55 @@ static DEMAND_TEX_TICKS: AtomicI64 = AtomicI64::new(0);
 static RES_TEX: [AtomicI64; RES_SOURCE_BUCKETS] = [const { AtomicI64::new(0) }; RES_SOURCE_BUCKETS];
 static RES_REST: [AtomicI64; RES_SOURCE_BUCKETS] =
     [const { AtomicI64::new(0) }; RES_SOURCE_BUCKETS];
+
+/// `FrameZones.SlowDemand(restype, resref, ticks)`: an outermost demand past the managed side's `SlowDemandMs`,
+/// with the resource's 16-byte resref (all zero when it has no key entry). Called on the demanding thread.
+pub type SlowDemandCb = unsafe extern "C" fn(restype: u16, resref16: *const u8, ticks: i64);
+
+static SLOW_DEMAND_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+/// The slow-demand report's threshold.
+struct SlowDemandState {
+    /// The demand time, in ticks, past which a demand is named to `SLOW_DEMAND_CB`; 0 names none.
+    ticks: AtomicI64,
+}
+static SLOW_DEMAND: SlowDemandState = SlowDemandState { ticks: AtomicI64::new(0) };
+
+/// Ticks of `slow_ms` milliseconds at `freq` ticks a second; 0 (name nothing) for a non-positive input.
+pub(crate) fn slow_demand_threshold(slow_ms: f64, freq: i64) -> i64 {
+    if slow_ms.is_nan() || slow_ms <= 0.0 || freq <= 0 {
+        return 0;
+    }
+    let t = slow_ms * (freq as f64) / 1000.0;
+    if t >= i64::MAX as f64 { i64::MAX } else { (t as i64).max(1) }
+}
+
+/// An outermost demand of `dt` ticks is named when a threshold is set and `dt` is past it.
+#[inline]
+pub(crate) const fn is_slow_demand(dt: i64, threshold: i64) -> bool {
+    threshold > 0 && dt > threshold
+}
+
+/// Register (or clear with `None`) the slow-demand report and its threshold in milliseconds.
+pub fn set_slow_demand(cb: Option<SlowDemandCb>, slow_ms: f64) {
+    store_opt_fn(&SLOW_DEMAND_CB, cb);
+    let ticks = if cb.is_some() { slow_demand_threshold(slow_ms, frame_zones::freq()) } else { 0 };
+    SLOW_DEMAND.ticks.store(ticks, Ordering::Release);
+}
+
+/// Name a slow outermost demand: its restype, the resref through its key-table entry, and its ticks.
+fn report_slow_demand(rt: u16, res: isize, dt: i64) {
+    let Some(cb) = (unsafe { read_trampoline::<SlowDemandCb>(&SLOW_DEMAND_CB) }) else {
+        return;
+    };
+    let mut name = [0u8; CKeyTableEntry::RES_REF_COUNT];
+    if res != 0 {
+        let entry = CKeyTableEntry::new(unsafe { CRes::new(res).key_entry() });
+        if !entry.is_null() {
+            unsafe { core::ptr::copy_nonoverlapping(entry.res_ref_ptr(), name.as_mut_ptr(), name.len()) };
+        }
+    }
+    unsafe { cb(rt, name.as_ptr(), dt) };
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -227,6 +277,10 @@ unsafe extern "C" fn on_demand(self_ptr: isize, res: isize) -> i64 {
         if let Some(ev_idx) = ev {
             frame_zones::count(ev_idx, 1);
         }
+        // P57 (DESIGN_hitch D0): a slow one by restype and resref into the spike ledger's ring (cold: past 4 ms only)
+        if is_slow_demand(dt, SLOW_DEMAND.ticks.load(Ordering::Acquire)) {
+            report_slow_demand(rt, res, dt);
+        }
     }
     r
 }
@@ -281,16 +335,29 @@ unsafe extern "C" fn on_res(self_ptr: isize, a: u32) -> i64 {
     r
 }
 
+/// The brackets the AI update contains, net of which `Ai` is the update itself: every renderer bracket the scene
+/// render runs from it, the present, and `Pace` -- the driver's low-latency sleep and `general.fpscap`'s wait at
+/// PostPresent, up to ~8 ms a frame at 120 fps. `Bcn` is subtracted from `Enroll` already,
+/// so it must not land in `Ai` instead.
+pub(crate) const AI_INNER_ZONES: [usize; 9] = [
+    ZONE_ENROLL,
+    ZONE_SHADOW,
+    ZONE_SHIM,
+    ZONE_ALLOY,
+    ZONE_UI,
+    ZONE_PRESENT,
+    ZONE_SEAM,
+    ZONE_PACE,
+    ZONE_BCN,
+];
+
 #[inline]
 fn inner_ai_ticks() -> i64 {
-    frame_zones::ticks(ZONE_ENROLL)
-        + frame_zones::ticks(ZONE_SHADOW)
-        + frame_zones::ticks(ZONE_SHIM)
-        + frame_zones::ticks(ZONE_ALLOY)
-        + frame_zones::ticks(ZONE_UI)
-        + frame_zones::ticks(ZONE_PRESENT)
-        + frame_zones::ticks(ZONE_SEAM)
-        + frame_zones::ticks(ZONE_BCN)
+    let mut sum = 0i64;
+    for z in AI_INNER_ZONES {
+        sum = sum.saturating_add(frame_zones::ticks(z));
+    }
+    sum
 }
 
 unsafe extern "C" fn on_ai(self_ptr: isize) -> i64 {
@@ -315,4 +382,60 @@ unsafe extern "C" fn on_gui(self_ptr: isize, dt: f32) -> i64 {
     };
     frame_zones::add(ZONE_GUI, t, 0);
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::AtomicU64;
+    use cx_core::framework::frame_zones::NESTED_IDX;
+
+    #[test]
+    fn ai_is_net_of_pace_and_present() {
+        // P57c's Inner(): the renderer brackets, the present, Pace (driver sleep + fpscap wait) and Bcn.
+        for z in [ZONE_PRESENT, ZONE_PACE, ZONE_ALLOY, ZONE_SEAM, ZONE_BCN] {
+            assert!(AI_INNER_ZONES.contains(&z), "Ai must subtract zone {z}");
+        }
+        assert!(!AI_INNER_ZONES.contains(&ZONE_AI) && !AI_INNER_ZONES.contains(&ZONE_NET));
+        assert!(!AI_INNER_ZONES.contains(&ZONE_DEMAND), "a demand inside the AI update is the update's own");
+        // Every inner zone but Bcn is top-level, so none of them double-counts against the residual.
+        assert!(AI_INNER_ZONES.iter().all(|&z| z < NESTED_IDX || z == ZONE_BCN));
+    }
+
+    #[test]
+    fn slow_demand_threshold_matches_the_managed_rule() {
+        // FrameZones.SlowDemandMs = 4: `dt * 1000 > 4 * freq`, i.e. past 40,000 ticks at 10 MHz.
+        assert_eq!(slow_demand_threshold(4.0, 10_000_000), 40_000);
+        assert!(is_slow_demand(40_001, 40_000) && !is_slow_demand(40_000, 40_000));
+        assert_eq!(slow_demand_threshold(0.0, 10_000_000), 0);
+        assert_eq!(slow_demand_threshold(f64::NAN, 10_000_000), 0);
+        assert_eq!(slow_demand_threshold(4.0, 0), 0);
+        assert!(!is_slow_demand(i64::MAX, 0), "no threshold set names nothing");
+    }
+
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    static SEEN_TICKS: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn fake_slow_demand(restype: u16, resref16: *const u8, ticks: i64) {
+        let name = unsafe { core::slice::from_raw_parts(resref16, 16) };
+        let zeros = name.iter().all(|&b| b == 0);
+        SEEN.store(u64::from(restype) | (u64::from(zeros) << 32), Ordering::Release);
+        SEEN_TICKS.store(ticks, Ordering::Release);
+    }
+
+    #[test]
+    fn slow_demand_reaches_the_managed_ring_with_restype_resref_and_ticks() {
+        set_slow_demand(Some(fake_slow_demand), 4.0);
+        assert_eq!(SLOW_DEMAND.ticks.load(Ordering::Acquire), slow_demand_threshold(4.0, frame_zones::freq()));
+        assert!(SLOW_DEMAND.ticks.load(Ordering::Acquire) > 0);
+        report_slow_demand(2017, 0, 123_456);
+        assert_eq!(SEEN.load(Ordering::Acquire), 2017 | (1 << 32), "restype, and an empty resref with no key entry");
+        assert_eq!(SEEN_TICKS.load(Ordering::Acquire), 123_456);
+
+        set_slow_demand(None, 4.0);
+        assert_eq!(SLOW_DEMAND.ticks.load(Ordering::Acquire), 0);
+        SEEN.store(0, Ordering::Release);
+        report_slow_demand(2017, 0, 999);
+        assert_eq!(SEEN.load(Ordering::Acquire), 0, "cleared, nothing is named");
+    }
 }

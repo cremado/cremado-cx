@@ -155,7 +155,8 @@ internal static unsafe class SsaoPass
             check.Expect(Strength > 0f && Ao.Strength.Min > 0f, "the strength never reads 0 -- a zero exponent is pow(v, 0) = 1, no occlusion at all");
             check.Expect(Describe().Contains("radius") && Describe().Contains("strength") && Describe().Contains("dirs"), "/ao reports its dials");
             check.Expect(fs.Contains("fract(b / 16.0 + float(uFrame) * 0.618034)"), "the raw stage's noise phase rotates with uFrame, which the single-frame estimate leaves at 0");
-            check.Expect(Ao.Dirs.Default == 1 && Ao.Steps.Default == 3, "one slice at its full step count is the per-frame horizon");
+            check.Expect(Ao.Dirs.RungValue(2) == 1 && Ao.Steps.RungValue(2) == 3,
+                         "one slice at its full step count is the per-frame horizon (the high rung, whichever the player picked)");
             check.Expect(PassRegistry.Global.Find("ao")?.Revoke != null,
               "the pass's own lifecycle registers a revoke: that walk is the only thing that reaches the accumulator at "
               + "an area transition, where the history is another place's");

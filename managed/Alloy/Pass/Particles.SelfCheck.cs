@@ -124,6 +124,20 @@ internal static unsafe partial class Particles
         int iFog = ParticleFsMain.IndexOf("CxFogFactor(vWorld, vViewZ)", StringComparison.Ordinal);
         check.Expect(iDiscard >= 0 && iLit > iDiscard && iSoft > iLit && iEmis > iSoft && iFog > iEmis,
           "the fragment stage runs discard -> light -> soften -> emit -> fog, in that order");
+        // P17: a weather fog card -- an alpha-blended sprite whose texture carries the transparent magenta texel at
+        // 0,0 that our content stamps and the normal game's own stage keys on -- fades LINEARLY over particles.fogslab
+        // metres of depth instead of the engine's squared 0.2. Every other particle keeps the engine's fade, 0 is
+        // v0.14.0, and the test sits with the soft fade, after the discard and the light.
+        int iCard = ParticleFsMain.IndexOf("bool fogCard = uSoftOn != 0 && CxFogCard();", StringComparison.Ordinal);
+        check.Expect(ParticleFsHead.Contains("uniform float uFogSlab;")
+          && ParticleFsMain.Contains("if (uFogSlab <= 0.0 || uAdditive != 0 || uAlphaCut >= 0.0) return false;")
+          && ParticleFsMain.Contains("all(lessThan(abs(sig - vec4(1.0, 0.0, 1.0, 0.0)), vec4(0.02)))")
+          && ParticleFsMain.Contains("float k = fogCard ? clamp(gap / uFogSlab, 0.0, 1.0) : clamp(gap * vSoft, 0.0, 1.0);")
+          && ParticleFsMain.Contains("c.a *= fogCard ? k : k * k;")
+          && iCard > iLit && iCard < iSoft,
+          "fog slab: a weather fog card fades linearly over particles.fogslab, every other particle as the engine does");
+        check.Expect(FogSlab.Default == FogSlabDefault && FogSlab.Min == 0f,
+          "fog slab: the default is the normal game's slab, and 0 gives back the engine's fade");
         // Given the three particle classes: additive, alpha-blended and punch-through
         // When the pass picks the layer each class draws into
         // Then the additive class alone draws into the display-space glow layer, as the stock client adds it to its

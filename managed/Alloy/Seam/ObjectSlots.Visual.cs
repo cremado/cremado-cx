@@ -43,7 +43,7 @@ public sealed unsafe partial class ObjectSlots
     {
         if (!Live(self, 48, out DbId id, out nint shell)) return;
         if (Renderer.HlDiag.V) Facade.Log?.Info($"[hldiag] SetColorShifting o={id.Index} ({colour.X:F2},{colour.Y:F2},{colour.Z:F2}) a={alpha:F2} propagate={propagate}");
-        Shift(id, self, shell, colour.V, alpha, illum: false, propagate != 0, 0);
+        Shift(id, self, shell, colour.V, SeeThroughSolid.Alpha(id, shell, alpha), illum: false, propagate != 0, 0, alpha);
     }
 
     /// <summary><c>Gob::SetIllumination(Vector colour, int propagate)</c> @0x4390a0: the same shape one offset
@@ -61,32 +61,34 @@ public sealed unsafe partial class ObjectSlots
     /// attach snap), so the cut needs no line of its own.</summary>
     private const int MaxShiftDepth = 256;
 
-    /// <summary>A colour shift (or, with <paramref name="illum"/>, an illumination) on one object and on what
-    /// shares or inherits it. A grafted piece is part of the engine's ONE gob, so it always takes it; with
-    /// <paramref name="propagate"/>, each seam rider takes it too, as <c>PropagateColorShifting</c> @0x49fd90 /
-    /// <c>PropagateIllumination</c> @0x49fe00 give it to the gob a <c>CAurBehaviorAttach</c> carries.</summary>
-    internal static void Shift(DbId id, nint self, nint shell, Vector3 colour, float alpha, bool illum, bool propagate, int depth)
+    /// <summary>A colour shift (or, with <paramref name="illum"/>, an illumination) on one object and what shares it: a
+    /// grafted piece, part of the engine's ONE gob, always; each seam rider with <paramref name="propagate"/>, as
+    /// <c>PropagateColorShifting</c> @0x49fd90 / <c>PropagateIllumination</c> @0x49fe00 give it to an attached gob.
+    /// The draw takes <paramref name="alpha"/>; the pick keeps <paramref name="game"/>, the game's own (NaN: the same).</summary>
+    internal static void Shift(DbId id, nint self, nint shell, Vector3 colour, float alpha, bool illum, bool propagate, int depth,
+                               float game = float.NaN)
     {
         bool highlight = Highlight.Refreshing;
-        WriteShift(id, shell, colour, alpha, illum, highlight);
+        WriteShift(id, shell, colour, alpha, illum, highlight, game);
         for (int k = SceneDb.FirstRider(id.Index); k != 0; k = SceneDb.NextRider(k - 1))
         {
             int c = k - 1;
             if (SceneDb.ObjAttachTo[c].Value != id.Value || !SceneDb.Objects.LiveAt(c)) continue;
             DbId cid = SceneDb.Objects.IdAt(c);
             nint cs = Facade.ObjectShell(cid);
-            if (DbAnim.Grafted(c)) { WriteShift(cid, cs, colour, alpha, illum, highlight); continue; }
+            if (DbAnim.Grafted(c)) { WriteShift(cid, cs, colour, alpha, illum, highlight, game); continue; }
             if (!propagate || SceneDb.ObjAttachMode[c] == SceneDb.AttachNone) continue;
             if (cs == 0 || new Gob(cs).PropagateHilite == 0) continue;
             if (depth >= MaxShiftDepth) continue;
-            Shift(cid, cs, cs, colour, alpha, illum, true, depth + 1);
+            Shift(cid, cs, cs, colour, alpha, illum, true, depth + 1, game);
         }
         if (propagate) FireEvent(self, illum ? EventNames.PropagateIllumination : EventNames.PropagateColorShift, 0);
     }
 
     /// <summary>One object's own colour-shift or illumination words and columns; <paramref name="highlight"/> when the
-    /// colour is a highlight's, which <see cref="Highlight.DrawTint(int)"/> and <see cref="Highlight.DrawEmissive(int)"/> may leave out.</summary>
-    private static void WriteShift(DbId id, nint shell, Vector3 colour, float alpha, bool illum, bool highlight)
+    /// colour is a highlight's, which <see cref="Highlight.DrawTint(int)"/> and <see cref="Highlight.DrawEmissive(int)"/> may leave out.
+    /// The pick's column takes <paramref name="game"/> when it is set.</summary>
+    private static void WriteShift(DbId id, nint shell, Vector3 colour, float alpha, bool illum, bool highlight, float game = float.NaN)
     {
         int i = id.Index;
         if (illum)
@@ -110,8 +112,9 @@ public sealed unsafe partial class ObjectSlots
             g.Colour = colour;
             g.Alpha = alpha;
         }
-        // the pick reads the engine's alpha (a faded object is out of it); the draw, PlaceableHold's held one at 1
-        SceneDb.HitObjAlpha[i] = alpha;
+        // the pick (and Unseen) read the game's alpha (a faded object is out of it); the draw, CX's: a see-through
+        // creature's solid one, or PlaceableHold's held one at 1
+        SceneDb.HitObjAlpha[i] = float.IsNaN(game) ? alpha : game;
         SceneDb.ObjTint[i] = new Vector4(colour, shell != 0 && PlaceableHold.Held(shell) ? 1f : alpha);
         Flag(id, SeamFlag.ColourShift, true);
         Flag(id, SeamFlag.HighlightShift, highlight);
@@ -127,7 +130,7 @@ public sealed unsafe partial class ObjectSlots
         if (Has(root, SeamFlag.ColourShift))
         {
             Vector4 t = SceneDb.ObjTint[r];
-            WriteShift(child, cs, new Vector3(t.X, t.Y, t.Z), rs != 0 ? new Gob(rs).Alpha : t.W, false, Has(root, SeamFlag.HighlightShift));
+            WriteShift(child, cs, new Vector3(t.X, t.Y, t.Z), rs != 0 ? new Gob(rs).Alpha : t.W, false, Has(root, SeamFlag.HighlightShift), SceneDb.HitObjAlpha[r]);
         }
         if (Has(root, SeamFlag.Illuminated)) WriteShift(child, cs, SceneDb.ObjEmissive[r], 0f, true, Has(root, SeamFlag.HighlightIllum));
     }

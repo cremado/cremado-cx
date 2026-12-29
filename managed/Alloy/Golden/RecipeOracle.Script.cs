@@ -335,7 +335,7 @@ internal static partial class RecipeOracle
             (string, Action<NodeDef>)[] twins =
             [
                 ("the same", static _ => { }), ("moved", static n => n.Position = new Vector3(1, 0, 0)), ("turned", static n => n.Orientation = new Quaternion(0, 0, 1, 0)), ("scaled", static n => n.Scale = 2f),
-                ("not drawn", static n => n.Mesh!.Render = false), ("hinted", static n => n.Mesh!.TransparencyHint = 1), ("another fade", static n => n.Mesh!.TileFade = 1),
+                ("not drawn", static n => n.Mesh!.Render = n.Mesh.Shadow = false), ("hinted", static n => n.Mesh!.TransparencyHint = 1), ("another fade", static n => n.Mesh!.TileFade = 1),
                 ("additive", static n => n.Mesh!.RenderHint = "additive"), ("water", static n => n.Mesh!.RenderHint = "water"), ("a skin", static n => n.Skin = Skin()), ("a dangly", static n => n.Kind = NodeKind.Dangly),
                 ("transparent material", static n => n.Mesh!.MaterialName = "orc_clear"), ("volumetric", static n => n.Mesh!.MaterialName = "orc_vol"), ("reads the frame", static n => n.Mesh!.MaterialName = "orc_fb"),
                 ("mode 2", static n => n.Mesh!.MaterialName = "orc_mode"), ("two-sided", static n => n.Mesh!.MaterialName = "orc_two"),
@@ -369,7 +369,7 @@ internal static partial class RecipeOracle
         private void NothingToDraw()
         {
             MeshDef hidden = Quad("orc_diff"), empty = Quad("orc_diff");
-            hidden.Render = false; empty.Indices = Array.Empty<uint>();
+            hidden.Render = hidden.Shadow = false; empty.Indices = Array.Empty<uint>();
             ModelDef m = Model("orc_nothing", null, hidden, empty);
             Ask(m, -1); Ask(m, 0); AskAll(m); Ask(m, 4); Ask(m, int.MaxValue); Ask(m, int.MinValue);
             Say($"{DrawRecipe.InternDynamic(m, 2, 1)} {DrawRecipe.InternDynamic(m, 9, 1)} {DrawRecipe.InternDynamic(m, 1, 1)}");

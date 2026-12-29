@@ -5,7 +5,8 @@ uniform sampler2D uHdr;
 uniform sampler2D uBloom;
 uniform sampler2D uDepth;  // CX-374: the owned depth, reversed; the sky sits at exactly 0.0 (SkyOwnedPass's DepthRange)
 uniform int uSkyRaw;      // CX-374: 1 = a sky pixel skips exposure and the tonemap (see main); 0 with no dome drawn
-uniform int uSkyCover;    // 1 = uDepth holds the sky's coverage of the pixel, 0..1, laid on an FSR frame's colour
+uniform int uSkyCover;    // bit 0: uDepth holds the sky's coverage of the pixel, 0..1, laid on an upscaled frame's colour
+                          // bit 1: alpha is written 1, as FSR 3.1's output carries it: NVIDIA DLSS rebuilds the colour alone
 uniform int uSkyFogged;   // 1 = the volumetric fog already lies on bare sky, laid before the blended passes (cx_skyfog_f)
 // The fog's horizon band (SceneFog.SkyBand; 0 = none): at and below the horizon a far-depth pixel is fog
 // over culled ground, not sky, and is graded like the fogged geometry beside it -- raw, it read as a hole.
@@ -57,7 +58,7 @@ uniform vec4 uLutPrevBias;
 float CxSky()
 {
     float d = texture(uDepth, vUV).r;
-    return uSkyCover != 0 ? d : (d <= 0.0 ? 1.0 : 0.0);
+    return (uSkyCover & 1) != 0 ? d : (d <= 0.0 ? 1.0 : 0.0);
 }
 
 float CxResolveLuma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -117,7 +118,7 @@ void main()
     if (uImpCounts.x > 0 && uImpScale.x > 0.0)
     {
         float sceneDist = 0.0;
-        if (uSkyCover == 0)
+        if ((uSkyCover & 1) == 0)
         {
             float d = texture(uDepth, vUV).r;
             if (d > 0.0)
@@ -130,6 +131,7 @@ void main()
     }
     vec2 sampleUv = clamp(vUV + ripUv, vec2(0.001), vec2(0.999));
     vec4 hdr = texture(uHdr, sampleUv);
+    if ((uSkyCover & 2) != 0) hdr.a = 1.0;
     vec3 c = hdr.rgb + vec3(0.88, 0.94, 1.0) * ripSheen;
     float sky = CxSky();
     if (uSkyBare != 0 && uSkyFogged == 0 && CxVFogOn() && sky > 0.0) { vec4 v = CxVFogSkyUv(vUV); c = mix(c, c * v.a + v.rgb, sky); }

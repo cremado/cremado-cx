@@ -522,6 +522,7 @@ fn the_spd_chain_restarts_at_the_last_level_it_wrote() {
 
 #[test]
 fn the_mirrors_are_the_sizes_the_shim_declares() {
-    assert_eq!((size_of::<SsrArm>(), size_of::<SsrFrame>(), size_of::<SsrOut>()), (28, 280, 52));
+    assert_eq!((size_of::<SsrArm>(), size_of::<SsrFrame>(), size_of::<SsrOut>()), (28, 304, 52));
     assert_eq!(core::mem::offset_of!(SsrFrame, probe_sh), 240);
+    assert_eq!((core::mem::offset_of!(SsrFrame, wx_sky), core::mem::offset_of!(SsrFrame, wx_sky_up)), (280, 292));
 }

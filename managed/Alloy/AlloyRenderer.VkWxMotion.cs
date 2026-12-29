@@ -21,7 +21,7 @@ public sealed unsafe partial class AlloyRenderer
                                          in Matrix4x4 prevVp, ExtenderLog log)
     {
         VkWxState s = _vkWx;
-        if (s.Dev != vk || (!s.Fell && !s.Dripped) || _capturing || !Weather.MotionWanted(Fsr.On, PostChain.TaaOn, s.Late)) return;
+        if (s.Dev != vk || (!s.Fell && !s.Dripped) || _capturing || !Weather.MotionWanted(PostChain.Upscaling, PostChain.TaaOn, s.Late)) return;
         if (!VkWxMotionEnsure(vk, s, log)) return;
         VkColourState c = _vkc;
         int arena0 = c.ArenaUsed;

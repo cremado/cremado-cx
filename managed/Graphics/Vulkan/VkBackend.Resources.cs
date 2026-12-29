@@ -263,6 +263,7 @@ internal sealed unsafe partial class VkBackend
             Depth = new DepthStateFfi { Test = B(d.Depth.Test), Write = B(d.Depth.Write), Compare = (byte)d.Depth.Compare },
             AlphaToCoverage = B(d.AlphaToCoverage),
             Prewarmed = B(d.Prewarmed),
+            FragmentSize = d.FragmentSize,
         };
         for (int i = 0; i < RenderPassDesc.MaxColors; i++)
         {
@@ -287,6 +288,18 @@ internal sealed unsafe partial class VkBackend
         if (i.IsNull || Fake != null || !OnThread("Destroy")) return;
         cxrs_vk_img_destroy(_dev, i.Value);
     }
+
+    /// <summary>An image let go while a list recorded before this call may still name it, the frame's own list not yet submitted
+    /// among them, since a list naming a destroyed image is refused whole: its id resolves until one submit past the one
+    /// that frees what goes now has finished, and then it goes as <see cref="Destroy(ImageId)"/> takes it.</summary>
+    internal void Retire(ImageId i)
+    {
+        if (i.IsNull || Fake != null || !OnThread("Retire")) return;
+        WhenPassed(FreeStamp + 1, _retired ??= (id, ran) => { if (ran) Destroy(new ImageId((uint)id)); }, (int)i.Value);
+    }
+
+    /// <summary><see cref="Retire"/>'s work, made once; a device that goes first frees the image itself.</summary>
+    private Action<int, bool>? _retired;
 
     public void Destroy(SamplerId s) { if (!s.IsNull && Fake == null && OnThread("Destroy")) cxrs_vk_smp_destroy(_dev, s.Value); }
     public void Destroy(ShaderId s) { if (!s.IsNull && Fake == null && OnThread("Destroy")) cxrs_vk_shd_destroy(_dev, s.Value); }

@@ -73,7 +73,10 @@ internal static partial class Fsr
             string path = Path.Combine(ExtenderLog.Dir, "cx.log");
             if (!File.Exists(path)) { check.Skip("E6's cx.log half: no cx.log in this launch's logs folder to read"); return; }
             int said = 0;
-            foreach (string line in File.ReadLines(path)) if (line.Contains(why, StringComparison.Ordinal)) said++;
+            // the writer holds cx.log open for writing, so on Windows only a reader that shares writing may open it
+            using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)))
+                for (string? line = reader.ReadLine(); line != null; line = reader.ReadLine())
+                    if (line.Contains(why, StringComparison.Ordinal)) said++;
             check.Expect(said == 1, $"E6: cx.log says why once (said {said} times)");
         }
         finally { Forget(); }

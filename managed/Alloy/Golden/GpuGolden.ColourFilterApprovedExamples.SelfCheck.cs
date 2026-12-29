@@ -19,7 +19,7 @@ internal static partial class GpuGolden
         string tap = Function(ShaderSource.Get("cx_ownlit_synth.glsl"), "vec4 CxColourTap(");
         check.Expect(tap.Length > 0, "cx_ownlit_synth declares CxColourTap");
         if (tap.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n"
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n"
             + "float cxMode;\nfloat cxField(vec2 p) { return cxMode > 0.5 ? 0.5 + 0.01 * p.x : 0.5 + 0.5 * sin(3.14159265 * p.x); }\n"
             + "#define textureGrad(t, p, a, b) vec4(cxField(p))\n" + tap + CaseBlocks(2, 1) + """
             void main()

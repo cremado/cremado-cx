@@ -54,16 +54,20 @@ public sealed unsafe partial class CasterPass
                                                          ShadowMath.LatchUpX(ref _coverUpX, dir));
         CasterVkState st = _vk;
         st.CoverArrived = st.CoverArrived || AnyInFit(_sMoverIdx, _sMoverCount, c, dir, radius, margin);
-        bool stale = CoverRebakes(_frameInvalidate, _coverBaked, vp != _coverKeyVp, st.CoverArrived, _frameSeq - st.CoverBakedAt);
+        // weather.coverall moved: one bake owed once the records have restaged under the new admission
+        bool rekey = st.CoverRekeyAt != 0 && _frameSeq >= st.CoverRekeyAt;
+        bool stale = CoverRebakes(_frameInvalidate || rekey, _coverBaked, vp != _coverKeyVp, st.CoverArrived, _frameSeq - st.CoverBakedAt);
         if (!stale) { CoverHeld++; CoverVp = vp; _coverStamp = _frameSeq; return true; }
         // CX-50: full detail, like the lightmap's scratch cube. This map is not a shadow -- the weather
         // reads it as geometry, for where rain and snow stop, where a puddle may form and whether a grass
         // blade is sheltered -- and a simplified roof edge moves all three. Its fit is the whole
         // precipitation range, so its texels are coarse and nearly every caster would thin.
+        // weather.coverall: the cover's own set, which takes every roof v0.14.0 did whatever its shadow flags; off,
+        // it reads the shadows' still set as v0.14.0's code does.
         if (RenderView(CasterMap.SunStatic, _mapSize, CoverLayer, &vp, dir, c, radius, margin, point: false,
-                       set: CasterGather.SetStatic, detail: false))
+                       set: Weather.CoverAll.V ? CasterGather.SetCover : CasterGather.SetStatic, detail: false))
         {
-            st.CoverArrived = false; st.CoverBakedAt = _frameSeq; st.CoverWaterPending = true;
+            st.CoverArrived = false; st.CoverBakedAt = _frameSeq; st.CoverWaterPending = true; st.CoverRekeyAt = 0;
             _coverBaked = true; _coverKeyVp = vp; _coverC = c; _coverCValid = true; _coverNew = true;
             CoverVp = vp; _coverStamp = _frameSeq; CoverBakes++;
             return true;
@@ -86,6 +90,21 @@ public sealed unsafe partial class CasterPass
     /// map never saw has no wetness record.</summary>
     internal static bool CoverRebakes(bool invalidate, bool baked, bool viewChanged, bool arrived, int framesSinceBake)
         => invalidate || !baked || viewChanged || arrived && framesSinceBake >= CoverArrivalHold;
+
+    /// <summary>Frames after a <c>weather.coverall</c> change at which the cover bakes again: the next build restages
+    /// every record under the new admission, and the bracket after it collects the list the bake reads.</summary>
+    internal const int CoverRekeyFrames = 3;
+
+    /// <summary><c>weather.coverall</c> moved: every record restages its cast admission and views, the gather restages,
+    /// and the cover owes one bake once both have landed, the sky view (which reads the same set) one render. The shadow
+    /// maps keep theirs: the shadows' admission did not move.</summary>
+    internal static void CoverRulesChanged()
+    {
+        AlloyRenderer.InvalidateRecords();
+        ListChanged();
+        _vk.CoverRekeyAt = _frameSeq + CoverRekeyFrames;
+        SkyRulesChanged();
+    }
 
     private static void CoverRelease()
     {

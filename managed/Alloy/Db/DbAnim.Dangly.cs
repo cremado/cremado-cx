@@ -209,12 +209,12 @@ public static unsafe partial class DbAnim
                                    DanglyBodyOf(part, rig, wearer, worn), Dangly.Strand.V);
         int cell = _danglyBones.Cell[part];
         Span<Matrix4x4> bones = _danglyBones.Scratch.AsSpan(0, Math.Min(rig.BoneCount, cell));
-        bool moved = DanglyJoints.Step(rig, js, inp, bones);
+        // A part whose base changed is new to this cell: its history must be its own pose, or it smears from
+        // whatever the cell last held. The step writes its bones then even when the part is settled.
+        bool fresh = SceneDb.PartBoneBase[part] != at;
+        bool moved = DanglyJoints.Step(rig, js, inp, bones, fresh);
         _dangly.Parts++;
         Tally(rig.Class);
-        // A part whose base changed is new to this cell: its history must be its own pose, or it smears from
-        // whatever the cell last held.
-        bool fresh = SceneDb.PartBoneBase[part] != at;
         SceneDb.PartBoneBase[part] = at;
         if (!moved && !fresh) { _dangly.Settled++; return true; }
         DanglyWriteBones(at, cell, bones);

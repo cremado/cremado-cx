@@ -289,6 +289,21 @@ fn whether_it_casts_is_asked_when_its_key_changes() {
     assert_eq!((w.full.cast_ok[2], did.casts_off, w.full.touched[did.touched as usize - 1]), (0, 1, 2 << touch::SHIFT | touch::FLIPPED));
 }
 
+/// Whose model says that it casts nothing is asked under a key of its own, and so is who fades for the camera where such a fade takes
+/// nobody's shadow off.
+#[test]
+fn whether_it_casts_hangs_on_its_model_and_on_what_a_fade_takes_off() {
+    let mut w = world();
+    let _ = stage_of(&w);
+    fold(&mut w, 1, |t| (t.facts, t.lane) = (facts::MUTE, 0.25));
+    assert_eq!((w.full.cast_key[2] >> 17, w.full.cast_ok[2], w.record[2].occ), (1, 0, [0.0, 0.0, 0.0, 0.25]));
+    let did = fold(&mut w, 2, |t| t.lane = 0.25);
+    assert_eq!((w.full.cast_key[2] >> 17, w.full.cast_ok[2], did.casts_on, did.dirty), (0, 1, 1, 0));
+    assert_eq!((fold(&mut w, 3, |_| ()).dirty, w.record[2].occ), (1, [0.0; 4]));
+    let (w, _) = then(|w| (w.full.fade[3], w.full.rules) = (0.5, 0));
+    assert_eq!((w.full.cast_key[2] >> 17, w.full.cast_ok[2], w.record[2].occ[2]), (2, 1, 0.5));
+}
+
 #[test]
 fn a_run_is_done_in_order_and_seats_there_are_not_are_left_out() {
     let mut w = world();

@@ -39,7 +39,8 @@ void main()
     vec3 vWorld = b.x * vW0 + b.y * vW1 + b.z * vW2;
     vec3 N = normalize(vNrm);
     vec3 c, L; float att, f2, ndlRaw, ndl;
-    if (!CxPointLight(uBakeLight, uBakeColor, vWorld, N, c, L, att, f2, ndlRaw, ndl) || ndl <= 0.0) discard;
+    // the bake lights the static set from uniforms, never a record, so no light here carries the carried bit
+    if (!CxPointLight(uBakeLight, uBakeColor, vWorld, N, false, c, L, att, f2, ndlRaw, ndl) || ndl <= 0.0) discard;
     // the step's slot of the scratch array: the same receiver the frame's cube slots go through
     float sh = CxLocalShadow(uBakeCube, vWorld, N, ndlRaw, 0.0, 0.0);
     vec3 unsh = CxPointDiffuse(c, att, ndlRaw, ndl);

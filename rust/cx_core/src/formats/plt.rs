@@ -22,6 +22,9 @@ pub const LAYERS: usize = 10;
 pub const MAX_LEVELS: usize = 14; // 8192 -> 1 is 14 levels
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const PLT_ROW_BYTES: usize = 1024;
+/// The layers a head's mips keep ([`build_mips_keep`]): tattoo 1 and 2, where heads paint their irises.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
+pub const EYE_LAYERS: u16 = 0x300;
 
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const ERR_OK: u8 = 0;
@@ -409,6 +412,16 @@ pub fn layer_mask_and_max(pairs: &[u8]) -> (i32, u8) {
     (mask, max_layer)
 }
 
+/// Whether `layer` is one of the `keep` layers, one bit per layer 0..15.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    ensures
+        true,
+))]
+fn kept(keep: u16, layer: u8) -> bool {
+    layer < 16 && ((keep >> layer) & 1) != 0
+}
+
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
     ensures
@@ -420,6 +433,7 @@ fn reduce_2x2(
     c: (u8, u8),
     e: (u8, u8),
     parity: usize,
+    keep: u16,
 ) -> (u8, u8) {
     let s0 = a;
     let s1 = b;
@@ -433,7 +447,7 @@ fn reduce_2x2(
         verus_builtin_macros::verus_proof_expr!({
             verus_builtin::invariant([
                 idx <= 4,
-                best_n <= 4,
+                best_n <= 8,
                 idx > 0 ==> best_n >= 1,
                 best == s0.1 || best == s1.1 || best == s2.1 || best == s3.1,
             ]);
@@ -448,10 +462,13 @@ fn reduce_2x2(
         } else {
             s3.1
         };
+        // Fork (#474): a kept layer (a head's eye layers) outranks every other layer in its block: +4 lifts any
+        // count of it (1..4) above the most an unkept layer can hold (4); among kept layers the count still decides.
         let n = (if s0.1 == cand { 1u32 } else { 0u32 })
             + (if s1.1 == cand { 1u32 } else { 0u32 })
             + (if s2.1 == cand { 1u32 } else { 0u32 })
-            + (if s3.1 == cand { 1u32 } else { 0u32 });
+            + (if s3.1 == cand { 1u32 } else { 0u32 })
+            + (if kept(keep, cand) { 4u32 } else { 0u32 });
         if n > best_n {
             best = cand;
             best_n = n;
@@ -480,6 +497,17 @@ fn reduce_2x2(
         true,
 ))]
 pub fn build_mips(chain: &mut [u8], w_in: i32, h_in: i32, levels: i32) -> bool {
+    build_mips_keep(chain, w_in, h_in, levels, 0)
+}
+
+/// [`build_mips`] where a 2x2 holding a texel of a `keep` layer (one bit per layer 0..15) keeps that layer, at the
+/// mean intensity of its texels there: a head's eye layers, so a tiny iris island stays a dark eye at
+/// every mip instead of thinning to a bar with white chunks. `keep == 0` is the plain majority chain.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    ensures
+        true,
+))]
+pub fn build_mips_keep(chain: &mut [u8], w_in: i32, h_in: i32, levels: i32, keep: u16) -> bool {
     if w_in <= 0 || h_in <= 0 || w_in > MAX_SIDE || h_in > MAX_SIDE || levels <= 0 {
         return false;
     }
@@ -606,7 +634,7 @@ pub fn build_mips(chain: &mut [u8], w_in: i32, h_in: i32, levels: i32) -> bool {
                 let b = (chain[i10], chain[i10 + 1]);
                 let c = (chain[i01], chain[i01 + 1]);
                 let e = (chain[i11], chain[i11 + 1]);
-                let (inten, lay) = reduce_2x2(a, b, c, e, (x ^ y) & 1);
+                let (inten, lay) = reduce_2x2(a, b, c, e, (x ^ y) & 1, keep);
                 let d_idx = (dst_tex + y * dw + x) * 2;
                 chain[d_idx] = inten;
                 chain[d_idx + 1] = lay;
@@ -763,6 +791,31 @@ mod tests {
         chain[0..8].copy_from_slice(&[10, 1, 80, 2, 30, 1, 100, 2]);
         assert!(build_mips(&mut chain, 2, 2, 2));
         assert_eq!(&chain[8..10], &[20, 1]);
+    }
+
+    #[test]
+    fn mips_keep_layer_wins_its_block() {
+        // Fork (#474): three skin texels and one eye texel. The majority keeps skin (mean 210); with the eye layers
+        // kept, the block keeps the eye at its own intensity; two kept layers in one block go by count.
+        let eyes = EYE_LAYERS;
+        assert_eq!(eyes, (1 << 8) | (1 << 9));
+        let mut plain = vec![0u8; 10];
+        plain[0..8].copy_from_slice(&[200, 0, 40, 8, 210, 0, 220, 0]);
+        let mut keep = plain.clone();
+        assert!(build_mips(&mut plain, 2, 2, 2));
+        assert_eq!(&plain[8..10], &[210, 0]);
+        assert!(build_mips_keep(&mut keep, 2, 2, 2, eyes));
+        assert_eq!(&keep[8..10], &[40, 8]);
+        let mut two = vec![0u8; 10];
+        two[0..8].copy_from_slice(&[30, 9, 60, 8, 90, 8, 250, 0]);
+        assert!(build_mips_keep(&mut two, 2, 2, 2, eyes));
+        assert_eq!(&two[8..10], &[75, 8]);
+        // a layer past 15 is never kept, and keep 0 is the plain chain
+        let mut none = vec![0u8; 10];
+        none[0..8].copy_from_slice(&[200, 0, 40, 8, 210, 0, 220, 0]);
+        assert!(build_mips_keep(&mut none, 2, 2, 2, 0));
+        assert_eq!(&none[8..10], &[210, 0]);
+        assert!(!kept(0xFFFF, 16) && !kept(0xFFFF, 255) && kept(eyes, 9) && !kept(eyes, 7));
     }
 
     #[test]

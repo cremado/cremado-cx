@@ -64,7 +64,9 @@ public sealed unsafe partial class ChatService
                     t += System.Diagnostics.Stopwatch.Frequency * 5;
                     _settings.Panel.X = 600f; _settings.Panel.Y = 600f; _settings.Panel.W = 300f; _settings.Panel.H = 200f;
                     float px = _settings.X + 2f, py = _settings.Y + 2f;
-                    bool chatThere = win.HitTestFull((int)px, (int)py);
+                    // v0.17.3's precondition, no chat window there: the whole frame or an open channel list, not only
+                    // where a press would go to the window (the R3 review's b8)
+                    bool chatThere = win.TakesPointer((int)px, (int)py) || win.TakesPress((int)px, (int)py);
                     check.Expect(_settings.Open && !chatThere && over.Band == UiLayer.AboveNui && under.Hit(px, py) && !over.Hit(px, py),
                         $"a gear panel under NUI lifts and hits only chat's under-NUI surface: open={_settings.Open} chat window there {chatThere}, over band {over.Band}, under hit {under.Hit(px, py)}, over hit {over.Hit(px, py)}");
                 }

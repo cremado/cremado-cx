@@ -20,7 +20,7 @@ internal static partial class GpuGolden
         check.Expect(part.Length > 0 && floor.Length > 0, "particle light: cx_part_vmain declares CxPartLight");
         if (part.Length == 0 || floor.Length == 0) return;
 
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + floor + part + CaseBlocks(4, 3) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + floor + part + CaseBlocks(4, 3) + """
             void main()
             {
                 int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;

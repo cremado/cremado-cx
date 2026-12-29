@@ -258,6 +258,13 @@ pub unsafe extern "C" fn cxrs_engine_zones_init(
     unsafe { with_ffi_host_ctx(hooks, frames, |ctx| engine_zones::init(ctx, boot_enabled != 0)) };
 }
 
+/// `FrameZones.SlowDemand` for an outermost demand past `slow_ms` (0 clears it).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_engine_zones_set_slow_demand(cb: usize, slow_ms: f64) {
+    let f = unsafe { opt_fn::<engine_zones::SlowDemandCb>(cb) };
+    engine_zones::set_slow_demand(f, slow_ms);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_engine_zones_demand_ticks() -> i64 {
     engine_zones::demand_ticks()
@@ -453,6 +460,7 @@ mod tests {
             cxrs_draw_stats_end_frame();
 
             cxrs_engine_zones_init(null_mut(), null_mut(), 0);
+            cxrs_engine_zones_set_slow_demand(0, 4.0);
             cxrs_res_sources_reset();
             cxrs_res_sources_note(1, 1);
             cxrs_res_sources_note(5, 0);

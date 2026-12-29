@@ -129,6 +129,8 @@ internal static unsafe partial class Weather
           && lit.Contains("CxWetShelter(wxM, vWorld.z)") && lit.Contains("CxWetDepth(wxM)"),
           "the lit splice reads the area wetness map through the library composed above it");
         check.Expect(lit.Contains("albedo = CxWetSoak(albedo, uWeatherLook.x * (wxPoro * wxWet + wxFilm));")
+          && lit.Contains("albedo = CxWetSoak(albedo, uWeatherLook.x * wxPoro * wxSoak);")
+          && lit.Contains("float wxSoak = max(wxWet, wxStandSoak);")
           && !lit.Contains("rough = mix(rough, 0.03, wxPuddle)")
           && lit.Contains("rough * mix(0.6, CX_WX_PORO_ROUGH, wxPoro)")
           && !lit.Contains("0.25 * wxWet") && !lit.Contains("spec = max(spec,"),
@@ -260,6 +262,108 @@ internal static unsafe partial class Weather
           && MathF.Max(0f * EdgeKernelShare, EdgeKernelMinM) == EdgeKernelMinM
           && EdgeTaps.Max == EdgeTapsMax && edge.Contains($"const int CX_WX_EDGE_TAPS = {EdgeTapsMax};"),
           "the kernel radius follows the cover-edge knob, floors at a cover texel, and the tap knob cannot outrun the loop");
+    }
+
+    /// <summary>The luminance under which the area gives a film no sky to mirror (<c>CX_WX_SKY_MIN</c>), and the engine's
+    /// grey env level it mirrors then (<c>CX_ENV_GREY_LIN</c>): here so the self-check pins the stages to them.</summary>
+    internal const float SkyMin = 1e-4f, EnvGreyLin = 0.4098f;
+
+    /// <summary>The share of its dry albedo a grey bed of luminance <paramref name="lum"/> keeps under a film. With
+    /// <paramref name="layer"/> it soaks once at the larger of the damp and the standing water as it lies (before the film's
+    /// look); without, the stage's one combined soak of the damp and the film's coat weight <paramref name="coat"/>.</summary>
+    internal static float FilmBedFactor(float lum, float dark, float poro, float wet, float film, float coat, bool layer)
+        => layer ? SoakFactor(lum, dark * poro * MathF.Max(wet, film)) : SoakFactor(lum, dark * (poro * wet + coat));
+
+    /// <summary><c>cx_wx_lib</c>'s <c>CxWxSkyTint</c>, transcribed: the fog's target along a ray of rise <paramref name="rz"/>
+    /// while the area fogs, else the sky dome, and the engine's grey where neither has a colour.</summary>
+    internal static Vector3 FilmSkyTint(bool fogOn, Vector3 fog, Vector3 sky, float skyMix, float rz)
+    {
+        float t = Math.Clamp((rz + 0.35f) / 0.35f, 0f, 1f);
+        Vector3 c = fogOn ? Vector3.Lerp(fog, sky, skyMix * t * t * (3f - 2f * t)) : sky;
+        return Vector3.Dot(c, new Vector3(0.2126f, 0.7152f, 0.0722f)) > SkyMin ? c : new Vector3(EnvGreyLin);
+    }
+
+    /// <summary><c>weather.puddlelayer</c>: a film keeps its bed at one soak and mirrors a sky that is never black, in C#
+    /// against hand-written oracles, and the lit stage carries both. Advisory, like the rest of this suite.</summary>
+    private static void PuddleLayerSelfCheck(Checker check, string lit)
+    {
+        // a dark stock bed like the reported leaf litter, luminance 0.17 (porosity 0.91 and a film weight of 0.39 by
+        // CxWxPoroOf and CxWxFilmLook), under a full film at the shipped darkening: v0.14.0's two soaks kept a fifth of its dry
+        // albedo, the stage's one combined soak stops at the floor, and the layer keeps what the soaked ground round it keeps,
+        // which on a lighter bed (luminance 0.5) is more than the combined soak leaves
+        float was = FilmBedFactor(0.17f, 1f, 0.91f, 1f, 1f, 0.39f, false), now = FilmBedFactor(0.17f, 1f, 0.91f, 1f, 1f, 0.39f, true);
+        float wasMid = FilmBedFactor(0.5f, 1f, 0.91f, 1f, 1f, 0.39f, false), nowMid = FilmBedFactor(0.5f, 1f, 0.91f, 1f, 1f, 0.39f, true);
+        check.Expect(MathF.Abs(was - SoakFloor) < 1e-4f && MathF.Abs(now - SoakFactor(0.17f, 0.91f)) < 1e-6f
+          && MathF.Abs(nowMid - SoakFactor(0.5f, 0.91f)) < 1e-6f && nowMid > wasMid + 0.05f,
+          $"a film's bed soaks once, as the wet ground round it does ({now:F3} and {nowMid:F3} of its albedo, the combined soak {was:F3} and {wasMid:F3})");
+        bool floored = true, same = true, soaked = true;
+        for (int i = 1; i < 100; i++)
+        {
+            float lum = i * 0.01f;
+            for (int j = 0; j <= 4; j++)
+            {
+                float f = FilmBedFactor(lum, WetDark.Max, 1f, j * 0.25f, 1f, 1f, true);
+                floored &= f >= SoakFloor - 1e-4f;
+                same &= MathF.Abs(f - FilmBedFactor(lum, WetDark.Max, 1f, 1f, 0f, 0f, true)) < 1e-6f;
+            }
+            soaked &= FilmBedFactor(lum, 1f, 1f, 0f, 1f, 1f, true) < 1f;
+        }
+        check.Expect(floored && same && soaked,
+          "...never under the soak floor, the fully wet bed whatever the damp, and still soaked where the damp has dried round standing water");
+        static bool Close(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-4f;
+        Vector3 fog = new(0.1f), sky = new(0.2f, 0.3f, 0.6f), grey = new(EnvGreyLin);
+        check.Expect(Close(FilmSkyTint(true, fog, sky, 0.75f, 1f), new Vector3(0.175f, 0.25f, 0.475f))
+          && Close(FilmSkyTint(true, fog, default, 0f, 1f), fog) && Close(FilmSkyTint(false, fog, sky, 0.75f, 1f), sky)
+          && Close(FilmSkyTint(false, fog, default, 0.75f, 1f), grey) && Close(FilmSkyTint(true, default, default, 0f, 1f), grey),
+          "with no probe a film mirrors the fog's sky overhead, the dome where the area does not fog, and the engine's grey where neither gives a colour");
+        string lib = ShaderSource.Get("cx_wx_lib.glsl");
+        check.Expect(lib.Contains("vec3 sky = uFogParams.x != 0.0 ? mix(uFogColor.rgb, uFogSkyColor, uFogSky.x * smoothstep(-0.35, 0.0, R.z)) : uFogSkyColor;")
+          && lib.Contains("return dot(sky, CX_WX_SOAK_LUMA) > CX_WX_SKY_MIN ? sky : CX_ENV_GREY_LIN;")
+          && GlslConst(lib, "CX_WX_SKY_MIN") == SkyMin
+          && lit.Contains($"const vec3 CX_ENV_GREY_LIN = vec3({EnvGreyLin.ToString(System.Globalization.CultureInfo.InvariantCulture)});"),
+          "the stage's sky fallback is the one this suite transcribes");
+        // ...and the Vulkan reflections' resolve rebuilds that sky off SceneFog.FilmSky's two ends, at every rise
+        static Vector3 Along(Vector3 h, Vector3 z, float rz)
+        {
+            float t = Math.Clamp((rz + 0.35f) / 0.35f, 0f, 1f);
+            Vector3 c = Vector3.Lerp(h, z, t * t * (3f - 2f * t));
+            return Vector3.Dot(c, new Vector3(0.2126f, 0.7152f, 0.0722f)) > SkyMin ? c : new Vector3(EnvGreyLin);
+        }
+        bool ends = true;
+        foreach (float rz in new[] { -1f, -0.2f, 0f, 0.6f })
+            ends &= Close(Along(fog, Vector3.Lerp(fog, sky, 0.75f), rz), FilmSkyTint(true, fog, sky, 0.75f, rz))
+                    && Close(Along(default, sky, rz), FilmSkyTint(true, default, sky, 1f, rz))
+                    && Close(Along(sky, sky, rz), FilmSkyTint(false, fog, sky, 0.75f, rz));
+        string res = ShaderSource.Get("cx_ssrres_f.glsl"), rec = ShaderSource.Get("cx_reflrec.glsl");
+        check.Expect(ends && res.Contains("vec3 sky = mix(uWxSky, uWxSkyUp, smoothstep(-0.35, 0.0, R.z));")
+          && res.Contains("return Luma(sky) > CX_SSR_SKY_MIN ? sky : CX_SSR_SKY_GREY;") && GlslConst(res, "CX_SSR_SKY_MIN") == SkyMin
+          && res.Contains($"const vec3 CX_SSR_SKY_GREY = vec3({EnvGreyLin.ToString(System.Globalization.CultureInfo.InvariantCulture)});")
+          && res.Contains(": CxSsrFilmSky(R) * max(CxRecSky(uRecN, uRecW, px), 0.0);")
+          && rec.Contains("oReflN = vec4(CxOctEncode(N), sky ? rough + CX_SSR_SKY : rough, 1.0 / gl_FragCoord.w);")
+          && rec.Contains("oReflW = sky ? vec4(max(w.r, max(w.g, w.b)), cxReflSky, 0.0, 0.0) : vec4(w, 0.0);")
+          && rec.Contains("rough = sky ? r.z - CX_SSR_SKY : r.z;") && rec.Contains("if (sky) w = vec3(w.r);")
+          && rec.Contains("float cxReflSky = -1.0;") && GlslConst(rec, "CX_SSR_SKY") > 1f,
+          "the reflections' resolve takes a film's mirrored sky back out where the screen answers, as it does a probe, off a record "
+          + "flag past every roughness");
+        // ...at the light it took: the lit stage hands the record that light times the sky's own weight, and the tail puts it
+        // per unit of the record's weight before the fog, dissolve and silhouette scale both alike
+        int lightAt = lit.IndexOf("cxReflSky = max(dot(ambient + diffuse, CX_WX_SOAK_LUMA), 0.0) * wxSkyK;", StringComparison.Ordinal);
+        int perAt = lit.IndexOf("cxReflSky /= max(max(max(reflW.r, max(reflW.g, reflW.b)) * ((1.0 - envMix) * reflShade), reflFilm.r), 1e-6);",
+                                StringComparison.Ordinal);
+        int filmAt = lit.IndexOf("reflFilm = vec3(min(", StringComparison.Ordinal), outAt = lit.IndexOf("CxReflOut(N, mix(rough", StringComparison.Ordinal);
+        check.Expect(lightAt >= 0 && filmAt > lightAt && perAt > filmAt && outAt > perAt
+          && lit.Contains("vec3 wxSkyW = CxWxSkyTint(reflect(-V, N)) * wxSkyK;"),
+          "the record carries the light the film's sky took, per unit of its own weight, set before the record is written");
+        int coatAt = lit.IndexOf("specLight += (ambient + diffuse) * cw;", StringComparison.Ordinal);
+        int skyAt = lit.IndexOf("specLight += (ambient + diffuse) * wxSkyW;", StringComparison.Ordinal);
+        int tailAt = lit.IndexOf("wxTransmit = 1.0 - max(", StringComparison.Ordinal);
+        int standAt = lit.IndexOf("float wxStandSoak = wxFilm;", StringComparison.Ordinal);
+        int lookAt = lit.IndexOf("wxFilm = wxLook.x;", StringComparison.Ordinal);
+        check.Expect(lit.Contains("bool wxLayer = uSnowPom.w > 0.5;")
+          && standAt >= 0 && standAt < lookAt && lit.Contains("float wxSoak = max(wxWet, wxStandSoak);")
+          && lit.Contains("if (uSnowPom.w > 0.5 && wxFilm > 0.0 && cxCoat > 0.0 && uCapture != 1 && uProbeMips <= 0.0)")
+          && coatAt >= 0 && coatAt < skyAt && skyAt < tailAt && lit.Contains("gCoatProbe += wxSkyW;"),
+          "under the layer the film soaks its bed once, and mirrors the sky after the coat's own term, coupled for the deferred lamps");
     }
 
     private static string MapStats() => !Map.V ? ", map off" : _vks.MapFailed ? ", map UNAVAILABLE"

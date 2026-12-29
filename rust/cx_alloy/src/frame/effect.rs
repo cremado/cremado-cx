@@ -130,7 +130,8 @@ effects! {
         viz: i32 = "uViz",
         capture: i32 = "uCapture",
         tex_mask: i32 = "uSkyTexMask",
-        noise_bound: i32 = "uSkyNoiseBound";
+        noise_bound: i32 = "uSkyNoiseBound",
+        px: vec3 = "uSkyPx";
         /// A bit a lane the pair's parameters fill, and one a lane the material sets.
         lanes_used: u32 [2], lanes_on: u32 [2], lanes: each_vec4 [64],
     }
@@ -198,13 +199,20 @@ effects! {
         color: vec3 = "uColor",
     }
 
-    /// The movers' velocity.
+    /// The movers' velocity. What follows the dangly part's place is the cut program's, 0 for the other: the bias of the texture it
+    /// reads its coverage from, and the camera stage's terms, by which it moves what stands behind a faint part.
     MoverTerms = MOVER 7, None {
         vp: mat4 = "uVP",
         prev_vp: mat4 = "uPrevVP",
         jitter: vec2 = "uJitter",
         size: vec2 = "uSize",
         dangly: ivec2 = "uDangly",
+        lod_bias: f32 = "uLodBias",
+        ids_on: i32 = "uVisIdOn",
+        inv_vp: mat4 = "uInvVP",
+        reproj: mat4 = "uReproj",
+        sky_dome: vec4 = "uSkyDome",
+        sky_step: vec4 = "uSkyStep",
     }
 
     /// A particle layer's groups. `uEmissive` is each group's own ([`super::fill::FillState::effect_each`]); the last three are a
@@ -219,6 +227,7 @@ effects! {
         lit: i32 = "uLit",
         viz: i32 = "uViz",
         soft: i32 = "uSoftOn",
+        slab: f32 = "uFogSlab",
         cubes: i32 = "uLocalCubes" if 1,
         sun_media: f32 = "uSunMedia" if 1,
         local_media: f32 = "uLocalMedia" if 1;

@@ -86,7 +86,9 @@ public sealed unsafe partial class AlloyRenderer
         // drawing into their corner).
         display[0] = t.Vp0; display[1] = t.Vp1; display[2] = t.Vp2; display[3] = t.Vp3;
         viewport[0] = 0; viewport[1] = 0;
-        viewport[2] = PostChain.RenderSize(display[2]); viewport[3] = PostChain.RenderSize(display[3]);
+        // ahead of the size: DLSS takes NGX's answer, or is refused here and this same frame takes FSR's size
+        Dlss.Prepare(display[2], display[3], _log);
+        (viewport[2], viewport[3]) = PostChain.RenderExtent(display[2], display[3]);
         bool srgb = t.Srgb;
         // Sized to the DEFAULT framebuffer -- the WINDOW, from the engine's own screen globals, which is what
         // the hand-back blits 1:1 and the size GuiPass's flush keys on too: two sources for one quantity made
@@ -151,11 +153,9 @@ public sealed unsafe partial class AlloyRenderer
         // a Vulkan frame whose TAA resolve did not build draws unjittered, unless FSR reconstructs it
         if (PostChain.Jittered && !_capturing)
         {
-            PostChain.Jitter(_frameSeq, PostChain.RenderSize(t.Vp2), PostChain.RenderSize(t.Vp3), PostChain.JitterPhases(t.Vp2), out jx, out jy);
-            if (float.IsFinite(jx) && float.IsFinite(jy))
-            {
-                proj.M31 += jx * proj.M34; proj.M32 += jy * proj.M34;
-            }
+            (int jw, int jh) = PostChain.RenderExtent(t.Vp2, t.Vp3);
+            PostChain.Jitter(_frameSeq, jw, jh, PostChain.JitterPhases(t.Vp2), out jx, out jy);
+            if (float.IsFinite(jx) && float.IsFinite(jy)) PostLayers.Jitter(ref proj, jx, jy);
             else { jx = 0f; jy = 0f; }
         }
         PostChain.JitterX = jx; PostChain.JitterY = jy;

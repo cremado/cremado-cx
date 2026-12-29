@@ -232,7 +232,7 @@ public static partial class UiHost
     /// <summary>Offer a press over the engine GUI to the CX window under the pointer alone: one that declines it leaves it
     /// to the engine object beneath, and no other window, though it would take any press, is asked.</summary>
     public static bool OfferOverGui(bool down, int button, int x, int y)
-        => HitTest(x, y) is Window w && new ButtonOffer(down, button, x, y).Offer(w);
+        => HitTest(x, y) is Window w && new ButtonOffer(down, button, x, y).Offer(w) && Took(w);
 
     /// <summary>Offer a wheel notch over the engine GUI to the CX window drawn over it at the pointer alone, as
     /// <see cref="OfferOverGui"/> offers a press: one that declines it, or no such window, leaves it to the engine.</summary>
@@ -339,7 +339,7 @@ public static partial class UiHost
         Span<RustUiWindowRow> rows = n <= StackRows ? stackalloc RustUiWindowRow[StackRows] : new RustUiWindowRow[n];
         rows = rows[..n];
         Span<uint> order = n <= StackRows ? stackalloc uint[StackRows] : new uint[n];
-        Fill(rows, Read.Walk);
+        Fill(rows, Read.Keys);
         bool esc = key == SdlEscape;
         foreach (Window next in Walk(rows, esc ? RustHost.UiPlanLive : RustHost.UiPlanModal, UiLayer.UnderGui, order))
         {
@@ -366,7 +366,7 @@ public static partial class UiHost
         if (n == 0) return false;
         Span<RustUiWindowRow> rows = n <= StackRows ? stackalloc RustUiWindowRow[StackRows] : new RustUiWindowRow[n];
         rows = rows[..n];
-        Fill(rows, Read.Walk);
+        Fill(rows, Read.Keys);
         if (Top(rows, RustHost.UiPlanBelowNuiOwner) is not { } owner) return false;
         TryEscape(owner, sdlMods);
         return true;
@@ -381,7 +381,7 @@ public static partial class UiHost
         Span<RustUiWindowRow> rows = n <= StackRows ? stackalloc RustUiWindowRow[StackRows] : new RustUiWindowRow[n];
         rows = rows[..n];
         Span<uint> order = n <= StackRows ? stackalloc uint[StackRows] : new uint[n];
-        Fill(rows, Read.Walk);
+        Fill(rows, Read.Keys);
         foreach (Window next in Walk(rows, RustHost.UiPlanBelowNui, UiLayer.UnderGui, order))
             if (TryEscape(next, sdlMods)) return true;
         return false;
@@ -396,7 +396,7 @@ public static partial class UiHost
         Span<RustUiWindowRow> rows = n <= StackRows ? stackalloc RustUiWindowRow[StackRows] : new RustUiWindowRow[n];
         rows = rows[..n];
         Span<uint> order = n <= StackRows ? stackalloc uint[StackRows] : new uint[n];
-        Fill(rows, Read.Walk);
+        Fill(rows, Read.Keys);
         if (Top(rows, RustHost.UiPlanBandOwner, band) is { } owner)
         {
             TryEscape(owner, sdlMods);
@@ -453,8 +453,24 @@ public static partial class UiHost
         Span<uint> order = n <= StackRows ? stackalloc uint[StackRows] : new uint[n];
         Fill(rows, captureOnly ? Read.WalkHit : Read.Walk, x, y);
         foreach (Window next in Walk(rows, captureOnly ? RustHost.UiPlanCapture : RustHost.UiPlanRoute, UiLayer.UnderGui, order))
-            if (offer.Offer(next)) return true;
+            if (offer.Offer(next)) return Took(next);
         return false;
+    }
+
+    /// <summary>The window whose handler took the last pointer event <see cref="Route{T}"/> or <see cref="OfferOverGui"/>
+    /// delivered: the click log names it for a press a CX window took.</summary>
+    private sealed class TakerState { public Window? Window; }
+
+    private static readonly TakerState _taker = new();
+
+    /// <summary>The window that took the last pointer event a route delivered, or null before any did.</summary>
+    internal static Window? LastTaker => _taker.Window;
+
+    /// <summary>Record <paramref name="w"/> as the taker and answer "taken".</summary>
+    private static bool Took(Window w)
+    {
+        _taker.Window = w;
+        return true;
     }
 
     /// <summary>Route pointer motion to window content, topmost-first; true at the first consumer (a drag owns
@@ -493,6 +509,9 @@ public static partial class UiHost
         Flags,
         /// <summary>Flags and band: an ordered walk.</summary>
         Walk,
+        /// <summary>As <see cref="Read.Walk"/>, for a key or finished text: a window in the middle of a typed line
+        /// (<see cref="Window.TypesUnderFade"/>) keeps the keyboard under a screen fade. <see cref="Read.Flags"/> says the same.</summary>
+        Keys,
         /// <summary>As <see cref="Read.Walk"/>, plus whether the point hits each live window in a band over NUI (the
         /// windows asked ahead of the NUI yield).</summary>
         WalkHit,
@@ -512,15 +531,17 @@ public static partial class UiHost
         for (int i = 0; i < rows.Length; i++)
         {
             Window w = _windows[i];
-            // A window whose stock panel the server has disabled takes no input, as one under a screen fade takes none.
-            bool faded = w.UnderScreenFade || w.PanelBlocked;
+            // A window whose stock panel the server has disabled takes no input, as one under a screen fade takes none
+            // but the keys of a line being typed.
+            bool keys = read is Read.Flags or Read.Keys;
+            bool faded = w.PanelBlocked || (w.UnderScreenFade && !(keys && w.TypesUnderFade != null && w.TypesUnderFade()));
             bool hit = read switch
             {
                 Read.Pick => w.Hit(x, y),
                 Read.PickFocusable => w.Focusable && w.Hit(x, y),
                 _ => false,
             };
-            bool band = !faded && (read is Read.Walk or Read.WalkHit || hit);
+            bool band = !faded && (read is Read.Walk or Read.Keys or Read.WalkHit || hit);
             UiLayer b = band ? w.Band : UiLayer.UnderGui;
             if (read == Read.WalkHit && !faded && b >= UiLayer.AboveNui) hit = w.Hit(x, y);
             rows[i] = new RustUiWindowRow
@@ -630,7 +651,7 @@ public static partial class UiHost
         Span<RustUiWindowRow> rows = n <= StackRows ? stackalloc RustUiWindowRow[StackRows] : new RustUiWindowRow[n];
         rows = rows[..n];
         Span<uint> order = n <= StackRows ? stackalloc uint[StackRows] : new uint[n];
-        Fill(rows, Read.Walk);
+        Fill(rows, Read.Keys);
         // Pass 1: the topmost full keyboard owner eats everything.
         if (Top(rows, RustHost.UiPlanKeyboardOwner) is { } owner)
         {
@@ -656,7 +677,7 @@ public static partial class UiHost
         if (n == 0) return false;
         Span<RustUiWindowRow> rows = n <= StackRows ? stackalloc RustUiWindowRow[StackRows] : new RustUiWindowRow[n];
         rows = rows[..n];
-        Fill(rows, Read.Walk);
+        Fill(rows, Read.Keys);
         if (Top(rows, RustHost.UiPlanKeyboardOwner) is not { } owner) return false;
         owner.OnText?.Invoke(payload);
         return true;
@@ -769,6 +790,21 @@ public static partial class UiHost
             if (exact == null && c.WantsKey(key) && (pick == null || c.Priority > pick.Priority)) pick = c;
         }
         return pick;
+    }
+
+    /// <summary>A hotkey holds this key, so a small menu leaves it alone. Never Enter or Escape, which a menu always keeps.</summary>
+    internal static bool HotkeyHolds(uint key, int sdlMods) => !CascadeMenu.Takes(key) && ResolveChord((int)key, sdlMods) != null;
+
+    /// <summary>A hotkey pressed while only small menus withhold hotkeys (<see cref="Window.YieldToChord"/>): they close, and it may fire.
+    /// False, with nothing closed, when no hotkey holds the key or another window withholds it too.</summary>
+    internal static bool YieldToChord(uint key, int sdlMods)
+    {
+        if (!HotkeyHolds(key, sdlMods)) return false;
+        for (int i = 0; i < _windows.Count; i++)
+            if (_windows[i].SuppressChords && _windows[i].YieldToChord == null) return false;
+        for (int i = 0; i < _windows.Count; i++)
+            if (_windows[i].SuppressChords) _windows[i].YieldToChord?.Invoke();
+        return !AnySuppressChords;
     }
 
     /// <summary>Whether a chord consumer holds this very chord and may have it now, so no open window may take the press

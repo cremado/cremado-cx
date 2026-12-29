@@ -500,18 +500,19 @@ internal static class UiInputGuardsSelfCheck
                 var bare = new UiInputService.PointerUnder(Nui: false, Gui: false, MenuOurs: false);
 
                 // First: CX Chat alone (BelowNui default and AboveNui), reproducing the chat left-click eat bug directly.
+                // The presses land on its tab bar, y 100-128: an empty chat body leaves a press to the game (ChatPress.SelfCheck).
                 UiHost.Alone(() =>
                 {
                     _ = ChatService.NewSurfaces();
-                    var leftOverChat = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, radial);
-                    var relOverChat = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 200, radial);
-                    var wheelOverChat = UiInputService.RouteWheel(1, 200, 200, radial);
+                    var leftOverChat = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 110, radial);
+                    var relOverChat = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 110, radial);
+                    var wheelOverChat = UiInputService.RouteWheel(1, 200, 110, radial);
                     main.AboveNui = true;
-                    var leftOverAboveChat = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, radial);
-                    var relOverAboveChat = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 200, radial);
+                    var leftOverAboveChat = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 110, radial);
+                    var relOverAboveChat = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 110, radial);
                     main.AboveNui = false;
-                    var normalChatClick = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 200, bare);
-                    _ = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 200, bare);
+                    var normalChatClick = UiInputService.RoutePress(UiInputService.SdlButtonLeft, 200, 110, bare);
+                    _ = UiInputService.RouteRelease(UiInputService.SdlButtonLeft, 200, 110, bare);
                     check.Expect(leftOverChat == UiInputService.PointerOutcome.Engine
                         && relOverChat == UiInputService.PointerOutcome.Engine
                         && wheelOverChat == UiInputService.PointerOutcome.Engine

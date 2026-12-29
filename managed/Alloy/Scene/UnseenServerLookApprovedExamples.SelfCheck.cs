@@ -70,7 +70,7 @@ internal static partial class GpuGolden
         try
         {
             Unseen.Wear(file, log);
-            PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + Unseen.Worn() + CaseBlocks(LookIn, 4) + """
+            PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + Unseen.Worn() + CaseBlocks(LookIn, 4) + """
                 void main()
                 {
                     int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;

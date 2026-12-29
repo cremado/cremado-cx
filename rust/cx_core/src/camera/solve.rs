@@ -337,6 +337,17 @@ pub const fn gate_blocks_mouse_look(gate: u8) -> bool {
     gate != GATE_ACTIVE && gate != GATE_NOT_WORLD_CAMERA && gate != GATE_OFF
 }
 
+/// The camera is not the player's to turn (no module, a dialog or cutscene camera, one attached elsewhere): what a
+/// mouse-look drag lets go for, narrower than [`gate_blocks_mouse_look`]. A clear-view search (which flickers near
+/// walls) or a server clamp leaves the turn to the engine's own limits, as the stock orbit does.
+#[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
+    ensures
+        r <==> (gate == GATE_NO_MODULE || gate == GATE_DIALOG || gate == GATE_CUTSCENE || gate == GATE_ATTACHED),
+))]
+pub const fn turn_blocks_mouse_look(gate: u8) -> bool {
+    gate == GATE_NO_MODULE || gate == GATE_DIALOG || gate == GATE_CUTSCENE || gate == GATE_ATTACHED
+}
+
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec(r =>
     ensures
         !has_module ==> r == GATE_NO_MODULE,
@@ -1110,6 +1121,26 @@ mod tests {
         assert!(debounce_allows(false, 0, 10, 250));
         assert!(!debounce_allows(true, 100, 349, 250));
         assert!(debounce_allows(true, 100, 350, 250));
+    }
+
+    #[test]
+    fn a_drag_lets_go_only_when_the_camera_is_not_the_players() {
+        // P24 (issue 435): no module, dialog, cutscene, attached elsewhere end a mouse-look drag; nothing else does.
+        let ends = [GATE_NO_MODULE, GATE_DIALOG, GATE_CUTSCENE, GATE_ATTACHED];
+        for g in 0..GATE_COUNT as u8 {
+            assert_eq!(turn_blocks_mouse_look(g), ends.contains(&g), "gate {g} ({})", GATE_NAMES[g as usize]);
+        }
+        // The engine's clear-view search flickers near walls; the drag must ride it out (it blocks the drive and
+        // the action camera, which keep the wider rule).
+        assert!(!turn_blocks_mouse_look(GATE_CLEAR_VIEW) && gate_blocks_mouse_look(GATE_CLEAR_VIEW));
+        assert!(!turn_blocks_mouse_look(GATE_LOCKED) && gate_blocks_mouse_look(GATE_LOCKED));
+        assert!(!turn_blocks_mouse_look(GATE_OFF) && !turn_blocks_mouse_look(GATE_ACTIVE));
+        // Near a wall with every mode master off (as played): clear-view is classified ahead of the off gate.
+        let near_wall = classify_gate(true, true, false, false, true, true, false, 1, false);
+        assert_eq!(near_wall, GATE_CLEAR_VIEW);
+        assert!(!turn_blocks_mouse_look(near_wall));
+        let in_dialog = classify_gate(true, true, true, false, true, true, false, 1, false);
+        assert!(turn_blocks_mouse_look(in_dialog));
     }
 
     #[test]

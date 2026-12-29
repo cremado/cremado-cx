@@ -226,6 +226,7 @@ public sealed unsafe class UiHostService : IExtenderService
             int pin = General.Pin.Boot;
             if (pin >= 0) _log?.Info($"UiHostService: main thread pin={pin} -> {(Affinity.PinThis(pin) ? "pinned" : "REFUSED")} (was on cpu {Affinity.CurrentCpu})");
         }
+        MainThreadCores.Frame(_log);
         RustHost.UiHostResizeTick(window, General.ResizeAt.Boot);
         if (CX.Graphics.CacheFile.ReportSettled(System.Diagnostics.Stopwatch.GetTimestamp()) is { } damaged) _log?.Always(damaged);
         CX.Graphics.VulkanToolchain.AfterFrame();
@@ -241,6 +242,8 @@ public sealed unsafe class UiHostService : IExtenderService
         FrameZones.Add(FrameZones.Zone.Present, tSwap);
         FrameStats();
         FrameRegistry.Global.Run(FramePhase.PostPresent);
+        // last: the cap's wait opens the next frame, so it follows the present, its stats and every PostPresent participant
+        FramePacer.Frame(_log);
     }
 
     /// <summary>Alloy-off nuklear flush callback invoked by <c>UiHostRustService</c>'s <c>nk_sdl_render</c> chain.</summary>
@@ -348,9 +351,12 @@ public sealed unsafe class UiHostService : IExtenderService
 
     private static long _fsLast, _fsSum, _fsMax;
     private static int _fsN, _fsOver7, _fsOver17;
-    /// <summary>GC counts and bytes at the last period line: a gen0 count near the hitch count is a per-frame allocator.</summary>
+    /// <summary>GC counts and bytes at the last period line: a gen0 count near the hitch count is a per-frame allocator.
+    /// Beside them, the game thread's own bytes (the rest are workers') and the GC's total pause, to tell a load's
+    /// garbage by thread and a collection's cost by what the game felt.</summary>
     private static int _gc0, _gc1, _gc2;
-    private static long _alloc;
+    private static long _alloc, _allocHere;
+    private static TimeSpan _gcPaused;
 
     /// <summary>Present-to-present frame stats, logged once per ~900 frames or 10 s.</summary>
     private static void FrameStats()
@@ -373,12 +379,16 @@ public sealed unsafe class UiHostService : IExtenderService
                 float avg = _fsSum * 1000f / System.Diagnostics.Stopwatch.Frequency / _fsN;
                 float max = _fsMax * 1000f / System.Diagnostics.Stopwatch.Frequency;
                 int gc0 = GC.CollectionCount(0), gc1 = GC.CollectionCount(1), gc2 = GC.CollectionCount(2);
-                long alloc = GC.GetTotalAllocatedBytes();
+                long alloc = GC.GetTotalAllocatedBytes(), allocHere = AllocMark.TelemetryBytes();
+                TimeSpan gcPaused = GC.GetTotalPauseDuration();
                 _log?.Info(string.Create(CultureInfo.InvariantCulture, $"UiHostService: [frame] avg {avg:F2}ms ({1000f / avg:F0}fps) max {max:F1}ms, >6.9ms {_fsOver7}/{_fsN}, >16.7ms {_fsOver17}/{_fsN}"
-                         + $", gc {gc0 - _gc0}/{gc1 - _gc1}/{gc2 - _gc2} on {(alloc - _alloc) >> 10}KiB allocated") + FrameZones.BoxLine() + CX.Alloy.AlloyRenderer.FrameVram() + FrameZones.ThreadsLine());
-                _gc0 = gc0; _gc1 = gc1; _gc2 = gc2; _alloc = alloc;
+                         + $", gc {gc0 - _gc0}/{gc1 - _gc1}/{gc2 - _gc2} on {(alloc - _alloc) >> 10}KiB allocated ({(allocHere - _allocHere) >> 10}KiB on the game thread)"
+                         + $", gc paused {(gcPaused - _gcPaused).TotalMilliseconds:F1}ms") + FrameZones.BoxLine() + CX.Alloy.AlloyRenderer.FrameVram() + FrameZones.ThreadsLine());
+                _gc0 = gc0; _gc1 = gc1; _gc2 = gc2; _alloc = alloc; _allocHere = allocHere; _gcPaused = gcPaused;
                 string zones = FrameZones.Period(CX.Services.Camera.CameraService.AreaCreatures());
                 _log?.Info(zones);
+                string spikes = FrameZones.SpikeLine();   // P57 (DESIGN_hitch D0): each slow frame, and the reset with it
+                if (spikes.Length > 0) _log?.Info(spikes);
                 _fsSum = 0; _fsN = 0; _fsMax = 0; _fsOver7 = 0; _fsOver17 = 0;
             }
         }

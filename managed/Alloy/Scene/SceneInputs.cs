@@ -124,6 +124,16 @@ public sealed unsafe partial class SceneInputs : IExtenderService
         check.Expect(RustHost.P18SceneInputsGhostCount() == 1, "light 2 fades again");
         Lit(1, 2);
         check.Expect(RustHost.P18SceneInputsGhostCount() == 0 && FrameInputs.LightCount == 2, "a light that comes back drops its ghost");
+        // A carried light's ghost keeps its carried bit, and the live light beside it keeps its own.
+        RustHost.P18SceneInputsRevoke();
+        FrameInputs.BeginAreaLights(2);
+        FrameInputs.RecordAreaLight(1, new Vector3(1f, 0f, 0f), 10f, Vector3.One);
+        FrameInputs.RecordAreaLight(7, new Vector3(7f, 0f, 0f), 10f, Vector3.One, carried: true);
+        FadeDepartedLights();
+        Lit(1);
+        check.Expect(RustHost.P18SceneInputsGhostCount() == 1 && FrameInputs.LightCount == 2 && FrameInputs.AreaLightCarried[1]
+                     && !FrameInputs.AreaLightCarried[0] && !FrameInputs.AreaLightAmbient[1],
+                     "a departed carried light fades out carried, beside a live light that is not");
         Lighting.Fadeout.V = 3;
         RustHost.P18SceneInputsRevoke();
         // Crowd >= 16: departed light fades, returning light drops ghost, reordered IDs don't false-fade.
@@ -163,7 +173,7 @@ public sealed unsafe partial class SceneInputs : IExtenderService
         IntPtr[] areaIds = FrameInputs.AreaLightId;
         Vector4[] areaPosW = FrameInputs.AreaLightPosRange;
         Vector3[] areaCol = FrameInputs.AreaLightColor;
-        bool[] areaAmb = FrameInputs.AreaLightAmbient;
+        bool[] areaAmb = FrameInputs.AreaLightAmbient, areaCarried = FrameInputs.AreaLightCarried;
         for (int i = 0; i < cur; i++)
         {
             st.FadeBuf[i] = new RustP18DepartedLightRec
@@ -171,7 +181,8 @@ public sealed unsafe partial class SceneInputs : IExtenderService
                 Id = unchecked((ulong)areaIds[i].ToInt64()),
                 PosRange = areaPosW[i],
                 Color = areaCol[i],
-                Ambient = areaAmb[i] ? (byte)1 : (byte)0,
+                // Rust hands the byte back as it came, so a light a creature carried fades out lit the way it was lit
+                Ambient = (byte)((areaAmb[i] ? GhostAmbient : 0) | (areaCarried[i] ? GhostCarried : 0)),
             };
         }
         int emitted = RustHost.P18SceneInputsFadeDeparted(
@@ -182,9 +193,12 @@ public sealed unsafe partial class SceneInputs : IExtenderService
             FrameInputs.RecordAreaLight(
                 (IntPtr)unchecked((long)g.Id),
                 new Vector3(g.PosRange.X, g.PosRange.Y, g.PosRange.Z),
-                g.PosRange.W, g.Color, g.Ambient != 0, ghost: true);
+                g.PosRange.W, g.Color, (g.Ambient & GhostAmbient) != 0, ghost: true, carried: (g.Ambient & GhostCarried) != 0);
         }
     }
+    /// <summary>The bits of <see cref="RustP18DepartedLightRec.Ambient"/>, which a light's ghost keeps: it is an ambient light,
+    /// and a creature carries it (<see cref="FrameInputs.AreaLightCarried"/>).</summary>
+    private const byte GhostAmbient = 1, GhostCarried = 2;
     /// <summary>RenderInterface::GetGlobalShaderParamf -- param 0x12 = the engine's light-radius multiplier.</summary>
     private static RiGetGlobalShaderParamfFn _getGspF;
 

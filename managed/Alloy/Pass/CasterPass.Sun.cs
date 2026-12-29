@@ -183,6 +183,16 @@ public sealed unsafe partial class CasterPass
         public bool UpX;
     }
 
+    /// <summary>The scene camera's distance to the shadow focus along its forward axis, 0 without a scene camera
+    /// (which keeps the fixed fit): what cascade 0's zoom rung follows.</summary>
+    private static float FocusDepth(Vector3 focus)
+    {
+        if (!FrameInputs.HasSceneCam) return 0f;
+        Vector3 fwd = FrameInputs.SceneCamFwd;
+        float len = fwd.Length();
+        return len > 1e-4f ? Vector3.Dot(focus - FrameInputs.SceneCamPos, fwd / len) : 0f;
+    }
+
     /// <summary>The sun cascades: one concentric fit per layer around the shadow focus, every one of them
     /// baked from the live fit every frame. Cascades are rendered innermost first so a fence stall costs the
     /// FAR ones, whose absence is a missing distant shadow rather than a missing one at the player's feet.</summary>
@@ -214,11 +224,22 @@ public sealed unsafe partial class CasterPass
             _sunWinFrames = 0;
         }
         bool upX = ShadowMath.LatchUpX(ref _sunUpX, liveDir);
+        // P13 (#416): cascade 0 follows the zoom. A clip had the camera 3.8 m from the focus under a fixed 15 m
+        // cascade 0 (shadow.dist 120 over 4): 1.46 cm texels, so a hat brim's shadow on the face came out in stair
+        // steps. Zoomed in (three cascades or more), cascade 0 takes the rung and cascade 1 the fixed cascade 0's
+        // extent; the rest never move. Zoomed out every radius is the fixed fit's, bit for bit.
+        float r0Fixed = ShadowMath.CascadeRadius(0, _cascades, _maxDist);
+        _vk.ZoomStep = _cascades >= 3 ? ShadowMath.ZoomFitStep(r0Fixed, FocusDepth(focus), Shadows.ZoomFit.V, _vk.ZoomStep) : 0;
+        float r0Zoom = ShadowMath.ZoomFitRung(r0Fixed, _vk.ZoomStep);
+        bool zoomed = _vk.ZoomStep > 0;
         for (int i = 0; i < _cascades; i++)
         {
             SunDynMask[i] = 0f;
-            bool grass = GrassField.CastsInto(i);
-            float radius = ShadowMath.CascadeRadius(i, _cascades, _maxDist);
+            // P13: zoomed, cascade 1 spans what cascade 0 spanned, so grass that cast into a cascade also casts into the
+            // next one out: its shadows keep at least the reach they had.
+            bool grass = GrassField.CastsInto(i) || (zoomed && i > 0 && GrassField.CastsInto(i - 1));
+            float radius = zoomed ? ShadowMath.CascadeRadiusZoomed(i, _cascades, _maxDist, r0Zoom)
+                                  : ShadowMath.CascadeRadius(i, _cascades, _maxDist);
             CascadeFitRadius[i] = radius;
             float margin = FitMargin();
             // The latched centre, re-latched only when the focus has drifted past the slack. The receiver
@@ -401,8 +422,10 @@ public sealed unsafe partial class CasterPass
         if (!FrameInputs.HasSceneCam || !FrameInputs.HasFocus || !(FrameInputs.SceneCamP11 > 0f)) return "";
         float depth = Vector3.Dot(FrameInputs.Focus - FrameInputs.SceneCamPos, FrameInputs.SceneCamFwd);
         float fovy = 2f * MathF.Atan(1f / FrameInputs.SceneCamP11) * 180f / MathF.PI;
+        float bias0 = ShadowMath.SunBiasFit(Shadows.CsmBias.V, CascadeTexel[0], Shadows.BiasFit.V);
         return $" (scene cam fov {fovy:F0}deg, focus at view depth {depth:F1}u, concentric cascade 0 " +
-               $"half-extent {ShadowMath.CascadeRadius(0, _cascades, _maxDist):F0}u)";
+               $"half-extent {CascadeFitRadius[0]:F1}u{(_vk.ZoomStep > 0 ? $", zoom rung {_vk.ZoomStep}" : "")}" +
+               $"{(bias0 < Shadows.CsmBias.V && SunDynMask[0] > 0.5f ? $", creatures' sun bias {bias0 * 100f:F2}cm" : "")})";
     }
 
     /// <summary>The sun RECEIVER's side of the publish, cold and once per period: the one clause that

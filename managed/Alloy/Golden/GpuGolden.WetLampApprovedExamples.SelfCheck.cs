@@ -17,12 +17,15 @@ internal static partial class GpuGolden
     {
         string mat = ShaderSource.Get("cx_material.glsl");
         string fn = Function(mat, "vec3 CxFilmStatics("), cap = Declaration(mat, "CX_FILM_LIGHT_MAX");
-        string isStatic = Function(ShaderSource.Get("cx_lightfrag.glsl"), "bool CxLightIsStatic(");
-        bool have = fn.Length > 0 && cap.Length > 0 && isStatic.Length > 0;
-        check.Expect(have, "wet E8: cx_material declares CxFilmStatics and CX_FILM_LIGHT_MAX, cx_lightfrag CxLightIsStatic");
+        string lf = ShaderSource.Get("cx_lightfrag.glsl");
+        string isStatic = Function(lf, "bool CxLightIsStatic("), bit = Declaration(lf, "CX_LIGHT_CARRIED");
+        string isCarried = Function(lf, "bool CxLightCarried("), fields = Function(lf, "int CxLightFields(");
+        bool have = fn.Length > 0 && cap.Length > 0 && isStatic.Length > 0 && bit.Length > 0 && isCarried.Length > 0 && fields.Length > 0;
+        check.Expect(have, "wet E8: cx_material declares CxFilmStatics and CX_FILM_LIGHT_MAX, cx_lightfrag CxLightIsStatic, "
+                         + "CX_LIGHT_CARRIED, CxLightCarried and CxLightFields");
         if (!have) return;
         string lamp = AlloyLights.LightStatic.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + cap + isStatic + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1) + cap + bit + isCarried + fields + isStatic + """
             const float uDayDim = 1.0;
             uint gLamp;
             vec4 uLights[4];
@@ -33,7 +36,7 @@ internal static partial class GpuGolden
             float CxSrcSpread(float s) { return 0.0; }
             float CxCoatLobe(vec3 N, vec3 V, vec3 L, float a, float s) { return 1.0; }
             float CxLocalShadowQ(int s, vec3 p, vec3 n, float ndl, float m, float d, bool b) { return 1.0; }
-            bool CxPointLight(vec4 pr, vec3 col, vec3 p, vec3 N, out vec3 c, out vec3 L, out float att, out float f2, out float ndlRaw, out float ndl)
+            bool CxPointLight(vec4 pr, vec3 col, vec3 p, vec3 N, bool carried, out vec3 c, out vec3 L, out float att, out float f2, out float ndlRaw, out float ndl)
             { c = col; L = vec3(0.0, 0.0, 1.0); att = 1.0; f2 = 0.0; ndlRaw = 1.0; ndl = 1.0; return true; }
             """ + fn + """
             void main()

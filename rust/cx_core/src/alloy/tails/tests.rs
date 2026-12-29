@@ -66,6 +66,9 @@ fn caster_stage_copy_audit_and_idle() {
     assert_eq!(m, 1);
     let audit = caster_stage_audit_dyn_src(&src, 2, &dst, 1);
     assert_eq!(audit, CasterAuditOut { want: 1, dyn_count: 1, extra: 0 });
+    // the word's bits past the first name views a still caster sits out, which makes it no mover
+    let viewed = [src[0], CasterSrcRecPod { index_count: 20, set_flag: 4, ..Default::default() }];
+    assert_eq!(caster_stage_audit_dyn_src(&viewed, 2, &dst, 1), audit);
 
     let mut keys = [0i32; 16];
     assert!(caster_stage_tally_tex_mask(&mut keys, 42));

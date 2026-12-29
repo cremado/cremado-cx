@@ -62,11 +62,14 @@ public sealed unsafe partial class ChatService
         DropUnderGui = behindWindows,
         Layer = above ? UiLayer.AboveNui : UiLayer.BelowNui,
         DrawContent = above ? OnFrameAbove : OnFrame,
-        OnMouseButton = OnMouseButton,
+        // Fork: a surface answers for its own side alone. The one above NUI is asked before every window under it, so a press or a notch it
+        // took for a chat window of the other side went to chat lying under a CX window there, such as an examine window.
+        OnMouseButton = (down, button, x, y) => (!down || PressSide(above, button, x, y)) && OnMouseButton(down, button, x, y),
         OnMouseMotion = OnMouseMotion,
-        OnMouseWheel = OnMouseWheel,
+        OnMouseWheel = dy => WheelSide(above) && OnMouseWheel(dy),
         OnKey = (key, mods) => OnChatKey(above, key, mods),
         OnText = InsertUtf8,
+        TypesUnderFade = static () => Owns(IsTyping, _settings) && MidLine,
         OnFocusLost = above ? null : OnChatFocusLost,
         HitTestOverride = (px, py) => MouseOverUi((int)px, (int)py, above),
         PopupOpen = () => PopupOpen(above),
@@ -83,7 +86,7 @@ public sealed unsafe partial class ChatService
     }
 
     /// <summary>Whether the settings panel draws and takes input above NUI: it belongs to the focused window.</summary>
-    private static bool SettingsAbove() => _layout != null && _layout.Focused.AboveNui;
+    private static bool SettingsAbove() => _layout != null && _layout.Focused.OnTop;
 
     private static Window? _uiWindow;
 
@@ -167,6 +170,7 @@ public sealed unsafe partial class ChatService
             Rebuild();
         }
 
+        LiftTyping();   // before the check below, which closes a line that cannot be seen
         if (Owns(IsTyping, _settings) && _layout != null && UnusableTypingReason(_layout.Focused) is string closeWhy)
         {
             _log?.Info($"[chat] {closeWhy} -- closing typing line");
@@ -228,12 +232,13 @@ public sealed unsafe partial class ChatService
     /// tab matches (scroll hold / slide-in), then publish ONCE. Cold (network thread).</summary>
     private static void OnIngest(ChatLine line)
     {
+        if (_store.Hides(line)) return;   // kept but hidden (a loose ignore match): no tell tab, no slide-in, no unread mark
         GlyphAtlas? atlas = TextRig.Atlas;
         if (_layout == null || atlas == null) { _ingest.Pending = true; return; }
 
         // route incoming Tells before the scroll-compensation loop so a new tab is visible on rebuild.
         // ponytail: races the input thread's AddTab/AddWindow; atomic array swap keeps it memory-safe.
-        if ((line.Channel & 0x002) != 0)
+        if ((line.Channel & 0x002) != 0 && line.PlayerId != NoSpeaker)   // a note for an ignored tell names nobody: no tab
             RouteIncomingTell(line);
 
         ChatWindow[] wins = _layout.Windows;   // snapshot: concurrent add/close swaps the array
@@ -452,7 +457,7 @@ public sealed unsafe partial class ChatService
             footer, footer ? Edit.Text : "", footer ? Edit.Cursor : 0, grip,
             footer ? Edit.Selection : null, chrome: WindowChromeAtlas(win, atlas));
         frame.ApplyResidual = focused && win.AnimEnabled;
-        frame.AboveNui = win.AboveNui;
+        frame.AboveNui = win.OnTop;
         return frame;
     }
 
@@ -478,14 +483,15 @@ public sealed unsafe partial class ChatService
         TypingSignal.Reset();               // session edge: drop the latch, never send (the connection is gone)
         KeyboardMode(false);                // drop any keyboard capture left from the old session
         _settings.Reset();                  // close + drop any half-owned press so no stray up gets eaten next session
+        ResetSpeakerMenu();                 // the portrait menu closes; the next module's haks decide its art again
         _editPress = _editDrag = false;     // likewise an edit-text press
         if (_layout != null) ResetLayoutForSession(_layout);
     }
 
     /// <summary>Reset per-session tab and window state across <paramref name="layout"/> at a module boundary:
     /// clears stale session <see cref="Tab.PlayerId"/>s (while preserving <see cref="Tab.PinnedName"/>), unread
-    /// flags, scrollback, and channel memory so a recycled ID in the next session cannot leak into a pinned tab, and
-    /// drops any press left held. Idempotent and zero-alloc.</summary>
+    /// flags, scrollback, cut-off lines, and channel memory so a recycled ID in the next session cannot leak into a
+    /// pinned tab, and drops any press left held. Idempotent and zero-alloc.</summary>
     internal static void ResetLayoutForSession(ChatLayout layout)
     {
         layout.WorldPending = true;
@@ -500,6 +506,7 @@ public sealed unsafe partial class ChatService
                 wt[ti].ScrollPx = 0f;
                 wt[ti].PlayerId = null;
                 wt[ti].Unread = false;
+                wt[ti].CutLine = null;
                 wt[ti].SendChannel = null;
                 wt[ti].StickyChannel = Channel.Talk;
             }

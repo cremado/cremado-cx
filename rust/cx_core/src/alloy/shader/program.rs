@@ -40,6 +40,8 @@ pub enum Id {
     HighlightMask,
     GlowOcclude,
     Motion,
+    /// The movers' velocity cut at half a see-through part's coverage, and under it that of what stands behind (`post.dlssfxmv`).
+    MotionFeat,
     Grass,
     GrassBlade,
     GrassDepth,
@@ -78,7 +80,7 @@ pub enum Id {
 }
 
 /// Every id, by its number.
-pub const IDS: [Id; 50] = [
+pub const IDS: [Id; 51] = [
     Id::Fullbright,
     Id::Lit,
     Id::LitDeferred,
@@ -99,6 +101,7 @@ pub const IDS: [Id; 50] = [
     Id::HighlightMask,
     Id::GlowOcclude,
     Id::Motion,
+    Id::MotionFeat,
     Id::Grass,
     Id::GrassBlade,
     Id::GrassDepth,
@@ -262,6 +265,8 @@ const PARTICLE: Files = Files("cx_part_v", "cx_part_f");
 const GLOW: &str = "CX_GLOW_WRITE 1";
 /// The define a velocity program compiles under.
 const MOTION: &str = "CX_MOTION 1";
+/// The define under which the movers' vertex stage hands on what a coverage is read by.
+const MOTION_FEAT: &str = "CX_MOTION_FEAT 1";
 /// The define that compiles the per-vertex light rig out of a depth or velocity variant's grass vertex stage, whose fragment
 /// half never reads it: NVIDIA's pipeline compiler crashes eliminating the rig as dead.
 const UNLIT: &str = "CX_GRASS_UNLIT 1";
@@ -409,6 +414,11 @@ fn stages(id: Id, c: &mut Ctx) -> Result<ResolvedText, &'static str> {
         }
         Id::WaterFluid => fixed(c, "cx_flwater_vs", "cx_flwater_fs"),
         Id::Motion => fixed(c, "cx_motion_v", "cx_motion_f"),
+        Id::MotionFeat => {
+            let (vs, fs) = c.shipped(Files("cx_motion_v", "cx_motionfeat_f"));
+            let fs = bindless(&vs, &fs);
+            pair(c.finish(&define(&vs, MOTION_FEAT), true), c.finish(&fs, true))
+        }
         Id::HighlightMask => fixed(c, "cx_depth_v", "cx_hilitemask_f"),
         Id::Depth => fixed(c, "cx_depth_v", "cx_depth_f"),
         Id::DepthKey => fixed(c, "cx_depthkey_v", "cx_depthkey_f"),

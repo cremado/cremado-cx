@@ -44,6 +44,15 @@ internal sealed class DeferredRigScene
     /// <summary>The froxel table built by the shipped light grid (<c>cx_alloy::light_grid</c>, its begin and record as
     /// a frame calls them) into its own table, rather than dispatched here into the rig's.</summary>
     internal bool RustGrid;
+    /// <summary>The build's <c>uBinCap</c>; above 0 the walk is told it too, and so gathers from the froxel lists.</summary>
+    internal int BinCap;
+    /// <summary>The walk gathers from the froxel lists with <see cref="BinCap"/> at 0 as well, as the passes outside it do.</summary>
+    internal bool FromTable;
+    /// <summary>How many of the last lights the build is told the light volume holds: the walk stops before them, and nothing
+    /// stands in for them here.</summary>
+    internal int Volume;
+    /// <summary>The walk lights the <see cref="Volume"/>'s lights as well, as a pass that reads no volume does.</summary>
+    internal bool WalkVolume;
 }
 
 /// <summary>One pixel of a rig scene, in the order <c>CxRigPixel</c> reads it: the <c>CxGbuf</c> fields the twin packs,
@@ -179,7 +188,7 @@ public sealed unsafe partial class AlloyRenderer
         VkDefStage? walk = RigWalk(vk, wave ? RustHost.DefSlotWave : RustHost.DefSlotWalk, sc);
         VkDefStage? film = VkDefOwned(vk, RustHost.PassDeferred, wave ? RustHost.DefSlotWaveFilm : RustHost.DefSlotFilm);
         VkDefStage? build = VkDefOwned(vk, RustHost.PassLightGrid, RustHost.LightGridSlotCluster);
-        PipelineId fill = vk.CreateCompute(RigFillText(), "rig fill");
+        PipelineId fill = GpuGolden.GoldCompute(vk, RigFillText(), "rig fill");
         var f = new RigFrame();
         float[]? got = null;
         try
@@ -386,18 +395,22 @@ public sealed unsafe partial class AlloyRenderer
         var b = new DeferredBlock
         {
             InvVp = invVp, Proj = sc.Proj, View = sc.View, EyePos = sc.Eye, Tiles = VkDefTiles(true, true, lights),
-            Rect = new Int4(0, 0, w, h), ShSize = new Int2((w + 1) / 2, (h + 1) / 2), LightCount = lights, ShRes = 2,
+            Rect = new Int4(0, 0, w, h), ShSize = new Int2((w + 1) / 2, (h + 1) / 2),
+            LightCount = sc.WalkVolume ? lights : lights - sc.Volume, ShRes = 2,
         };
         def = new byte[Std140.BlockBytes<DeferredBlock>()];
         MemoryMarshal.Write(def, in b);
 
-        f.LooseWalk = RigLoose(vk, walk, sc, lights, w);
-        f.LooseFilm = RigLoose(vk, film, sc, lights, w);
-        f.LooseBuild = RigLoose(vk, build, sc, lights, w);
+        // the walk only asks whether there is a cap: with one it reads the froxel lists
+        int walkCap = sc.FromTable ? 1 : sc.BinCap;
+        f.LooseWalk = RigLoose(vk, walk, sc, lights, w, walkCap);
+        f.LooseFilm = RigLoose(vk, film, sc, lights, w, walkCap);
+        f.LooseBuild = RigLoose(vk, build, sc, lights, w, sc.BinCap);
     }
 
-    /// <summary>Stage <paramref name="st"/>'s loose block filled with the rig's literals, on a buffer of its own.</summary>
-    private static BufferId RigLoose(VkBackend vk, VkDefStage st, DeferredRigScene sc, int lights, int w)
+    /// <summary>Stage <paramref name="st"/>'s loose block filled with the rig's literals and its <paramref name="binCap"/>,
+    /// on a buffer of its own.</summary>
+    private static BufferId RigLoose(VkBackend vk, VkDefStage st, DeferredRigScene sc, int lights, int w, int binCap)
     {
         byte[] loose = new FixtureBlock(st.Members, st.BlockBytes)
             .Set("uLocalCubes", sc.Cubes.Length)
@@ -411,7 +424,8 @@ public sealed unsafe partial class AlloyRenderer
             .Set("uLightCount", lights)
             .Set("uReach", 0.8f)
             .Set("uLightFloor", [0.0003f, 1f])
-            .Set("uBinCap", 0)
+            .Set("uBinCap", binCap)
+            .Set("uVolLive", sc.Volume > 0 ? lights - sc.Volume + 1 : 0)
             .Set("uAtten", [0f, 0f])
             .Set("uHot", [0f, 0f])
             .Set("uRel", [0.01f, 0.8f])

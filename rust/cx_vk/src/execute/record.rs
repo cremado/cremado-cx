@@ -33,7 +33,7 @@ use crate::device::{fault, labels, timing};
 use crate::error::Outcome;
 use crate::execute::state::{BoundSet, ViewportKey, MAX_DYNAMIC_UBOS};
 use crate::execute::stream::{self, Cmd, Reader};
-use crate::execute::{barriers, dof, frame_gen, update, upscale};
+use crate::execute::{barriers, dof, frame_gen, ngx, update, upscale};
 use crate::pipeline::layout::{IMAGE_FIRST, IMAGE_SLOTS, SAMPLED_SLOTS, STORAGE_FIRST, STORAGE_SLOTS, UNIFORM_FIRST, UNIFORM_SLOTS};
 use crate::resources::retire::Dead;
 use crate::resources::ResourceState;
@@ -42,6 +42,7 @@ use crate::types::{
     ColorAttachment, CompareOp, CopyBufferCmd, CopyImageCmd, CopyToBufferCmd, CullMode, DepthState, DispatchCmd,
     Filter, Format, ImageBinding, ImageDescFfi, ImageId, ImageKind, ImageRegion, ImageUse, IndexType, IndirectCmd,
     LoadOp, MemoryKind, PipelineId, RasterState, Rect, RenderPassCmd, StoreOp, SubmitFlags, SubmitPhaseTicks, MAX_COLORS,
+    UPSCALE_DLSS,
 };
 use crate::Refusal;
 
@@ -1881,6 +1882,15 @@ fn record_one(sh: &Shared, b: &mut Backend, cx: Ctx, c: Cmd<'_>) -> Outcome<()> 
             end_label(sh, b, cx);
             Ok(())
         }
+        Cmd::Upscale(u) if u.with == UPSCALE_DLSS => {
+            let r = ngx::run(sh, b, cx.cmd, cx.on_async, &u);
+            after_ngx(sh, b, cx);
+            match r? {
+                ngx::Drew::Ngx | ngx::Drew::Kept => Ok(()),
+                ngx::Drew::Blit(c) => blit_image(sh, b, cx, &c),
+                ngx::Drew::Clear(id) => clear_image(sh, b, cx, id),
+            }
+        }
         Cmd::Upscale(u) => {
             let r = upscale::run(sh, b, cx.cmd, cx.on_async, &u);
             after_ffx(sh, b, cx);
@@ -1915,6 +1925,21 @@ fn after_ffx(sh: &Shared, b: &mut Backend, cx: Ctx) {
     // SAFETY: `cx.cmd` is recording; the bindless set is live and laid out as set BINDLESS_SET of the shared layout.
     unsafe {
         sh.gpu.device.cmd_bind_descriptor_sets(cx.cmd, vk::PipelineBindPoint::COMPUTE, layout, BINDLESS_SET, &[set], &[])
+    };
+}
+
+/// After an NGX evaluate: NGX may leave any state of the command buffer changed, so [`after_ffx`]'s part and the bindless set
+/// at the graphics point as well.
+fn after_ngx(sh: &Shared, b: &mut Backend, cx: Ctx) {
+    after_ffx(sh, b, cx);
+    let set = b.res.bindless.set;
+    if set == vk::DescriptorSet::null() || cx.on_async {
+        return;
+    }
+    let layout = b.pipe.layouts.graphics;
+    // SAFETY: as in `after_ffx`, at the graphics point of a graphics list.
+    unsafe {
+        sh.gpu.device.cmd_bind_descriptor_sets(cx.cmd, vk::PipelineBindPoint::GRAPHICS, layout, BINDLESS_SET, &[set], &[])
     };
 }
 
@@ -2239,6 +2264,7 @@ fn submit_framed(
             b.res.staging.unwind();
         }
     }
+    b.exec.ngx.settle(sent.is_ok());
     match (sent, retry) {
         (Err(e), Some(again)) if !on_async && e.transient() => *again = true,
         _ => sync::settle_tokens(b, lane, sent, tokens),

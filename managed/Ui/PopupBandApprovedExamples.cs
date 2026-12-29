@@ -66,7 +66,7 @@ internal static class PopupBandApprovedExamples
         GameGate.InGame = true;
         Window w = ChatService.NewSurfaces().Below;
         w.DrawContent = () => { drawn.Append('c'); if (m.ChannelListOpen) drawn.Append('l'); };
-        w.HitTestOverride = m.HitTestFull;
+        w.HitTestOverride = m.TakesPress;
         w.OnMouseButton = (down, _, x, y) => down && m.MouseDown(x, y);
         return w;
     }
@@ -86,11 +86,21 @@ internal static class PopupBandApprovedExamples
         => UiInputService.RoutePress(UiInputService.SdlButtonLeft, x, y, new UiInputService.PointerUnder(nui, false, false))
            == UiInputService.PointerOutcome.Taken;
 
+    /// <summary>The examples at UI scale 1, the scale their pixel rows were worked at: the player's font size and GUI
+    /// scale would move every row the presses aim for.</summary>
     [SelfCheckSuite(SuitePhase.AfterServices)]
     internal static void SelfCheck(ExtenderLog log)
     {
         var check = new Checker(log, "PopupBandApprovedExamples.SelfCheck");
+        float scale = Metrics.Scale;
+        Metrics.Scale = 1f;
+        try { Examples(check); }
+        finally { Metrics.Scale = scale; }
+        if (check.Ok) log.Info("PopupBandApprovedExamples.SelfCheck: passed");
+    }
 
+    private static void Examples(Checker check)
+    {
         // Given the chat channel dropdown open over a button of the server's NUI hotbar
         // When the player looks at the list
         // Then the whole list draws over the NUI button
@@ -263,7 +273,5 @@ internal static class PopupBandApprovedExamples
             check.Expect(was && !m.ChannelListOpen && typing && taken,
                 $"E11 Esc closes the open channel list, chat keeps its line and the engine never sees Esc: was={was} open={m.ChannelListOpen} typing={typing} taken={taken}");
         }
-
-        if (check.Ok) log.Info("PopupBandApprovedExamples.SelfCheck: passed");
     }
 }

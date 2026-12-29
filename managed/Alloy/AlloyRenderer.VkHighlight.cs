@@ -132,7 +132,7 @@ public sealed unsafe partial class AlloyRenderer
                 CullPassVk.ResolveDrawLod(in _dSrc[j], in _dSph[_dSlot[j]], in _dBox[_dSlot[j]], out count, out first, out baseVtx);
             s.Counts[j] = count; s.Offsets[j] = (nint)first * sizeof(ushort); s.Bases[j] = baseVtx;
             VkWorldIndexed(f, j, new DepthState(true, false, equal ? CompareOp.Equal : WorldDepth.NearerOrEqual), VkTargets.Mask, blend,
-                           cut: p == s.Mask ? -1f : AlloyClasses.Discard(_batch[g].Cls), pull: WashPulls(_batch[g].Wash) ? pull : 0f, bias: !equal,
+                           cut: p == s.Mask ? -1f : AlloyClasses.Discard(_batch[g].Cls), pull: WashPulls(_batch[g].Wash) ? WashPull(g, pull) : 0f, bias: !equal,
                            // a blended back face the colour pass culls would hide the glow a second time
                            cull: occluder != null ? VkRaster(g).Cull : CullMode.None);
         }

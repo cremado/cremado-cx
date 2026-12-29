@@ -51,6 +51,8 @@ internal static unsafe class RouteTable
         Whole = 1,
         /// <summary>Its own body makes the alpha, so it sits out of the order-free resolve.</summary>
         Alpha = 2,
+        /// <summary>It drops the game's fade of its object (<see cref="ContentPrograms.DropsFade"/>), and draws whole while that fades.</summary>
+        Unfaded = 4,
     }
 
     /// <summary>What C# has for a pass: lists by rank that Rust writes, and columns by slot and by object. All of it is pinned.</summary>

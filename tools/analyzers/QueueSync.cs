@@ -15,12 +15,13 @@ public sealed class QueueSync : DiagnosticAnalyzer
     public const string Id = "CX0004";
 
     /// <summary>The backend files that submit, wait and present: the frame's submit and its waits, the transfer queue's
-    /// submit, and the present (which acquires inside Rust).</summary>
+    /// submit, the present (which acquires inside Rust), and a DLSS feature, made on a submit of its own.</summary>
     private static readonly string[] Homes =
     {
         "/managed/Graphics/Vulkan/VkBackend.Execute.cs",
         "/managed/Graphics/Vulkan/VkBackend.Diagnostics.cs",
         "/managed/Graphics/Vulkan/VkBackend.Present.cs",
+        "/managed/Graphics/Vulkan/VkBackend.Dlss.cs",
     };
 
     /// <summary>Every export that submits to a queue, blocks on a timeline, acquires a swapchain image or presents:
@@ -31,7 +32,7 @@ public sealed class QueueSync : DiagnosticAnalyzer
         "cxrs_vk_exec_submit", "cxrs_vk_exec_hold_for_present", "cxrs_vk_exec_hold_or_append",
         "cxrs_vk_exec_wait_submitted", "cxrs_vk_exec_wait_for", "cxrs_vk_exec_finish_in_flight",
         "cxrs_vk_exec_read_back", "cxrs_vk_xfer_submit", "cxrs_vk_lat_sleep",
-        "cxrs_vk_swap_screen", "cxrs_vk_swap_present");
+        "cxrs_vk_swap_screen", "cxrs_vk_swap_present", "cxrs_vk_ngx_create");
 
     private static readonly DiagnosticDescriptor Rule = new(
         Id,

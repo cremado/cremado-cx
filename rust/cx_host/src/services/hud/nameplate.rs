@@ -55,6 +55,10 @@ pub type NoteBubbleCb = unsafe extern "C" fn(
     channel: i32,
 );
 
+/// Managed callback asking whether a spoken line's speaker is one the chat ignores (`chat.ignore`): the
+/// speaking object's id and the server chat minor in, nonzero to drop the line's bubble.
+pub type IgnoredSpeakerCb = unsafe extern "C" fn(object_id: u32, minor: i32) -> u8;
+
 /// Managed callback dismissing active overhead chat bubbles (`_table.NoteDismissBubbles(...)`): the creatures' only,
 /// or with `creatures_only` 0 every object's.
 pub type DismissBubblesCb = unsafe extern "C" fn(creatures_only: u8);
@@ -97,7 +101,16 @@ static CHAT_NEXT_SLOT: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut())
 
 static NOTE_PLATE_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static NOTE_BUBBLE_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+static IGNORED_SPEAKER_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static DISMISS_BUBBLES_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+
+/// The chat's ignore, as the bubble hook reads it: whether anyone is ignored at all, so that with nobody a bubble
+/// never asks the chat.
+struct IgnoreState {
+    any: AtomicBool,
+}
+
+static IGNORE: IgnoreState = IgnoreState { any: AtomicBool::new(false) };
 
 const REQUIRED_SYMS: &[SymId] = &[
     SymId::SetChatBubbleMode,
@@ -562,6 +575,56 @@ unsafe fn copy_bubble_text(exo: isize, out: &mut [u8]) -> (usize, usize) {
     (copied, bytes.len())
 }
 
+/// Install the chat's ignore check (`ChatService` passes it at boot); `None` clears it.
+pub fn set_ignore_check(cb: Option<IgnoredSpeakerCb>) {
+    store_opt_fn(&IGNORED_SPEAKER_CB, cb);
+}
+
+/// Whether anyone is ignored: with nobody, a bubble never asks the chat.
+pub fn set_ignore_any(on: bool) {
+    IGNORE.any.store(on, Ordering::Release);
+}
+
+/// A bubble is a spoken chat line when it arrives inside the server chat handler (a channel latched) and is
+/// not a mouse-over plate: only such a line is the chat's to drop.
+#[inline]
+fn spoken_line(in_plate: i32, channel: i32) -> bool {
+    in_plate == 0 && channel >= 0
+}
+
+/// Whether a bubble is dropped: anyone ignored, a spoken line, and the chat's check says its speaker is one. The
+/// speaker's id is read only when the chat is asked.
+fn drop_verdict(
+    any: bool,
+    in_plate: i32,
+    channel: i32,
+    check: Option<IgnoredSpeakerCb>,
+    speaker: impl FnOnce() -> u32,
+) -> bool {
+    if !any || !spoken_line(in_plate, channel) {
+        return false;
+    }
+    match check {
+        Some(cb) => {
+            let verdict = unsafe { cb(speaker(), channel) };
+            verdict != 0
+        }
+        None => false,
+    }
+}
+
+/// Whether this bubble is a spoken line from a speaker the chat ignores.
+fn drops_ignored(self_ptr: isize) -> bool {
+    self_ptr != 0
+        && drop_verdict(
+            IGNORE.any.load(Ordering::Acquire),
+            IN_PLATE.load(Ordering::Relaxed),
+            CHANNEL.load(Ordering::Relaxed),
+            unsafe { read_trampoline::<IgnoredSpeakerCb>(&IGNORED_SPEAKER_CB) },
+            || id_of(self_ptr),
+        )
+}
+
 unsafe extern "C" fn on_set_pop_up_bubble_text(
     self_ptr: isize,
     exo: isize,
@@ -569,6 +632,23 @@ unsafe extern "C" fn on_set_pop_up_bubble_text(
     per_char: f32,
     fixed_sec: f32,
 ) {
+    if drops_ignored(self_ptr) {
+        // Neither the engine's bubble nor ours: the line never reaches either. On Win64 the callee owns the
+        // by-value `CExoString` (see below), so it is destroyed here as the original would have.
+        #[cfg(target_os = "windows")]
+        {
+            if exo != 0 {
+                unsafe {
+                    crate::platform::native::destroy_exo_string(core::ptr::with_exposed_provenance_mut(
+                        exo as usize,
+                    ));
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = exo;
+        return;
+    }
     let live = SUPPRESSED.load(Ordering::Acquire) && self_ptr != 0;
     let bank = live && K_ENABLED.bool_or(true);
     let in_plate = IN_PLATE.load(Ordering::Relaxed);
@@ -1113,6 +1193,8 @@ pub fn reset_for_test() {
     CHAT_NEXT_SLOT.store(core::ptr::null_mut(), Ordering::Release);
     NOTE_PLATE_CB.store(core::ptr::null_mut(), Ordering::Release);
     NOTE_BUBBLE_CB.store(core::ptr::null_mut(), Ordering::Release);
+    IGNORED_SPEAKER_CB.store(core::ptr::null_mut(), Ordering::Release);
+    IGNORE.any.store(false, Ordering::Release);
     DISMISS_BUBBLES_CB.store(core::ptr::null_mut(), Ordering::Release);
     APP_MGR_SYM.store(core::ptr::null_mut(), Ordering::Release);
 }
@@ -1210,6 +1292,34 @@ mod tests {
             MODE_LOG.load(Ordering::SeqCst),
             cx_core::services::nameplate::DEFAULT_ENGINE_MODE
         );
+    }
+
+    /// Stands in for the chat's check: speaker 42 is ignored, and only on Talk (minor 1).
+    unsafe extern "C" fn ignores_42_on_talk(object_id: u32, minor: i32) -> u8 {
+        u8::from(object_id == 42 && minor == 1)
+    }
+
+    #[test]
+    fn only_a_spoken_line_from_an_ignored_speaker_is_dropped() {
+        assert!(spoken_line(0, 1) && spoken_line(0, 0), "a bubble inside the chat handler is a spoken line");
+        assert!(!spoken_line(1, 1), "a mouse-over plate is never a spoken line");
+        assert!(!spoken_line(0, -1), "a bubble outside the chat handler is not a chat line");
+
+        let check: Option<IgnoredSpeakerCb> = Some(ignores_42_on_talk);
+        assert!(drop_verdict(true, 0, 1, check, || 42), "an ignored speaker's talk bubble is dropped");
+        assert!(!drop_verdict(true, 0, 1, check, || 7), "anyone else's shows");
+        assert!(!drop_verdict(true, 0, 3, check, || 42), "the chat gets the minor and its verdict stands");
+        assert!(!drop_verdict(true, 0, 1, None, || 42), "with no check installed nothing is dropped");
+        let read = core::cell::Cell::new(false);
+        let speaker = || {
+            read.set(true);
+            42
+        };
+        assert!(!drop_verdict(false, 0, 1, check, speaker), "with nobody ignored nothing is dropped");
+        assert!(!drop_verdict(true, 1, 1, check, speaker), "a mouse-over plate is never dropped");
+        assert!(!drop_verdict(true, 0, -1, check, speaker), "a bubble from no chat line is never dropped");
+        assert!(!read.get(), "the speaker is read only when the chat is asked");
+        assert!(!drops_ignored(0), "no object, nothing to drop");
     }
 
     static HILITE_CALLS: AtomicI32 = AtomicI32::new(0);

@@ -21,6 +21,7 @@ use super::order::CONTENT;
 use super::recipe_class as cls;
 use super::route::{self, Routed, Scene, flags as asks, traits};
 use super::seats::SeatView;
+use super::stage::write::{FADED_SHIFT, LIFT_MASK, LIFT_SHIFT};
 use super::stage::{self, MAPS, NEVER_CULL, Row};
 use crate::alloy::renderer_batches::types::{CUT_TERM_COUNT, CullSrcRecPod as Source};
 use crate::alloy::renderer_batches::{compute_batch_boundaries, estimate_gpu_lod, sits_oit_out};
@@ -59,6 +60,10 @@ pub struct Batch {
     /// A cut-out that is drawn to coverage.
     pub coverage: u8,
     pub decal: u8,
+    /// Its object fades as a whole, and leaves no texel of it solid to be drawn ahead of the rest.
+    pub faded: u8,
+    /// A wash: how many steps nearer the eye than the others it is drawn.
+    pub lift: u8,
 }
 
 /// A draw that moved since the last frame, for the pass that writes how far.
@@ -550,6 +555,8 @@ impl Batches {
                 no_cull: r.no_cull,
                 coverage: coverage.into(),
                 decal: r.decal,
+                faded: (r.blend >> FADED_SHIFT & 1) as u8,
+                lift: (r.blend >> LIFT_SHIFT & LIFT_MASK) as u8,
             };
             cur.groups += 1;
         }

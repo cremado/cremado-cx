@@ -511,6 +511,12 @@ mod tests {
         assert_eq!(scene_inputs_fade_departed_lights(&[light(1)], 3, &mut out), 0);
         assert!(!scene_inputs_has_fading_lights());
 
+        // A ghost is as ambient, and as carried, as its light was.
+        let carried = DepartedLightRec { ambient: 2, ..light(2) };
+        assert_eq!(scene_inputs_fade_departed_lights(&[light(1), carried], 3, &mut out), 0);
+        assert_eq!(scene_inputs_fade_departed_lights(&[light(1)], 3, &mut out), 1);
+        assert_eq!((out[0].id, out[0].ambient), (2, 2));
+
         // Returning light drops ghost immediately.
         assert_eq!(scene_inputs_fade_departed_lights(&[light(1), light(2)], 3, &mut out), 0);
         assert_eq!(scene_inputs_fade_departed_lights(&[light(1)], 3, &mut out), 1);

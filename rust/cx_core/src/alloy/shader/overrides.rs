@@ -97,6 +97,44 @@ pub trait Source {
     }
 }
 
+/// The one of CX's own files a plain region splices, so the splice asks for it as it asks for a stock one.
+const HOOKS: &str = "cx_lit_hooks";
+
+/// The chain with CX's own stages and libraries as they ship: no override of one is seen, and a region content could fill
+/// keeps its stub. What is content's own, a hosted stage and all it includes, answers as ever. A hosted pair has no shipped
+/// text to go back to, so one that does not build with an override in it is read again through this.
+pub struct Shipped<'a>(pub &'a mut dyn Source);
+
+impl Source for Shipped<'_> {
+    fn shd(&mut self, _resref: &str) -> Lookup {
+        Lookup::Absent
+    }
+
+    fn hush(&mut self, quiet: bool) -> bool {
+        self.0.hush(quiet)
+    }
+
+    fn up(&mut self) -> bool {
+        self.0.up()
+    }
+
+    fn engine(&mut self, resref: &str) -> Option<String> {
+        if resref.eq_ignore_ascii_case(HOOKS) { None } else { self.0.engine(resref) }
+    }
+
+    fn from_content(&mut self, resref: &str) -> bool {
+        self.0.from_content(resref)
+    }
+
+    fn gates(&mut self) -> Gates {
+        Gates { stub: true, ..self.0.gates() }
+    }
+
+    fn build(&mut self) -> BuildVersion {
+        self.0.build()
+    }
+}
+
 /// What the bytes of `<resref>.shd` are. `quiet` holds back this file's own lines; a text past the include budget is
 /// said either way. `modules_taken`: a content author's SPIR-V is accepted (`alloy.spirv`), which the line tells.
 pub fn decode(resref: &str, bytes: &[u8], modules_taken: bool, quiet: bool, log: &mut dyn Log) -> Lookup {

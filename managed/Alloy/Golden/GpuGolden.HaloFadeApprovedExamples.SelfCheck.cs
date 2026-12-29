@@ -34,7 +34,7 @@ internal static partial class GpuGolden
 
     private static void HaloFadeSelfCheck(VkBackend vk, Checker check, ExtenderLog log)
     {
-        PipelineId pipe = vk.CreateCompute(ShaderSource.Get(Halos.OccCs + ".glsl"), "golden halo fade");
+        PipelineId pipe = GoldCompute(vk, ShaderSource.Get(Halos.OccCs + ".glsl"), "golden halo fade");
         check.Expect(!pipe.IsNull, "the halo fade golden's stage builds for the device");
         if (pipe.IsNull) return;
         // identity view; a reversed-depth projection, GL's -1 in (3,4), near 0.1 in (4,3)

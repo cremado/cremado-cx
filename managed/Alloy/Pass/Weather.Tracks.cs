@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -53,11 +54,18 @@ internal static unsafe partial class Weather
     private const float FootLifeSec = 0.3f, FootStaggerSec = 0.06f;
 
     internal static Knob<bool> Tracks = null!;
+    /// <summary>Whether the press range and the print read follow the camera's zoom (<see cref="TrackReachAt"/>).</summary>
+    internal static readonly Knob<bool> TrackZoom;
     internal static Knob<float> TrackFill = null!, FootSplash = null!;
 
     private static TrackTexel[]? _track;
     /// <summary>Stamped texel rows not yet uploaded, in unwrapped texel coordinates; lo &gt; hi = none.</summary>
     private static int _trackLo = int.MaxValue, _trackHi = int.MinValue;
+    /// <summary>The field's rows (0..<see cref="TrackSize"/>-1) a print touched since the last device copy, a bit a row: the
+    /// copy sends those alone (16 KB a row), where a span from lo to hi holds every row between two walkers.</summary>
+    private static readonly ulong[] _trackRows = new ulong[TrackSize / 64];
+    /// <summary><see cref="TakeTrackRuns"/>'s reusable list: (first row, rows) per run.</summary>
+    private static readonly List<(int Y, int N)> _trackRuns = new();
     private static long _trackEpoch = Stopwatch.GetTimestamp();
     /// <summary>Which foot each recent creature put down last and when, direct-mapped by id: a bucket that
     /// changes hands restarts its parity rather than sharing it.</summary>
@@ -144,12 +152,21 @@ internal static unsafe partial class Weather
     /// <summary>Metres from the camera's follow target a print may land: past it, it could only take a texel from
     /// a print nearer the player.</summary>
     private const float TrackRangeM = 24f;
+    /// <summary>Upstream's fixed view depth (metres) past which the stage reads no print, and the fade under it
+    /// for prints pressed into the surface itself: the read with <see cref="TrackZoom"/> off, its floor on.</summary>
+    internal const float TrackFarM = 34f, TrackFadeM = 8f;
+    /// <summary>Metres the read reaches past the farthest print the press range takes: a print's own reach and the
+    /// spline's taps, with room to spare.</summary>
+    private const float TrackFarPadM = 1f;
+    /// <summary>The largest tangent of the half view angle the reach is worked at: past it a 45-degree tilt would
+    /// see to the horizon.</summary>
+    private const float TrackTanMax = 0.9f;
     /// <summary>xyz where a wet foot came down, w when (<see cref="TrackNow"/>'s clock); a ring.</summary>
     private static readonly Vector4[] _foot = new Vector4[FootMax];
     private static readonly Vector4[] _footLive = new Vector4[FootMax];
     private static int _footNext, _prints, _footSplashes;
 
-    private static void DeclareTrackKnobs()
+    private static void DeclareTrackKnobs(out Knob<bool> zoom)
     {
         G.Section("Footsteps");
         Tracks = G.Toggle("tracks", "Footprints", true, Tier.Advanced,
@@ -159,6 +176,12 @@ internal static unsafe partial class Weather
         G.Section("");
         TrackFill = G.Slider("trackfill", "Footprint refill time", 10f, 1800f, 10f, 240f, "s", Tier.ChatOnly,
                              help: "Seconds a footprint takes to fade or fill back in.").AllowServer();
+        // our fork (#495): zoomed far out, steps in the snow left no print. A camera can zoom out to 34.46 m
+        zoom = G.Toggle("trackzoom", "Footprints at every zoom", true, Tier.ChatOnly,
+                        help: "Footprints are pressed and drawn wherever the camera shows them: the press range and the "
+                            + "print read follow the camera's distance from your character. Off = v0.17.3's fixed reach: "
+                            + "prints read to 34 m of view depth and pressed within 24 m of you, so zoomed far out the "
+                            + "snow around your character stays unmarked. Live.").AllowServer();
     }
 
     /// <summary>Seconds since the area edge: the clock prints and foot splashes are stamped in.</summary>
@@ -274,9 +297,13 @@ internal static unsafe partial class Weather
     private static bool PressInto(Vector2 at, float footZ, Vector2 h, float now, in PrintShape shape, PrintKind kind)
     {
         Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : at;
-        if (_track == null || !Tracks.V || kind == PrintKind.None || Vector2.Distance(at, focus) >= TrackRangeM) return false;
+        // the range follows the camera's zoom (TrackReachAt); upstream's 24 m with weather.trackzoom off
+        if (_track == null || !Tracks.V || kind == PrintKind.None || Vector2.Distance(at, focus) >= TrackReach().Range) return false;
         float fill = MathF.Max(TrackFill.V, 1e-3f);
-        Print(_track, at, h, now, 1f / fill, focus, ref _trackLo, ref _trackHi, in shape, footZ, kind);
+        // this print's own rows, so two walkers far apart send two short runs, not the span between them
+        int lo = int.MaxValue, hi = int.MinValue;
+        Print(_track, at, h, now, 1f / fill, focus, ref lo, ref hi, in shape, footZ, kind);
+        TrackTouched(lo, hi);
         float pad = shape.Reach + 0.10f;
         _side.RecordBound(at.X - pad, at.Y - pad, at.X + pad, at.Y + pad, now, fill);
         return true;
@@ -289,11 +316,12 @@ internal static unsafe partial class Weather
                                     Vector2 at, float footZ, float now, PrintKind kind)
     {
         Vector2 focus = FrameInputs.HasFocus ? new Vector2(FrameInputs.Focus.X, FrameInputs.Focus.Y) : at;
-        if (_track == null || !Tracks.V || kind == PrintKind.None || w <= 0 || h <= 0 || Vector2.Distance(at, focus) >= TrackRangeM)
+        if (_track == null || !Tracks.V || kind == PrintKind.None || w <= 0 || h <= 0 || Vector2.Distance(at, focus) >= TrackReach().Range)
             return false;
         const float tpm = TrackSize / TrackPeriodM;
         float rate = 1f / MathF.Max(TrackFill.V, 1e-3f);
         bool stamped = false;
+        int lo = int.MaxValue, hi = int.MinValue;
         for (int ry = 0; ry < h; ry++)
         {
             int gy = gy0 + ry;
@@ -302,15 +330,57 @@ internal static unsafe partial class Weather
             {
                 float d = grid[row + rx];
                 if (d <= 0.01f) continue;
-                stamped |= StampTexel(_track, gx0 + rx, gy, d, now, rate, focus, ref _trackLo, ref _trackHi, footZ, kind);
+                stamped |= StampTexel(_track, gx0 + rx, gy, d, now, rate, focus, ref lo, ref hi, footZ, kind);
             }
         }
         if (!stamped) return false;
-        StampHaloBox(_track, gx0, gy0, gx0 + w - 1, gy0 + h - 1, now, ref _trackLo, ref _trackHi);
+        StampHaloBox(_track, gx0, gy0, gx0 + w - 1, gy0 + h - 1, now, ref lo, ref hi);
+        TrackTouched(lo, hi);
         const float pad = 0.10f;
         _side.RecordBound(gx0 / tpm - pad, gy0 / tpm - pad, (gx0 + w) / tpm + pad, (gy0 + h) / tpm + pad,
                           now, MathF.Max(TrackFill.V, 1e-3f));
         return true;
+    }
+
+    /// <summary>One print's unwrapped rows (none when <paramref name="hi"/> &lt; <paramref name="lo"/>), owed to the device copy.</summary>
+    private static void TrackTouched(int lo, int hi)
+    {
+        if (hi < lo) return;
+        _trackLo = Math.Min(_trackLo, lo);
+        _trackHi = Math.Max(_trackHi, hi);
+        MarkTrackRows(_trackRows, lo, hi);
+    }
+
+    /// <summary>The press range round the follow target and the view depth the stage reads prints to, for an eye
+    /// <paramref name="eye"/> metres from it, a half view angle of tangent <paramref name="tanHalf"/> and a frame
+    /// <paramref name="aspect"/> wide: v0.17.3's 24 m and 34 m when off or unknown, else at least those.</summary>
+    internal static (float Range, float Far) TrackReachAt(bool on, float eye, float tanHalf, float aspect)
+    {
+        if (!on || !(eye > 0f) || !(tanHalf > 0f) || !(aspect > 0f) || !float.IsFinite(eye + tanHalf + aspect))
+            return (TrackRangeM, TrackFarM);
+        // The ground a 45-degree tilt shows ends at the frame's far corners, eye * t * sqrt(a^2 + 2) / (1 - t) from the
+        // target (a steeper tilt shows less); every print within that range sits within eye + range of the eye.
+        float t = MathF.Min(tanHalf, TrackTanMax);
+        float range = MathF.Max(TrackRangeM, eye * t * MathF.Sqrt(aspect * aspect + 2f) / (1f - t));
+        return (range, MathF.Max(TrackFarM, eye + range + TrackFarPadM));
+    }
+
+    /// <summary><see cref="TrackReachAt"/> for this frame's world camera and what it follows.</summary>
+    private static (float Range, float Far) TrackReach()
+    {
+        float p11 = FrameInputs.HasPerspective ? FrameInputs.SceneCamP11 : 0f;
+        return TrackReachAt(TrackZoom.V, TrackEyeM(), p11 > 0f ? 1f / p11 : 0f, FrameInputs.CamAspect);
+    }
+
+    /// <summary>Metres from the world camera's eye to the player, the zoom the reach is worked at: to the focus the
+    /// press range is measured from, else (shadows off) to what the camera follows; 0 while neither is known.</summary>
+    private static float TrackEyeM()
+    {
+        if (!FrameInputs.HasCamera) return 0f;
+        if (FrameInputs.HasFocus) return Vector3.Distance(FrameInputs.CameraPos, FrameInputs.Focus);
+        Db.DbId cam = SceneInputs.DbWorldCamera;
+        Db.DbId follow = Db.SceneDb.Cameras.Valid(cam) ? Db.SceneDb.CamFollow[cam.Index] : default;
+        return Db.SceneDb.Objects.Valid(follow) ? Vector3.Distance(FrameInputs.CameraPos, Db.SceneDb.ObjPos[follow.Index]) : 0f;
     }
 
     /// <summary>Throws a footfall's splash at <paramref name="at"/> while the ground shows wet.</summary>
@@ -459,6 +529,29 @@ internal static unsafe partial class Weather
 
     private static int FloorDiv(int g) => RustHost.P18EnvTrackFloorDiv(g);
 
+    /// <summary>Marks unwrapped texel rows <paramref name="lo"/>..<paramref name="hi"/> (one print's) in <paramref name="rows"/>,
+    /// folded into the field's own rows as <see cref="TrackRowSpans"/> wraps them.</summary>
+    internal static void MarkTrackRows(ulong[] rows, int lo, int hi)
+    {
+        TrackRowSpans(lo, hi, false, TrackSize, out int y0, out int h0, out int y1, out int h1);
+        for (int r = y0; r < y0 + h0; r++) rows[r >> 6] |= 1UL << (r & 63);
+        for (int r = y1; r < y1 + h1; r++) rows[r >> 6] |= 1UL << (r & 63);
+    }
+
+    /// <summary><paramref name="rows"/>' marked rows as runs, lowest first, into <paramref name="runs"/>; the marks are cleared.</summary>
+    internal static void TakeTrackRuns(ulong[] rows, List<(int Y, int N)> runs)
+    {
+        runs.Clear();
+        int start = -1;
+        for (int r = 0; r <= TrackSize; r++)
+        {
+            bool on = r < TrackSize && (rows[r >> 6] & (1UL << (r & 63))) != 0;
+            if (on && start < 0) start = r;
+            else if (!on && start >= 0) { runs.Add((start, r - start)); start = -1; }
+        }
+        Array.Clear(rows);
+    }
+
     /// <summary>Single 2D-to-1D texel lookup inside the repeating <see cref="TrackSize"/>² track field.</summary>
     private static ref TrackTexel TexelAt(TrackTexel[] t, int gx, int gy, int tx, int ty)
         => ref t[(gy - ty * TrackSize) * TrackSize + gx - tx * TrackSize];
@@ -532,13 +625,17 @@ internal static unsafe partial class Weather
     private static void TrackReset()
     {
         if (_track != null) Array.Clear(_track);
-        _vks.TrackAll = true; _trackLo = int.MaxValue; _trackHi = int.MinValue;
+        _vks.TrackAll = true; _trackLo = int.MaxValue; _trackHi = int.MinValue; Array.Clear(_trackRows);
         _trackEpoch = Stopwatch.GetTimestamp();
         _side.Reset();
         Array.Fill(_foot, new Vector4(0f, 0f, 0f, float.NegativeInfinity));
     }
 
-    private static string TrackStats() => $", {_prints} prints, {_footSplashes} foot splashes{WetStepStats()}";
+    private static string TrackStats()
+    {
+        (float range, float far) = TrackReach();
+        return $", {_prints} prints, {_footSplashes} foot splashes{WetStepStats()}, prints pressed within {range:F0} m and read to {far:F0} m";
+    }
 
     /// <summary>The library the lit splice reads the prints through.</summary>
     internal static string TrackLib => ShaderSource.Get("cx_wx_track.glsl");
@@ -593,6 +690,20 @@ internal static unsafe partial class Weather
         Print(t, at + new Vector2(TrackPeriodM, 0f), h, 11f, 0.01f, at + new Vector2(TrackPeriodM, 0f), ref lo2, ref hi2, in HumanSole);
         check.Expect(TrackAt(t, at + new Vector2(TrackPeriodM, 0f) + h * ToeAt, 11f, 0.01f) > 0.8f,
           "...but does once the player stands nearer it");
+        // Fork (#478): only the rows a print touched go to the device, as runs of texture rows, lowest first; a print
+        // across the field's wrap is two runs, the marks clear once taken, and a span as tall as the field is all of it.
+        var rowMarks = new ulong[TrackSize / 64];
+        var rowRuns = new List<(int Y, int N)>();
+        MarkTrackRows(rowMarks, 10, 20);
+        MarkTrackRows(rowMarks, 500, 505);
+        MarkTrackRows(rowMarks, TrackSize - 3, TrackSize + 2);
+        TakeTrackRuns(rowMarks, rowRuns);
+        check.Expect(rowRuns.Count == 4 && rowRuns[0] == (0, 3) && rowRuns[1] == (10, 11) && rowRuns[2] == (500, 6)
+                     && rowRuns[3] == (TrackSize - 3, 3) && Array.TrueForAll(rowMarks, w => w == 0UL),
+          $"a print's rows go up as runs, wrapped at the field's edge and cleared once taken ({string.Join(", ", rowRuns)})");
+        MarkTrackRows(rowMarks, -7, TrackSize - 8);
+        TakeTrackRuns(rowMarks, rowRuns);
+        check.Expect(rowRuns.Count == 1 && rowRuns[0] == (0, TrackSize), $"a span as tall as the field sends all of it ({string.Join(", ", rowRuns)})");
         check.Expect(TrackLib.Contains($"const int CX_TRACK_SIZE = {TrackSize};") && GlslConst(TrackLib, "CX_TRACK_PERIOD_M") == TrackPeriodM
           && TrackLib.Contains($"const int CX_TRACK_TILE_BIAS = {TrackTileBias};")
           && TrackLib.Contains($"const int CX_TRACK_TILE_MASK = {TrackTileMask};")
@@ -754,5 +865,97 @@ internal static unsafe partial class Weather
         _track = track; _snow = snow; _wet = wet; Enabled.V = en; _side = sides; _footNext = next; _prints = prints;
         Array.Copy(foot, _foot, FootMax);
         Tracks.V = tr; TrackFill.V = fill; FootSplash.V = fs; WetStrength.V = ws; SnowStrength.V = ss;
+    }
+
+    /// <summary>Footprints at every zoom (weather.trackzoom). Oracles: v0.17.3's numbers (24 m, 34 m, the 26..34 m
+    /// fade), a settings.tml camera reach and rays cast from the frame's edges onto flat ground.</summary>
+    private static void TrackReachSelfCheck(ExtenderLog log)
+    {
+        var check = new Checker(log, "Weather.TrackReachSelfCheck");
+        float t = MathF.Tan(22.5f * MathF.PI / 180f), a = 16f / 9f;   // the engine's 45-degree view angle on a 16:9 frame
+        const float HisZoomM = 34.46f;                               // a settings.tml camera.limits.max-dist (stock 25)
+        check.Expect(TrackZoom.Default && TrackZoom.Tier == Tier.ChatOnly, "weather.trackzoom is a chat knob, on by default");
+        check.Expect(TrackReachAt(false, HisZoomM, t, a) == (24f, 34f) && TrackReachAt(true, 0f, t, a) == (24f, 34f)
+                     && TrackReachAt(true, float.NaN, t, a) == (24f, 34f) && TrackReachAt(true, HisZoomM, 0f, a) == (24f, 34f),
+            "off, or with no camera known, prints are pressed within v0.17.3's 24 m and read to its 34 m");
+        check.Expect(TrackReachAt(true, 5f, t, a) == (24f, 34f), "zoomed in close, the reach is v0.17.3's");
+        (float oldRange, float oldFar) = TrackReachAt(false, HisZoomM, t, a);
+        check.Expect(oldFar < HisZoomM && oldRange < FarthestGround(HisZoomM, 64f, t, a).Dist,
+            "off, at his full zoom-out his own feet lie past the read and walkers at the frame's edge past the press range (the report)");
+        (float range, float far) = TrackReachAt(true, HisZoomM, t, a);
+        foreach (float tilt in (float[])[45f, 64f, 90f])
+        {
+            (float dist, float depth) = FarthestGround(HisZoomM, tilt, t, a);
+            check.Expect(dist <= range + 0.01f && depth < far - TrackFadeM && HisZoomM < far - TrackFadeM,
+                FormattableString.Invariant($"at his full zoom-out tilted {tilt:F0} deg, the ground the frame shows ({dist:F1} m off, {depth:F1} m deep) is pressed (range {range:F1} m) and read whole (to {far:F1} m)"));
+        }
+
+        // the stage: both print kinds read to CxTrackFar (uTrackFar, 34 m until the host fills it), the surface ones fading over 8 m
+        string lit = LitSplice;
+        int reads = 0;
+        for (int at = lit.IndexOf("vDepth < CxTrackFar()", StringComparison.Ordinal); at >= 0;
+             at = lit.IndexOf("vDepth < CxTrackFar()", at + 1, StringComparison.Ordinal)) reads++;
+        check.Expect(reads == 2 && !lit.Contains("vDepth < 34.0", StringComparison.Ordinal)
+                     && lit.Contains("smoothstep(CxTrackFar(), CxTrackFar() - CX_TRACK_FADE_M, vDepth)", StringComparison.Ordinal)
+                     && GlslConst(TrackLib, "CX_TRACK_FAR_M") == TrackFarM && GlslConst(TrackLib, "CX_TRACK_FADE_M") == TrackFadeM
+                     && TrackLib.Contains("float CxTrackFar() { return uTrackFar > 0.0 ? uTrackFar : CX_TRACK_FAR_M; }", StringComparison.Ordinal)
+                     && TrackFarM - TrackFadeM == 26f
+                     && ShaderStages.Source(AlloyRenderer.ShdLitFs).Contains("uniform float uTrackFar;", StringComparison.Ordinal),
+            $"the lit stage reads snow and surface prints to uTrackFar and fades the surface ones from 26 m to 34 m when off ({reads} reads)");
+
+        // the live path: a walker 36 m off at the frame's edge, the camera fully zoomed out at a 64-degree tilt
+        TrackTexel[]? track = _track; FootSideState sides = _side; bool tr = Tracks.V, zoom = TrackZoom.V; float fill = TrackFill.V;
+        bool hasCam = FrameInputs.HasCamera, hasFocus = FrameInputs.HasFocus, persp = FrameInputs.HasPerspective;
+        Vector3 camPos = FrameInputs.CameraPos, focus = FrameInputs.Focus;
+        float p11 = FrameInputs.SceneCamP11, aspect = FrameInputs.CamAspect;
+        int lo = _trackLo, hi = _trackHi;
+        ulong[] rows = (ulong[])_trackRows.Clone();
+        try
+        {
+            _track = new TrackTexel[TrackSize * TrackSize]; _side = new FootSideState();
+            Tracks.V = true; TrackFill.V = TrackFill.Default;
+            Vector3 player = new(100f, 100f, 0f);
+            float tilt = 64f * MathF.PI / 180f;
+            FrameInputs.HasCamera = true; FrameInputs.HasFocus = true; FrameInputs.HasPerspective = true;
+            FrameInputs.Focus = player;
+            FrameInputs.CameraPos = player + new Vector3(0f, -HisZoomM * MathF.Cos(tilt), HisZoomM * MathF.Sin(tilt));
+            FrameInputs.SceneCamP11 = 1f / t; FrameInputs.CamAspect = a;
+            Vector2 walker = new(130f, 120f);
+            TrackZoom.V = false;
+            bool pressedOff = PressInto(walker, 0f, Vector2.UnitX, 1f, in HumanSole, PrintKind.WeatherSnow);
+            TrackZoom.V = true;
+            bool pressedOn = PressInto(walker, 0f, Vector2.UnitX, 1f, in HumanSole, PrintKind.WeatherSnow);
+            check.Expect(!pressedOff && pressedOn && TrackAt(_track, walker + Vector2.UnitX * ToeAt, 1f, 0.01f) > 0.8f,
+                $"a walker 36 m off at the frame's edge presses a print at his full zoom-out, and none with the knob off ({pressedOn}, {pressedOff})");
+        }
+        finally
+        {
+            _track = track; _side = sides; Tracks.V = tr; TrackZoom.V = zoom; TrackFill.V = fill;
+            FrameInputs.HasCamera = hasCam; FrameInputs.HasFocus = hasFocus; FrameInputs.HasPerspective = persp;
+            FrameInputs.CameraPos = camPos; FrameInputs.Focus = focus; FrameInputs.SceneCamP11 = p11; FrameInputs.CamAspect = aspect;
+            _trackLo = lo; _trackHi = hi; Array.Copy(rows, _trackRows, rows.Length);
+        }
+        log.Info(check.Ok ? "Weather.TrackReachSelfCheck: passed" : "Weather.TrackReachSelfCheck: FAILED");
+
+        // the farthest flat ground the frame shows from a camera eye metres off the target at tilt degrees down, and
+        // the deepest of it: every edge ray (and a grid inside) cast onto the ground through the target
+        static (float Dist, float Depth) FarthestGround(float eyeM, float tiltDeg, float tanHalf, float wide)
+        {
+            float tl = tiltDeg * MathF.PI / 180f;
+            Vector3 fwd = new(0f, MathF.Cos(tl), -MathF.Sin(tl)), up = new(0f, MathF.Sin(tl), MathF.Cos(tl));
+            Vector3 eye = -fwd * eyeM;
+            float most = 0f, deepest = 0f;
+            for (int i = 0; i <= 8; i++)
+            for (int j = 0; j <= 8; j++)
+            {
+                Vector3 ray = fwd + Vector3.UnitX * ((i / 4f - 1f) * wide * tanHalf) + up * ((j / 4f - 1f) * tanHalf);
+                if (ray.Z >= -1e-4f) continue;
+                float s = -eye.Z / ray.Z;   // the ray's forward part is 1, so s is also the point's view depth
+                Vector3 g = eye + ray * s;
+                most = MathF.Max(most, new Vector2(g.X, g.Y).Length());
+                deepest = MathF.Max(deepest, s);
+            }
+            return (most, deepest);
+        }
     }
 }

@@ -518,6 +518,21 @@ public static unsafe partial class RustHost
     private static extern void cxrs_inv_send_select_panel(int page);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_inv_peek(uint bag);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_inv_peek_over();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint cxrs_inv_peeked();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_inv_peek_seq();
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void cxrs_inv_forget(uint oid);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_inv_send_equip(uint oid, uint mask);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -552,6 +567,18 @@ public static unsafe partial class RustHost
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_inv_assign_quick_button(nint button, uint oid);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_inv_own_items(uint* outIds, int cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_inv_in_open_container(uint oid);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_inv_in_backpack(uint oid);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int cxrs_inv_page_of(uint oid);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern nint cxrs_inv_gui_object_at(int sx, int sy, int* outTag);
@@ -709,6 +736,19 @@ public static unsafe partial class RustHost
 
     internal static void InvSendStatus(bool visible) => cxrs_inv_send_status(visible ? (byte)1 : (byte)0);
     internal static void InvSendSelectPanel(int page) => cxrs_inv_send_select_panel(page);
+
+    /// <summary>Have the server send what is in <paramref name="bag"/>, one the player carries, with no window for it; 0: no more.</summary>
+    internal static void InvPeek(uint bag) => cxrs_inv_peek(bag);
+
+    /// <summary>Another container has taken the peeked one's place: nothing is to be told the server.</summary>
+    internal static void InvPeekOver() => cxrs_inv_peek_over();
+
+    /// <summary>The bag that is peeked into, 0 for none; and a counter bumped by every item that comes of one.</summary>
+    internal static uint InvPeeked() => cxrs_inv_peeked();
+    internal static int InvPeekSeq() => cxrs_inv_peek_seq();
+
+    /// <summary>The server has taken item <paramref name="oid"/> from the player: until it comes again it is not in the backpack.</summary>
+    internal static void InvForget(uint oid) => cxrs_inv_forget(oid);
     internal static void InvSendEquip(uint oid, uint mask) => cxrs_inv_send_equip(oid, mask);
     internal static void InvSendUnequip(uint oid, int x, int y, uint target) => cxrs_inv_send_unequip(oid, x, y, target);
     internal static void InvSendMove(uint oid, int x, int y, uint target) => cxrs_inv_send_move(oid, x, y, target);
@@ -740,6 +780,24 @@ public static unsafe partial class RustHost
     }
 
     internal static void InvAssignQuickButton(nint button, uint oid) => cxrs_inv_assign_quick_button(button, oid);
+
+    /// <summary>The player's own item ids CX has seen arrive: the backpack's, an open bag's, then the worn ones; returns how many.</summary>
+    internal static int InvOwnItems(Span<uint> ids)
+    {
+        fixed (uint* p = ids) return cxrs_inv_own_items(p, ids.Length);
+    }
+
+    /// <summary>Where item <paramref name="oid"/> is with regard to the open container: 0 not on the page it shows, 1 on it in a bag of
+    /// the player's, 2 on it elsewhere.</summary>
+    internal static int InvInOpenContainer(uint oid) => cxrs_inv_in_open_container(oid);
+
+    /// <summary><see cref="InvBagSeq"/> as item <paramref name="oid"/> last arrived in the backpack, if it still is there as far as the
+    /// client knows; else 0.</summary>
+    internal static int InvInBackpack(uint oid) => cxrs_inv_in_backpack(oid);
+
+    /// <summary>The backpack page item <paramref name="oid"/> lies on, or lay when the client last heard: 0 off the screen, 1 on it with the
+    /// item, 2 on it without.</summary>
+    internal static int InvPageOf(uint oid) => cxrs_inv_page_of(oid);
 
     internal static nint InvGuiObjectAt(int sx, int sy, out int tag)
     {

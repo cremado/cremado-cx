@@ -90,7 +90,7 @@ internal static partial class GpuGolden
         check.Expect(fn.Length > 0, "cx_hiliteres_f declares CxHlResolve");
         if (fn.Length == 0) return;
         const int Frames = 32, Tail = 8;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, Tail) + fn + $$"""
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, Tail) + fn + $$"""
             void main()
             {
                 uint i = gl_WorkGroupID.x, o = i * uint(CX_GOLD_OUT);

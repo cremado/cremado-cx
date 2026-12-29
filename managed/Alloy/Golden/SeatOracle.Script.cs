@@ -25,7 +25,7 @@ internal static partial class RecipeOracle
                 ("orc_o", static _ => { }), ("orc_c", static _ => { }), ("orc_b", static _ => { }), ("orc_pt", static _ => { }), ("orc_add", static _ => { }),
                 ("orc_b", static m => m.TransparencyHint = 1), ("orc_b", static m => { m.TransparencyHint = 1; m.TileFade = 1; }), ("orc_o", static m => m.TransparencyHint = 1),
                 ("orc_o", static m => m.RenderHint = "additive"), ("orc_o", static m => m.Beaming = true), ("orc_o", static m => m.Shadow = false),
-                ("orc_o", static m => m.RotateTexture = true), ("orc_o", static m => m.Render = false), ("", static _ => { }), ("orc_nosuch", static _ => { }),
+                ("orc_o", static m => m.RotateTexture = true), ("orc_o", static m => m.Render = m.Shadow = false), ("", static _ => { }), ("orc_nosuch", static _ => { }),
                 ("orc_b", static m => { m.Diffuse = new Vector3(0.5f); m.Ambient = new Vector3(0.25f); }), ("orc_b", static m => m.BMax = new Vector3(4f)),
                 ("orc_o", static m => { m.BMin = m.BMax = new Vector3(2f); m.Positions = (Vector3[])[new(2f), new(2f), new(2f), new(2f)]; }),
             ];

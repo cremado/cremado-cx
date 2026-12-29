@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using CX.Engine;
 using CX.Framework;
 using CX.Graphics;
@@ -271,16 +272,24 @@ internal static unsafe partial class Weather
     /// <summary>Whether any print rows (or a full clear) wait to upload into the Vulkan print field.</summary>
     internal static bool TrackPendingVk => _track != null && (_vks.TrackAll || _trackHi >= _trackLo);
 
-    /// <summary>Claims the dirty row spans of the print field for Vulkan upload (up to two wrapped ranges in
-    /// <c>0..TrackSize</c>), or returns empty when nothing changed since the last frame.</summary>
-    internal static ReadOnlySpan<TrackTexel> TakeTrackDirtyVk(bool fresh, out int y0, out int h0, out int y1, out int h1)
+    /// <summary>Claims the print field for upload: in <paramref name="runs"/> the rows the prints since the last copy touched, a
+    /// run each, so two walkers far apart send two short runs and not the span between them; all of it into a new image or
+    /// past an area edge. Empty when nothing changed.</summary>
+    internal static ReadOnlySpan<TrackTexel> TakeTrackDirtyVk(bool fresh, out ReadOnlySpan<(int Y, int N)> runs)
     {
-        y0 = h0 = y1 = h1 = 0;
+        runs = default;
         if (_track == null) return default;
         bool all = fresh || _vks.TrackAll;
-        TrackRowSpans(_trackLo, _trackHi, all, TrackSize, out y0, out h0, out y1, out h1);
-        if (h0 == 0) return default;
+        if (!all && _trackHi < _trackLo) return default;
+        if (all)
+        {
+            Array.Clear(_trackRows);
+            _trackRuns.Clear();
+            _trackRuns.Add((0, TrackSize));
+        }
+        else TakeTrackRuns(_trackRows, _trackRuns);
         _vks.TrackAll = false; _trackLo = int.MaxValue; _trackHi = int.MinValue;
+        runs = CollectionsMarshal.AsSpan(_trackRuns);
         return _track;
     }
 

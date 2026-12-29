@@ -431,7 +431,7 @@ public sealed unsafe partial class AlloyRenderer
                   && main.Contains("CxWaterBodyShadow(rawTr)")
                   && main.Contains("cxDiffShadow = bodyShW;")
                   && main.Contains("cxDiffShadow = 1.0;")
-                  && main.Contains("sunWrap * sunBodyVis")
+                  && main.Contains("sunWrap * CxSunFill(sunBodyVis)")
                   && main.Contains("sunRaw * sunVis")
                   && main.Contains("DiffuseLight = uAreaDiffuse * sunRaw + pointDiffuse;"),
             "water suppresses shallow and visible-bed double shadows on body scatter and env sky reflections using pre-fog transmittance while keeping direct glints shadowed");

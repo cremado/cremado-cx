@@ -17,8 +17,8 @@ namespace CX.Alloy;
 internal static partial class GpuGolden
 {
     /// <summary>One scene: the plate's distance from the light, the near plane its map was baked with and the published one,
-    /// the receiver's distance, and how many points of it are read.</summary>
-    private readonly record struct NearMoverCase(float Plate, float Baked, float Published, float Receiver, float Points);
+    /// the receiver's distance, how many points of it are read, and shadow.dynsoft.</summary>
+    private readonly record struct NearMoverCase(float Plate, float Baked, float Published, float Receiver, float Points, float Soft = 0f);
 
     /// <summary>The brightest point behind the plate and the darkest beside it: the record, the forward filter, the movers' own read.</summary>
     private readonly record struct NearMoverSeen(Vector3 Behind, Vector3 Beside);
@@ -31,11 +31,11 @@ internal static partial class GpuGolden
                    + Declaration(cube, "const float CX_LOCAL_DYN_NEAR") + Declaration(cube, "const float CX_LOCAL_DISC_MIN")
                    + Declaration(cube, "const float CX_LOCAL_DISC_WORLD_MAX") + Declaration(cube, "const int CX_LOCAL_SEARCH")
                    + Declaration(cube, "const int CX_LOCAL_FAST_TAPS") + Declaration(cube, "const int CX_VOGEL_MAX") + Declaration(cube, "const vec2 CX_GOLDEN")
-                   + Declaration(cube, "vec3 cxShadowNg")
+                   + Declaration(cube, "vec3 cxShadowNg") + Declaration(cube, "const float CX_LOCAL_DYN_DISC_MIN") + Declaration(cube, "float cxMoverRot")
                    + Function(cube, "int CxSearchTaps(") + Function(cube, "vec2 CxVogelTurn(") + Function(cube, "mat2 CxSpin(")
                    + Function(cube, "float CxCubeDist(") + Function(cube, "float CxDynNear(") + Function(cube, "vec3 CxShadowPlaneN(")
                    + Function(cube, "float CxTapDist(") + Function(cube, "float CxFaceSide(") + Function(cube, "float CxLocalSide(")
-                   + Function(cube, "float CxPenumbra(") + Function(cube, "float CxLocalShadowQ(")
+                   + Function(cube, "float CxPenumbra(") + Function(cube, "float CxLocalDynSoft(") + Function(cube, "float CxLocalShadowQ(")
                    + Function(cube, "float CxLocalShadowFast(") + Function(cube, "float CxMoverVisQ(");
 
         PipelineId pipe = vk.CreateCompute(Version + """
@@ -51,6 +51,7 @@ internal static partial class GpuGolden
             const vec4 uLocalLight[1] = vec4[1](vec4(0.0, 0.0, 1.5, 12.0));
             const float uLocalDynPage[1] = float[1](1.0), uLocalFade[1] = float[1](1.0);
             vec4 uLocalDynNear[1];
+            float uMoverSoft;
             const vec4 uLocalSoft = vec4(4.0, 1.0, 0.0, 1.0);
             const vec4 uLocalPcss = vec4(0.3, 0.0, 8.0, 0.0);
             float CxShadowNoise(vec3 p) { return 0.37; }
@@ -78,7 +79,7 @@ internal static partial class GpuGolden
                 return mix(mix(lit.x, lit.y, f.x), mix(lit.z, lit.w, f.x), f.y);
             }
 
-            """ + lib + CaseBlocks(5, 6) + """
+            """ + lib + CaseBlocks(6, 6) + """
             void main()
             {
                 int o = int(gl_WorkGroupID.x) * CX_GOLD_OUT, c = int(gl_WorkGroupID.x) * CX_GOLD_IN;
@@ -86,6 +87,7 @@ internal static partial class GpuGolden
                 uLocalDynNear[0] = vec4(uIn[c + 2]);
                 float under = uIn[c + 3];   // the receiver's distance under the light
                 int steps = int(uIn[c + 4]);
+                uMoverSoft = uIn[c + 5];
                 float edge = CX_GOLD_HALF * under / gPlate;
                 vec3 N = vec3(0.0, 0.0, 1.0), hi = vec3(0.0), lo = vec3(1.0);
                 cxShadowNg = N;
@@ -113,11 +115,14 @@ internal static partial class GpuGolden
             ("a plate 1.1 m from a carried light, whose page has the still cube's near plane", true),
             ("control: the near plate in a map baked from 1 m on", false),
             ("control: a map baked from 0.3 m on, read as the still cube is", false),
+            ("shadow.dynsoft: the near plate, on the floor", true),
+            ("shadow.dynsoft: the near plate, on the table", true),
         ];
         NearMoverCase[] cases =
         [
             new(0.6f, 0.3f, 0.3f, 1.5f, 48f), new(0.6f, 0.3f, 0.3f, 0.8f, 48f), new(1.1f, 0.3f, 0.3f, 1.5f, 48f),
             new(1.1f, 1f, 1f, 1.5f, 48f), new(0.6f, 1f, 1f, 1.5f, 48f), new(0.6f, 0.3f, 0f, 1.5f, 48f),
+            new(0.6f, 0.3f, 0.3f, 1.5f, 48f, 1f), new(0.6f, 0.3f, 0.3f, 0.8f, 48f, 1f),
         ];
         float[]? got = pipe.IsNull ? null
                      : RunCases(vk, log, pipe, cases.Length, MemoryMarshal.Cast<NearMoverCase, float>(cases), cases.Length * 6, "golden near mover");

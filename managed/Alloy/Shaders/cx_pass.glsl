@@ -26,7 +26,7 @@ layout(std140, binding = 0) uniform CxPass
     vec3 uAreaDir;            // world-space surface->light for the area directional (sun/moon)
     float uProbeGain;         // /light probegain, the ambient-specular dial
     vec2 uLocalPlane;         // x = the near plane of the still cubes, y = 1 / face size in texels
-    int uSceneEnv;            // does the AREA declare an env map (scene+0x1e8)? No stage reads it since CX-51
+    int uSceneEnv;            // the name is the contract's; it carries shadow.nightfill's live share as float bits (CxSunFill), 0 under the sun, indoors and at fill 0
     vec4 uTile;               // xy = viewport origin in window pixels, zw = pixels per tile
     ivec3 uGrid;
     float uReach;             // the cluster bins a light out to uReach * R (/light binreach); 0 = no window
@@ -45,11 +45,25 @@ layout(std140, binding = 0) uniform CxPass
     float uFullModel;         // light.fullmodel: share of the pixel's brightest a light keeps the full model above; 0 = every light
     float uSunPenum;          // CX-49: sun penumbra TEXELS per unit of stored cascade depth (ShadowMath.SunPenumbraScale); 0 = no blocker search
     float uSearchTaps;        // CX-49: shadow.search -- blocker-search ring taps, both receivers; 0 in a self-filled block reads as the ring's own ceiling
+    float uSunKeep;           // shadow.opacity: the share of the sun or moon a sun shadow leaves (1 - the engine's shadowalpha); 0 = removed entirely
+    float uSunDynBias;        // P15 shadow.biasfit: the cap on the moving-caster layer's sun bias, DEVICE units (csmbias over 15/1024 m of texel); 0 = no cap
     vec4 uBorderBox;          // xy = playable area extent (m); z = border mode (0 off, 1 vanilla, 2 smooth); w = 1 interior/no-sky
     vec4 uBorderColor;        // rgb = vanilla AurGetTileColor (0.5 * display-space area diffuse), w = light.fardist (0 = off)
     vec4 uCloudMap;           // the clouds' shadow on the ground: xy = world point of cell (0, 0), z = cells per metre (0 = none), w unused
     vec4 uCloudSlope;         // xy = metres its light walks sideways per metre up
     uvec4 uCloudShade[128];   // 32 x 32 cells, two unorm16 to a word: the share of that light that reaches the ground
     vec4 uLocalDynNear[16];   // the near plane of each slot's dynamic page, four slots to a vec4; 0 = the still cubes' (CxDynNear)
+    vec2 uCarry;              // P31 carried lights: x = light.carrycap, the ceiling on the curve in units of the light's colour (0 = none); y = 1 keeps the sphere wrap (light.carrywrap)
+    float uMoverSoft;         // #487 shadow.dynsoft: 1 = a moving caster's lamp shadow is sized by its own page's blocker search (CxMoverVisQ's soft read, the record's searched lane); 0, a self-filled block's, = the reads before #487
+    float uMoverLift;         // #487c shadow.dynfloor: the share of a moving caster's debt a lamp keeps back, 1 - (1 - max(floor, dynfloor)) / (1 - floor) on the floor's own ambient scale; 0, a self-filled block's, = the debt as before
 };
+
+// shadow.nightfill: a sun or moon visibility (CxSunShadow's) as the DIFFUSE light takes it -- under the moon outdoors the
+// fill's share of what the shadow takes is given back; a highlight, a glint or a phase lobe takes the visibility itself.
+// Exactly `vis` wherever the share is 0 (the sun, interiors, fill 0, a self-filled block).
+float CxSunFill(float vis)
+{
+    float f = intBitsToFloat(uSceneEnv);
+    return f > 0.0 ? vis + f * (1.0 - vis) : vis;
+}
 #endif

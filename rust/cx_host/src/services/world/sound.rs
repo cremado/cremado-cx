@@ -16,7 +16,7 @@ use core::sync::atomic::{
 use cx_core::framework::frame_plan::PHASE_COUNT;
 use cx_core::services::sound::{
     CATEGORY_TARGETS_DB, CxaConfig, CxaMeta, CxaStats, EMPTY_SECONDS, FADE_RAMP, MUTE_BG_OFF,
-    SCENE_SAMPLE_EVERY, STREAM_CH_BED, area_material, db_to_lin, device_hrtf, device_layout,
+    SCENE_SAMPLE_EVERY, STREAM_CH_BED, STREAM_CH_MUSIC, area_material, db_to_lin, device_hrtf, device_layout,
     device_limiter, device_master, is_ui_sound_group, music_duck_level, rain_wet_scale,
     reverb_mode, scale_ui_gain, should_mute_background, should_override_2d_loop,
     sound_scene_should_send, step_window_state, stream_channel, stream_should_crossfade,
@@ -161,6 +161,8 @@ static K_NORMALIZE: KnobRef = KnobRef::new(b"sound.normalize");
 static K_SHELF_DB: KnobRef = KnobRef::new(b"sound.ambienttreble");
 static K_DUCK_DB: KnobRef = KnobRef::new(b"sound.duck");
 static K_CROSSFADE: KnobRef = KnobRef::new(b"sound.crossfade");
+/// Our fork: an area's song plays on into the next one.
+static K_SONG_CARRY: KnobRef = KnobRef::new(b"sound.songcarry");
 static K_AMBIENT: KnobRef = KnobRef::new(b"sound.ambient");
 static K_FOOTSTEPS: KnobRef = KnobRef::new(b"sound.footsteps");
 static K_COMBAT: KnobRef = KnobRef::new(b"sound.combat");
@@ -661,8 +663,10 @@ unsafe extern "C" fn on_fade_and_stop(handle: isize, ms: u32) {
             )
         };
         let ch = stream_channel(handle as usize, music_ptr, bed_ptr, amb_null, truncated);
+        let stays = ch >= 0 && carry::song_stays(ch as usize);
         let al_live = ch >= 0 && cxa_al_live_now() != 0;
-        let spare = if stream_should_crossfade(ms, enabled, crossfade, al_live, ch)
+        let spare = if !stays
+            && stream_should_crossfade(ms, enabled, crossfade, al_live, ch)
             && unsafe { src.stream_is_playing() }.unwrap_or(0) != 0
         {
             ensure_spare(ch as usize)

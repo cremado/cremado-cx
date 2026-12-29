@@ -4,6 +4,9 @@
 //!
 //! A hosted [`sky`] is built where it is asked for: nothing else draws that sky.
 //!
+//! An override of CX's own stages and libraries reaches these texts too, and there is no shipped program to go back to: what
+//! does not build with one in it is read again around the shipped ones ([`read_shipped`]), its own halves as they are.
+//!
 //! What was compiled outlives the ask: the program is made again from it after a device is gone. [`clear`] and [`release`]
 //! drop it, and a job they overtook finds that nobody waits for it.
 //!
@@ -20,12 +23,13 @@ use alloc::vec::Vec;
 use cx_core::alloy::shader::pairs::{self, Names, NoProgram, Pair, Read, Sky, Variant};
 use cx_core::alloy::shader::Log;
 use cx_core::alloy::shader::content::Param;
+use cx_core::alloy::shader::overrides::Shipped;
 use cx_core::alloy::shader::program::DeviceOpts;
 use cx_host::platform::sync::SpinMutex;
 
 use super::build::{Compiler, Module};
 use super::graphics::{self, Got, Handle, Made};
-use super::source::{self as chain, HostLog, with_chain};
+use super::source::{self as chain, HostLog, Mute, with_chain};
 use super::worker::{self, Job, Rank};
 use crate::device::PassDevice;
 
@@ -82,15 +86,34 @@ static CONTENT: SpinMutex<ContentState> = SpinMutex::new(ContentState { serial: 
 /// are; or no handle and what stands in its place. `host` off leaves its regions at their stubs.
 pub fn read(feat: u32, n: Names, host: bool) -> (Pairs, Result<Arc<Pair>, Read>) {
     let sizes = chain::sizes();
-    let pair = match with_chain(false, |c| pairs::read(n, host, &sizes, c, &mut HostLog)) {
-        Read::Pair(p) => Arc::new(p),
-        other => return (0, Err(other)),
-    };
+    match with_chain(false, |c| pairs::read(n, host, &sizes, c, &mut HostLog)) {
+        Read::Pair(p) => {
+            let (id, pair) = keep(feat, p);
+            (id, Ok(pair))
+        }
+        other => (0, Err(other)),
+    }
+}
+
+/// Reads pair `was` again, `feat`, `n` and `host` as it was read with, on the stages and libraries CX ships: what is left to
+/// try when a program of it does not build. A handle of its own, as [`read`] gives one, beside `was`, which stays its
+/// holder's; `None` when no override was in it, so that its own halves are at fault.
+pub fn read_shipped(was: Pairs, feat: u32, n: Names, host: bool) -> Option<(Pairs, Arc<Pair>)> {
+    let had = texts(was)?;
+    let sizes = chain::sizes();
+    // the first read has said all there is to say of the halves
+    let read = with_chain(true, |c| pairs::read(n, host, &sizes, &mut Shipped(c), &mut Mute));
+    let Read::Pair(own) = read else { return None };
+    (own.vs != had.vs || own.fs != had.fs).then(|| keep(feat, own))
+}
+
+/// Holds `pair` under a number of its own.
+fn keep(feat: u32, pair: Pair) -> (Pairs, Arc<Pair>) {
+    let pair = Arc::new(pair);
     let mut s = CONTENT.lock();
     let id = s.number();
     s.pairs.insert(id, Held { feat, pair: pair.clone(), made: BTreeMap::new() });
-    drop(s);
-    (id, Ok(pair))
+    (id, pair)
 }
 
 /// Pair `pair`'s texts; `None` for one that is not held.
@@ -217,31 +240,48 @@ pub fn sky_there(n: Names) -> bool {
     with_chain(false, |c| pairs::sky_stages(n, c, &mut HostLog)).is_some()
 }
 
-/// Sky pair `n` as it is compiled; `None` as [`sky_there`].
-pub fn sky_text(n: Names) -> Option<Sky> {
+/// Sky pair `n` as it is compiled, `px` as a DLSS frame draws it ([`pairs::sky`]); `None` as there.
+pub fn sky_text(n: Names, px: bool) -> Option<Sky> {
     let sizes = chain::sizes();
-    with_chain(false, |c| pairs::sky(n, &sizes, c, &mut HostLog))
+    with_chain(false, |c| pairs::sky(n, px, &sizes, c, &mut HostLog))
 }
 
 /// Sky pair `n`'s program on `dev`, `images` those its native halves declare, with the `.mtr` parameters its uniforms carry;
-/// `None` as [`sky_there`]. A refusal is said.
+/// `None` as [`sky_text`]. A refusal is said. Nothing else draws such a sky, so one that does not build with an override of
+/// CX's own shaders in it is built once more around the shipped ones, and the override counted as lost.
 pub fn sky(
     dev: &impl PassDevice,
     n: Names,
+    px: bool,
     images: &str,
     device: DeviceOpts,
     with: &dyn Compiler,
 ) -> Option<(Got, Vec<Param>)> {
-    let s = sky_text(n)?;
-    let label = format!("sky {}/{}", n.vs, n.fs);
-    let got = match pairs::sky_translate(&s, images, device) {
+    let s = sky_text(n, px)?;
+    let label = format!("sky {}/{}{}", n.vs, n.fs, if px { " in its own pixel" } else { "" });
+    let build = |s: &Sky| match pairs::sky_translate(s, images, device) {
         Ok(t) => graphics::of_program(dev, &label, t, with),
         Err(NoProgram(why)) => {
             HostLog.always(&format!("AlloyRenderer: the Vulkan {label} program did not translate -- {why}"));
             Got::default()
         }
     };
-    Some((got, s.params))
+    let got = build(&s);
+    if got.made {
+        return Some((got, s.params));
+    }
+    let sizes = chain::sizes();
+    let own = with_chain(true, |c| pairs::sky(n, px, &sizes, &mut Shipped(c), &mut Mute));
+    let Some(own) = own.filter(|o| o.vs != s.vs || o.fs != s.fs) else { return Some((got, s.params)) };
+    HostLog.always(&format!(
+        "AlloyRenderer: the Vulkan {label} program did not build with an override of CX's own shaders in it (logged above) -- \
+         it is built again from the shipped ones, its own stages as they are"
+    ));
+    let mut got = build(&own);
+    if got.made {
+        got.lost.push(label);
+    }
+    Some((got, own.params))
 }
 
 #[cfg(all(test, not(miri)))]

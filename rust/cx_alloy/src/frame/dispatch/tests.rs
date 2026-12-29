@@ -14,7 +14,7 @@ const OTHER: usize = 0xD152;
 
 /// Every member a dispatch's fill knows, its elements' words and count, and whether it holds ints: vec3 and smaller packed as
 /// the scalar layout packs them.
-const EVERY: [(&str, i32, i32, bool); 80] = [
+const EVERY: [(&str, i32, i32, bool); 82] = [
     ("uLocalCubes", 1, 1, true), ("uMaterial", 4, 1, false), ("uLightOcc", 2, 1, false), ("uLmMovers", 1, 1, true),
     ("uBinCap", 1, 1, true), ("uLightVolMap", 4, 1, false), ("uLightVolLive", 1, 1, true), ("uWalkCount", 1, 1, true),
     ("uMoverOccOn", 1, 1, true), ("uSlotLight", 1, 64, false), ("uSunMedia", 1, 1, false), ("uDisplayBlend", 1, 1, true),
@@ -33,12 +33,12 @@ const EVERY: [(&str, i32, i32, bool); 80] = [
     ("uVfAmbient", 3, 1, false), ("uVfSky", 4, 1, false), ("uVfSun", 4, 1, false), ("uVfLocal", 3, 1, false), ("uVfPhase", 1, 1, false),
     ("uVfJitter", 3, 1, false), ("uVfPrevVp", 16, 1, false), ("uVfPrevZ", 4, 1, false), ("uVfRain", 2, 1, false),
     ("uVfCoverVp", 16, 1, false), ("uVfCoverLayer", 1, 1, false), ("uVfHidden", 1, 32, true), ("uVfTiles", 3, 1, true),
-    ("uLocalMedia", 1, 1, false),
+    ("uLocalMedia", 1, 1, false), ("uHeadSkin", 1, 1, false), ("uLightCarry", 1, 1, false),
 ];
 
-const SHADED: [&str; 11] = [
+const SHADED: [&str; 12] = [
     "uLocalCubes", "uMaterial", "uLightOcc", "uLmMovers", "uBinCap", "uLightVolMap", "uWalkCount", "uMoverOccOn", "uSlotLight",
-    "uSunMedia", "uFog",
+    "uSunMedia", "uHeadSkin", "uFog",
 ];
 const RECORDS: [&str; 8] = ["uRect", "uInvVp", "uProj", "uView", "uShSize", "uShRes", "uLightCount", "uTiles"];
 const FOGGED: [&str; 10] =
@@ -60,7 +60,7 @@ fn written(k: u32) -> Vec<&'static str> {
         kind::VOLUME => vec!["uLocalCubes", "uLvMap", "uLvRange"],
         kind::TABLE => vec![
             "uView", "uGrid", "uProjXY", "uZ", "uLightCount", "uReach", "uLightFloor", "uLightFar", "uBinCap", "uVolLive", "uAtten", "uHot",
-            "uRel", "uPad", "uTally", "uDynPage",
+            "uRel", "uPad", "uTally", "uDynPage", "uLightCarry",
         ],
         kind::FOG_LIGHT => {
             EVERY.iter().map(|m| m.0).filter(|n| n.starts_with("uVf") || ["uLocalCubes", "uSunMedia", "uLocalMedia"].contains(n)).collect()

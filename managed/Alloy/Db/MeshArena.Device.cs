@@ -54,6 +54,8 @@ public static unsafe partial class MeshArena
         internal Device? Check;
         /// <summary>The one a pump is sending to.</summary>
         internal Device? Pumped;
+        /// <summary>Bytes the uploads have sent, for the frame's ArenaKiB count.</summary>
+        internal long Sent;
     }
 
     private static readonly DeviceState _device = new();

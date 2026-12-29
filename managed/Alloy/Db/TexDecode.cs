@@ -17,6 +17,10 @@ internal static unsafe class TexDecode
     {
         None = 0, Plt = 1, Tga = 1 << 1, Preview = 1 << 2, Cuts = 1 << 3, EnvMap = 1 << 4, Data = 1 << 5, Punchthrough = 1 << 6, Mip = 1 << 7,
         Nearest = 1 << 8, Urgent = 1 << 9, Ripple = 1 << 10, Encode = 1 << 11, OwnTga = 1 << 12, Cut = 1 << 13,
+        /// <summary>A PLT whose mips keep its eye layers (<see cref="PltImage.KeepLayersFor"/>).</summary>
+        Eyes = 1 << 14,
+        /// <summary>A normal, specular, roughness, height or occlusion map goes up at the size its file holds (<c>alloy.wholemaps</c>).</summary>
+        Whole = 1 << 15,
     }
 
     [Flags]

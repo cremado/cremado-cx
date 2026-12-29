@@ -24,7 +24,7 @@ internal static partial class GpuGolden
         check.Expect(have, "rain motion: cx_wx_motion declares CxWxVelocity and CX_WX_CORE");
         if (have)
         {
-            PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 2) + core + fn + """
+            PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 2) + core + fn + """
                 void main()
                 {
                     float cov = clamp(CX_WX_CORE + uIn[gl_WorkGroupID.x * uint(CX_GOLD_IN)], 0.0, 1.0);

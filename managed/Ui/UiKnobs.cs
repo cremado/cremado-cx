@@ -49,6 +49,9 @@ internal static class UiKnobs
     internal static readonly Knob<uint>[] CustomRgb;
     /// <summary>The id the custom palette saves under (<c>cxpal_&lt;id&gt;</c>).</summary>
     internal static readonly Knob<string> CustomName;
+    /// <summary>The settings panel's faces asked off the frame (<c>TextRig.BakeFacesOffFrame</c>), by
+    /// each open and ahead by the prewarm tick; off bakes them on the frame, as before.</summary>
+    internal static readonly Knob<bool> AtlasAsync;
 
     static UiKnobs()
     {
@@ -130,6 +133,11 @@ internal static class UiKnobs
                                  help: "Scales the CX Settings panel relative to the game's UI scale.").AllowServer();
         SettingsOpacity = G.Slider("settingsopacity", "Settings panel opacity", 0.25f, 1f, 0.05f, 0.97f, "",
                                    help: "Background opacity of the CX Settings panel.").AllowServer();
+        AtlasAsync = G.Toggle("atlasasync", "Settings panel text baked off the frame", true, Tier.ChatOnly,
+                              help: "The text the settings panel needs is baked in the background, ahead of time once the game's text "
+                                  + "has settled, instead of on the frame you open it, where a bake can stop the game for a moment. The "
+                                  + "panel opens once its text is in; past ten seconds it bakes on the frame, as before. No pixel changes. "
+                                  + "Off bakes on the frame, as before.");
         SettingsPlacement = new WindowPlacement(G, prefix: "settings");
         G.Button("settingsrecentre", "Reset settings panel position", KnobPanelService.ResetPlacement, Tier.User,
                  help: "Moves the CX Settings panel back to the middle of the screen. Dragging it by its title bar remembers the new place.");

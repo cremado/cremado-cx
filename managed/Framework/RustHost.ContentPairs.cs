@@ -47,8 +47,9 @@ internal struct RustProgSkyOut
     public RustP16GlslBuf Params;
 }
 
-/// <summary>A hosted pair: the name each half runs under, and whether that is its native stage.</summary>
-internal readonly record struct PairNames(string Vs, string Fs, bool NativeVs = false, bool NativeFs = false);
+/// <summary>A hosted pair: the name each half runs under, and whether that is its native stage. <see cref="SkyPixel"/>: a sky as a
+/// DLSS frame draws it, its fragment stage measured in the sky's own pixel (<c>post.dlssskypx</c>).</summary>
+internal readonly record struct PairNames(string Vs, string Fs, bool NativeVs = false, bool NativeFs = false, bool SkyPixel = false);
 
 /// <summary>A content pair read into the lit stages: <see cref="Handle"/> names it in Rust until <see cref="RustHost.ContentDrop"/>.
 /// A half that adds nothing to its stock counterpart has no translation; <see cref="Deferred"/> says the lit stage in use can
@@ -64,7 +65,7 @@ internal enum ContentPoll : uint { Unasked, Waiting, Ready, Refused, RefusedUnit
 /// call.</summary>
 public static unsafe partial class RustHost
 {
-    private const uint PairNativeVs = 1, PairNativeFs = 2, PairNoHost = 4;   // not-an-offset: flags
+    private const uint PairNativeVs = 1, PairNativeFs = 2, PairNoHost = 4, PairSkyPixel = 8;   // not-an-offset: flags
     private const uint PairReads = 1, PairPlain = 2, PairDeferred = 4, PairPollPeek = 2;   // not-an-offset: answers and flags
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -72,6 +73,9 @@ public static unsafe partial class RustHost
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_prog_content_drop(ulong pair);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint cxrs_prog_content_shipped(ulong was, RustProgPairNames* args, RustProgPairOut* outPair);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern void cxrs_prog_content_clear();
@@ -88,12 +92,20 @@ public static unsafe partial class RustHost
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern byte cxrs_prog_sky_text(RustProgPairNames* args, RustShdText images, uint flags, RustP16GlslBuf* outText);
 
-    private static uint PairFlags(in PairNames n) => (n.NativeVs ? PairNativeVs : 0) | (n.NativeFs ? PairNativeFs : 0);
+    private static uint PairFlags(in PairNames n) => (n.NativeVs ? PairNativeVs : 0) | (n.NativeFs ? PairNativeFs : 0) | (n.SkyPixel ? PairSkyPixel : 0);
 
     /// <summary>Reads content pair <paramref name="names"/>, which the log calls <paramref name="feat"/>, from the resource chain
     /// into the lit stages. Null with no <paramref name="refused"/>: both halves add nothing to the stock pair.
     /// <paramref name="host"/> false, a self-check's alone, leaves its regions at their stubs.</summary>
     internal static ContentPair? ContentRead(int feat, in PairNames names, out string? refused, bool host = true)
+        => ReadPair(0, feat, in names, host, out refused);
+
+    /// <summary>Reads pair <paramref name="was"/> again, <paramref name="feat"/> and <paramref name="names"/> as it was read with, on the
+    /// stages and libraries CX ships, once a program of it did not build: the new pair beside <paramref name="was"/>, each the caller's
+    /// to drop. Null when no override was in it, so that its own halves are at fault.</summary>
+    internal static ContentPair? ContentShipped(ulong was, int feat, in PairNames names) => ReadPair(was, feat, in names, true, out _);
+
+    private static ContentPair? ReadPair(ulong was, int feat, in PairNames names, bool host, out string? refused)
     {
         byte[] v = Encoding.UTF8.GetBytes(names.Vs), f = Encoding.UTF8.GetBytes(names.Fs);
         RustProgPairOut o = default;
@@ -101,7 +113,7 @@ public static unsafe partial class RustHost
         fixed (byte* vp = v) fixed (byte* fp = f)
         {
             var args = new RustProgPairNames { Vs = Lend(vp, v), Fs = Lend(fp, f), Flags = PairFlags(in names) | (host ? 0 : PairNoHost), Feat = (uint)feat };
-            read = cxrs_prog_content_read(&args, &o);
+            read = was == 0 ? cxrs_prog_content_read(&args, &o) : cxrs_prog_content_shipped(was, &args, &o);
         }
         byte[] vertex = TakeP16GlslBytes(o.Vertex), fragment = TakeP16GlslBytes(o.Fragment);
         if (_shdThrown != null && o.Pair != 0) cxrs_prog_content_drop(o.Pair);

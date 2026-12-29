@@ -70,6 +70,12 @@ pub(in crate::programs) fn hold(holds: &[(&'static str, &'static [u8])]) {
     shim(SAYS_KEEP, holds);
 }
 
+/// [`hold`] in a client that hosts content's stages.
+pub(in crate::programs) fn host(holds: &[(&'static str, &'static [u8])]) {
+    hold(holds);
+    SHIM.lock().says |= SAYS_BRIDGE | SAYS_HOST;
+}
+
 /// Who listens to the log, and what it heard.
 struct SaidState(u64, Vec<String>);
 

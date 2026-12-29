@@ -8,8 +8,9 @@ using static CX.Ui.PanelChrome;
 
 namespace CX.Services.Quickbar;
 
-/// <summary>The CX quickbar: a <see cref="Window"/> drawing the engine's 36 buttons in up to three rows, moved by its
-/// grip, with its own key bindings (a chord consumer). What a button does stays the engine's (<see cref="QuickbarNative"/>).</summary>
+/// <summary>The CX quickbar: a <see cref="Window"/> drawing the engine's 36 buttons in up to three rows, and CX's own sets'
+/// under them, moved by its grip, with its own key bindings (a chord consumer). What a button does stays the engine's
+/// (<see cref="QuickbarNative"/>).</summary>
 public sealed unsafe partial class QuickbarService
 {
     /// <summary>The CX bar's state, one lifetime: the session.</summary>
@@ -46,7 +47,8 @@ public sealed unsafe partial class QuickbarService
         public readonly QuickbarKeys Keys = new();
         public readonly ThemedSkin Skin = new(
             new SkinPart("slot", "gui_inv_bkgnd2", 4, 4, 4, 4),
-            new SkinPart("grip", "nui_windowv", 3, 3, 3, 3));
+            new SkinPart("grip", "nui_windowv", 3, 3, 3, 3),
+            new SkinPart("rows", "nui_windowh", 3, 3, 3, 3));
         public readonly ThemedSkin TipSkin = new();
         /// <summary>Item currently hovered on the CX quickbar (for rich cards), and its slot screen rect.</summary>
         public uint HoveredItem = Inventory.InventoryModel.Invalid;
@@ -57,7 +59,7 @@ public sealed unsafe partial class QuickbarService
 
     private static object[] NewKeys()
     {
-        var k = new object[QuickbarNative.Buttons];
+        var k = new object[QuickbarNative.AllButtons];
         for (int i = 0; i < k.Length; i++) k[i] = new object();
         return k;
     }
@@ -79,10 +81,10 @@ public sealed unsafe partial class QuickbarService
     /// <summary>The alpha of the wash over a hovered button.</summary>
     private const byte HoverAlpha = 0x26;  // not-an-offset: an alpha
     /// <summary>SDL keycodes the bind mode reads: Esc finishes, Backspace / Delete clear; the modifier keys alone bind nothing.</summary>
-    private const int SdlkEscape = 27, SdlkBackspace = 8, SdlkDelete = 127;  // not-an-offset: SDL key/event code
+    private const int SdlkEscape = 27, SdlkBackspace = 8, SdlkDelete = 127, SdlkCapsLock = 0x40000039;  // not-an-offset: SDL key/event code
     private const string BindHelp = "Hover a button and press a key to bind it  -  Backspace clears  -  Esc or a click elsewhere finishes";
     /// <summary>The bar's own skin parts, after <see cref="NativeChrome"/>'s common chrome.</summary>
-    private const int KSlot = NativeChrome.Count, KGrip = KSlot + 1;
+    private const int KSlot = NativeChrome.Count, KGrip = KSlot + 1, KRows = KSlot + 2;
     /// <summary>The window art's nine-slice border, drawn 1:1: what a part inside the frame insets by.</summary>
     private const float FrameInset = 3f;
 
@@ -173,8 +175,12 @@ public sealed unsafe partial class QuickbarService
         if (!_cx.LooseMode) return _cx.Layout.SlotAt(px, py, held);
         Span<RustQuickbarLayoutState> bars = stackalloc RustQuickbarLayoutState[QuickbarLayout.Sets];
         FillLooseRust(bars);
-        return RustHost.QuickbarLooseSlotAt(bars, _cx.LooseOrder, _cx.LooseCount, px, py, held);
+        return RustHost.QuickbarLooseSlotAt(bars, _cx.LooseOrder, _cx.LooseCount, px, py, QuickbarLayout.EngineSet(held));
     }
+
+    /// <summary>The set loose bar <paramref name="k"/> shows while <paramref name="held"/> is held. CX's own sets hang on the plain
+    /// bar in rows of their own, so holding one of them changes no bar.</summary>
+    private static int LooseSet(int k, int held) => RustHost.QuickbarLooseBarSet(k, _cx.LooseCount, QuickbarLayout.EngineSet(held));
 
     private static void RaiseLooseBar(int k)
         => RustHost.QuickbarLooseOrderRaise(_cx.LooseOrder[0], _cx.LooseOrder[1], _cx.LooseOrder[2], k,
@@ -203,11 +209,12 @@ public sealed unsafe partial class QuickbarService
         return true;
     }
 
-    /// <summary>Re-parse the three key rows through SDL's key-name table; a refused chord is said once per change.</summary>
+    /// <summary>Re-parse the key rows through SDL's key-name table, those of CX's own sets only while they are on; a refused chord is
+    /// said once per change.</summary>
     internal static void KeysChanged()
     {
         int bad = 0;
-        for (int set = 0; set < QuickbarLayout.Sets; set++) bad += _cx.Keys.Parse(set, QuickbarKnobs.Keys[set].V, KeyOf);
+        for (int set = 0; set < QuickbarLayout.AllSets; set++) bad += _cx.Keys.Parse(set, KeysOf(set) ? QuickbarKnobs.Keys[set].V : "", KeyOf);
         if (bad > 0) Notice.Show(_log, $"quickbar: {bad} key(s) in the key rows are not SDL key names and stay unbound");
     }
 
@@ -230,7 +237,7 @@ public sealed unsafe partial class QuickbarService
             OnKey = BindKey,
             OnEscape = BarEscape,
             OnFocusLost = BarFocusLost,
-            HitTestOverride = (px, py) => CxShowing && OverBar(px, py),
+            HitTestOverride = (px, py) => CxShowing && (OverBar(px, py) || OnCompass(px, py)),
         };
         UiHost.SendToBack(w);   // a HUD element: every other CX window, and what it drags, paints over it
         return w;
@@ -240,6 +247,9 @@ public sealed unsafe partial class QuickbarService
     {
         if (!QuickbarNative.Attach(log, hooks)) return;
         RadialIcons.Init(log);
+        InitCaps(log, hooks);
+        InitRings(log, hooks);
+        CompassShareChanged();
         KeysChanged();
         UiHost.AddChordConsumer(new Chords());
         _cx.Window = NewWindow();
@@ -279,7 +289,7 @@ public sealed unsafe partial class QuickbarService
         QuickbarLayout bar = _cx.Loose[k];
         if (bar.GripAt(x, y) && !QuickbarNative.EngineDragging()) return -1;
         if (UiHost.HitTest(x, y) != _cx.Window) return -1;
-        return bar.SlotAt(x, y, RustHost.QuickbarLooseBarSet(k, _cx.LooseCount, _cx.Held));
+        return bar.SlotAt(x, y, LooseSet(k, _cx.Held));
     }
 
     private static bool CxRect(out (float X, float Y, float W, float H) r)
@@ -319,6 +329,7 @@ public sealed unsafe partial class QuickbarService
             StopBinding();
             return false;
         }
+        if (RingClick(down, button, x, y)) return true;
         if (!down)
         {
             bool released = _cx.ActiveMover?.Release() ?? false;
@@ -341,13 +352,14 @@ public sealed unsafe partial class QuickbarService
 
     /// <summary>The CX bar's move, on the framework's <see cref="WindowFrame"/> over the layout's rect (the bar's own window stays
     /// zero-sized and hit-tested by the layout). The grip's hit test stays the owner's; from a press on it the bar follows the
-    /// pointer at once, snapped to the grid, the screen edges and the other windows, and kept on screen, and the release saves
-    /// where it landed.</summary>
+    /// pointer at once, snapped to the grid, the screen edges and the other windows, and kept on screen, the rows of CX's own sets
+    /// with it, and the release saves where it landed.</summary>
     internal static WindowFrame NewBarFrame(QuickbarLayout l, Action<float, float> save) => new(
         () => (l.X, l.Y, l.W, l.H),
         (x, y, _, _) => { l.X = x; l.Y = y; })
     {
         MoveAnywhere = true,
+        MoveSize = () => (l.FullW, l.FullH),
         SnapExclude = l,
         OnPlaced = _ => save(l.X, l.Y),
     };
@@ -391,7 +403,8 @@ public sealed unsafe partial class QuickbarService
     {
         if (!_cx.Binding) return false;
         if (key == SdlkEscape) return BarEscape();
-        if (KeyNames.IsModifier(key)) return true;
+        if (KeyNames.IsModifier(key) || CapsShown && key == SdlkCapsLock) return true;
+        if (RustHost.UiCapsHeld()) RustHost.UiCapsChord();   // its release puts capitals back, however short the hold
         int mx = -1, my = -1;
         if (EngineFn.SdlGetMouseState != null) EngineFn.SdlGetMouseState(&mx, &my);
         int b = SlotAtAnyBar(mx, my, 0);
@@ -408,21 +421,22 @@ public sealed unsafe partial class QuickbarService
             _cx.Keys.Bind(b, (int)key, ModsOf(sdlMods), name);
             UiSound.Play(UiSound.QuickAdd);
         }
-        // Every row first: a row's write re-parses all three from their knobs, so the later rows must already hold the edit.
-        string[] rows = new string[QuickbarLayout.Sets];
+        // Every row first: a row's write re-parses them all from their knobs, so the later rows must already hold the edit.
+        // The row of a set of CX's own is left alone while that set is off: it is not parsed then, and would be written empty.
+        string[] rows = new string[QuickbarLayout.AllSets];
         for (int set = 0; set < rows.Length; set++) rows[set] = _cx.Keys.Row(set);
         for (int set = 0; set < rows.Length; set++)
-            if (!QuickbarKnobs.Keys[set].Enforced) QuickbarKnobs.Keys[set].Set(rows[set]);
+            if (KeysOf(set) && !QuickbarKnobs.Keys[set].Enforced) QuickbarKnobs.Keys[set].Set(rows[set]);
         return true;
     }
 
     private static int ModsOf(int sdlMods) => ((sdlMods & SdlKeymod.Ctrl) != 0 ? QuickbarKeys.Ctrl : 0) | ((sdlMods & SdlKeymod.Shift) != 0 ? QuickbarKeys.Shift : 0)
-                                            | ((sdlMods & SdlKeymod.LAlt) != 0 ? QuickbarKeys.Alt : 0);
+                                            | ((sdlMods & SdlKeymod.LAlt) != 0 ? QuickbarKeys.Alt : 0) | (RustHost.UiCapsHeld() ? QuickbarKeys.Caps : 0);
 
     /// <summary>The settings row's press: every set back to the game's F1..F12. Cold.</summary>
     internal static void ResetKeys()
     {
-        for (int set = 0; set < QuickbarLayout.Sets; set++) QuickbarKnobs.Keys[set].Set(QuickbarKnobs.DefaultKeys[set]);
+        for (int set = 0; set < QuickbarLayout.AllSets; set++) QuickbarKnobs.Keys[set].Set(QuickbarKnobs.DefaultKeys[set]);
         UiSound.Play(UiSound.QuickErase);
     }
 
@@ -436,8 +450,10 @@ public sealed unsafe partial class QuickbarService
         public void Fire(uint key, int sdlMods)
         {
             if (!CxActive || !GameGate.InGame) return;
-            int b = _cx.Keys.Match((int)key, ModsOf(sdlMods));
-            if (b >= 0) QuickbarNative.Press(b);
+            int mods = ModsOf(sdlMods), b = _cx.Keys.Match((int)key, mods);
+            if (b < 0) return;
+            if ((mods & QuickbarKeys.Caps) != 0) RustHost.UiCapsChord();   // its release puts capitals back
+            QuickbarNative.Press(b);
         }
 
         public void FireMouse(int button, int sdlMods) { }
@@ -450,7 +466,7 @@ public sealed unsafe partial class QuickbarService
     {
         if (!CxShowing) return;
         IntPtr panel = QuickbarNative.Panel();
-        for (int b = 0; b < QuickbarNative.Buttons; b++)
+        for (int b = 0; b < QuickbarNative.AllButtons; b++)
         {
             QuickSlot q = QuickbarNative.Read(panel, b);
             if (q.Type == QuickbarNative.TypeItem)
@@ -461,12 +477,13 @@ public sealed unsafe partial class QuickbarService
         }
     }
 
-    /// <summary>The held modifier's set as the stock bar picks it (<c>UpdateQuickBarAppearance</c>): Shift, else Ctrl, else plain.</summary>
+    /// <summary>The held modifier's set as the stock bar picks it (<c>UpdateQuickBarAppearance</c>): Shift, else Ctrl, else plain;
+    /// CapsLock's own before them, Alt's, while it is on the bar, after them.</summary>
     private static int HeldSet()
-    {
-        int m = EngineFn.SdlGetModState != null ? EngineFn.SdlGetModState() : 0;
-        return (m & SdlKeymod.Shift) != 0 ? 1 : (m & SdlKeymod.Ctrl) != 0 ? 2 : 0;
-    }
+        => RustHost.UiCapsHeld() ? QuickbarLayout.CapsSet : HeldSet(EngineFn.SdlGetModState != null ? EngineFn.SdlGetModState() : 0, AltShown);
+
+    internal static int HeldSet(int mods, bool alt)
+        => (mods & SdlKeymod.Shift) != 0 ? 1 : (mods & SdlKeymod.Ctrl) != 0 ? 2 : alt && (mods & SdlKeymod.LAlt) != 0 ? QuickbarLayout.AltSet : 0;
 
     private static void DrawBar()
     {
@@ -495,8 +512,7 @@ public sealed unsafe partial class QuickbarService
             {
                 int k = _cx.LooseOrder[oi];
                 if (k < 0 || k >= _cx.LooseCount) continue;
-                int set = RustHost.QuickbarLooseBarSet(k, _cx.LooseCount, _cx.Held);
-                DrawSingleBar(_cx.Loose[k], set, panel, text, skin, under, over, hover, ref hx0, ref hy0, ref hx1, ref hy1);
+                DrawSingleBar(_cx.Loose[k], LooseSet(k, _cx.Held), panel, text, skin, under, over, hover, ref hx0, ref hy0, ref hx1, ref hy1, loose: k);
             }
         }
 
@@ -511,9 +527,10 @@ public sealed unsafe partial class QuickbarService
         DrawEngineDrag(mx, my);
     }
 
+    /// <summary>Draw the bar, or loose bar <paramref name="loose"/> (-1 for the combined one), and hand over the hovered slot's rect.</summary>
     private static void DrawSingleBar(QuickbarLayout l, int heldOrSet, IntPtr panel, GlyphAtlas text, Skin? skin,
                                       VertexBatch under, VertexBatch over, int hover,
-                                      ref float hx0, ref float hy0, ref float hx1, ref float hy1)
+                                      ref float hx0, ref float hy0, ref float hx1, ref float hy1, int loose = -1)
     {
         skin?.ClearBatches();
         under.Reset(text.SolidU, text.SolidV); over.Reset(text.SolidU, text.SolidV);
@@ -522,7 +539,8 @@ public sealed unsafe partial class QuickbarService
         float s = l.S;
         float bgAlpha = QuickbarKnobs.Opacity.V;
         uint bgTint = NativeChrome.White(bgAlpha);
-        DropShadow(under, l.X, l.Y, l.X + l.W, l.Y + l.H, bgAlpha);
+        DrawBarShadow(under, l, bgAlpha);
+        DrawRowsFrame(under, skin, l, bgAlpha);
         if (skin != null) skin.Draw(NativeChrome.Frame, l.X, l.Y, l.X + l.W, l.Y + l.H, bgTint);
         else
         {
@@ -547,6 +565,7 @@ public sealed unsafe partial class QuickbarService
                     Fill(over, gcx - s, gy, gcx + s, gy + 2f * s, Tx2);
             }
         }
+        DrawSetBreaks(under, QuickbarKnobs.SetBreak.V, l);
 
         uint labelCol = Tx2, countCol = Hi;
         for (int i = 0; i < l.Count; i++)
@@ -560,6 +579,7 @@ public sealed unsafe partial class QuickbarService
                 OutlineRgba(under, x0, y0, x1, y1, Theme.Rgba(Role.Frame));
                 Bevel(under, x0, y0, x1, y1, raised: false, bgAlpha);
             }
+            DrawGroupFrame(over, QuickbarKnobs.Groups.V, i, x0, y0, x1, y1, s);
             QuickSlot q = QuickbarNative.Read(panel, b);
             float labelClipX = x1 - 1f * s;
             if (q.Type != 0)
@@ -581,6 +601,8 @@ public sealed unsafe partial class QuickbarService
                     UiText.Draw(over, text, metaBadge, mx0 + 1.5f * s, y0 + 1f * s + text.Ascent, Accent2, x1 - 1f, alpha);
                     labelClipX = Math.Min(labelClipX, mx0 - 1f * s);
                 }
+                int ringSlot = q.Type == QuickbarNative.TypeItem && RingsOn ? RingChoice.Of(b, q.Item) : 0;
+                if (ringSlot != 0) labelClipX = Math.Min(labelClipX, DrawRingBadge(over, ringSlot, x1, y0, s, q.Disabled ? GhostAlpha : 1f) - 1f * s);
                 if (q.Count.Length > 0)
                 {
                     float w = UiText.Measure(text, q.Count);
@@ -596,8 +618,10 @@ public sealed unsafe partial class QuickbarService
             if (b == hover) { FillRgba(over, x0, y0, x1, y1, Theme.Rgba(Role.Hi, HoverAlpha)); hx0 = x0; hy0 = y0; hx1 = x1; hy1 = y1; }
             if (_cx.Binding && b == hover) { Outline(over, x0, y0, x1, y1, Accent2); Outline(over, x0 + 1f, y0 + 1f, x1 - 1f, y1 - 1f, Accent2); }
         }
+        DrawHeldDim(over, QuickbarKnobs.HeldSet.V && !_cx.Binding, l, HeldForDim(_cx.Held, Typing()), QuickbarKnobs.Dim.V, loose);
+        DrawCompass(over);   // never beside loose bars
 
-        skin?.Flush();
+        if (skin != null) { FlushRowsFrame(skin, l); skin.Flush(skip: KRows); }
         TextRig.DrawBatch(under.AsSpan(), under.VertexCount);
         for (int i = 0; i < l.Count; i++)
         {
@@ -646,7 +670,7 @@ public sealed unsafe partial class QuickbarService
                 int to = OverBar(mx, my) && UiHost.HitTest(mx, my) == _cx.Window ? SlotAtAnyBar(mx, my, _cx.Held) : -1;
                 if (to >= 0 && to != _cx.SlotFrom)
                 {
-                    if (QuickbarNative.Swap(_cx.SlotFrom, to, _log)) UiSound.Play(UiSound.QuickAdd);
+                    if (QuickbarNative.Swap(_cx.SlotFrom, to, _log)) { RingChoice.Swap(_cx.SlotFrom, to); UiSound.Play(UiSound.QuickAdd); }
                     else { UiSound.PlayError(); Notice.Show(_log, "quickbar: DM buttons cannot be moved by dragging"); }
                 }
                 _cx.TipButton = -1;
@@ -726,7 +750,7 @@ public sealed unsafe partial class QuickbarService
         if (!_cx.LooseMode)
         {
             QuickbarLayout l = _cx.Layout;
-            if (x1 < l.X || x0 > l.X + l.W || y1 < l.Y || y0 > l.Y + l.H) return;
+            if (x1 < l.X || x0 > l.X + l.FullW || y1 < l.Y || y0 > l.Y + l.FullH) return;
         }
         else
         {
@@ -750,7 +774,7 @@ public sealed unsafe partial class QuickbarService
         if (!_cx.LooseMode)
         {
             QuickbarLayout l = _cx.Layout;
-            ax = l.X; ay = l.Y; aw = l.W; ah = l.H;
+            ax = l.X; ay = l.Y; aw = l.FullW; ah = l.FullH;
         }
         else
         {
@@ -761,14 +785,14 @@ public sealed unsafe partial class QuickbarService
                 QuickbarLayout bar = _cx.Loose[k];
                 if (bar.X < ux0) ux0 = bar.X;
                 if (bar.Y < uy0) uy0 = bar.Y;
-                if (bar.X + bar.W > ux1) ux1 = bar.X + bar.W;
-                if (bar.Y + bar.H > uy1) uy1 = bar.Y + bar.H;
+                if (bar.X + bar.FullW > ux1) ux1 = bar.X + bar.FullW;
+                if (bar.Y + bar.FullH > uy1) uy1 = bar.Y + bar.FullH;
             }
             float uh = uy1 - uy0;
             if (uy0 - bh - gap < 0f && _cx.Vh > 0 && uy0 + uh + gap + bh > _cx.Vh)
             {
                 QuickbarLayout p = _cx.Loose[0];
-                ax = p.X; ay = p.Y; aw = p.W; ah = p.H;
+                ax = p.X; ay = p.Y; aw = p.FullW; ah = p.FullH;
             }
             else
             {
@@ -837,6 +861,7 @@ public sealed unsafe partial class QuickbarService
         if (_cx.Text != null && _cx.AtlasEpoch == TextRig.AtlasEpoch) return true;
         _cx.AtlasEpoch = TextRig.AtlasEpoch;
         _cx.Text = TextRig.BakedFace(_cx.Typeface, _cx.TextPx) ?? TextRig.Atlas;
+        _rings.Badge = TextRig.BakedFace(_cx.Typeface, _rings.BadgePx) ?? _cx.Text;
         if (_cx.Text != null) return true;
         if (!_cx.FacesMissing) { _cx.FacesMissing = true; Notice.Show(_log, $"quickbar: the {_cx.TextPx} px face is not baked -- the CX quickbar cannot draw"); }
         return false;
@@ -863,10 +888,9 @@ public sealed unsafe partial class QuickbarService
             QuickbarLayout l = _cx.Layout;
             if (vert != l.Vertical) CancelMovers();
             l.Layout(size, rows, QuickbarKnobs.Arrange.V == QuickbarKnobs.SideBySide, grip: grip,
-                     gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert);
-            RustHost.QuickbarLooseDefaultPos(0, vert, vw, vh, l.W, l.H, 0f, l.S, out float defX, out float defY);
-            QuickbarKnobs.Placement.EnsureAnchored(vw, vh, l.W, l.H);
-            QuickbarKnobs.Placement.ResolvePosition(vw, vh, l.W, l.H, defX, defY, out l.X, out l.Y);
+                     gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert, caps: CapsShown, alt: AltShown);
+            RustHost.QuickbarLooseDefaultPos(0, vert, vw, vh, l.FullW, l.FullH, 0f, l.S, out float defX, out float defY);
+            PlaceBar(QuickbarKnobs.Placement, l, vw, vh, defX, defY);
             fontScale = l.S;
         }
         else
@@ -875,24 +899,44 @@ public sealed unsafe partial class QuickbarService
             for (int k = 0; k < QuickbarLayout.Sets; k++)
             {
                 bool vert = QuickbarKnobs.IsLooseVertical(k);
-                QuickbarLayout l = _cx.Loose[k];
-                l.Layout(size, 1, sideBySide: false, grip: grip, gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert);
+                QuickbarLayout l = _cx.Loose[k], plain = _cx.Loose[0];
+                l.Layout(size, 1, sideBySide: false, grip: grip, gapX, gapY, maxW: maxW, maxH: maxH, cellWidth: cellW, vertical: vert,
+                         caps: k == 0 && CapsShown, alt: k == 0 && AltShown);   // CX's own sets hang on the plain bar
                 RustHost.QuickbarLooseDefaultPos(k, vert, vw, vh, l.W, l.H, vert ? gapX : gapY, l.S, out float defX, out float defY);
-                QuickbarKnobs.LoosePlacements[k].EnsureAnchored(vw, vh, l.W, l.H);
-                QuickbarKnobs.LoosePlacements[k].ResolvePosition(vw, vh, l.W, l.H, defX, defY, out l.X, out l.Y);
+                if (vert == plain.Vertical) { defX -= plain.FullW - plain.W; defY -= plain.FullH - plain.H; }   // whose rows push the default stack along
+                PlaceBar(QuickbarKnobs.LoosePlacements[k], l, vw, vh, defX, defY);
                 if (k < rows && l.S < fontScale) fontScale = l.S;
             }
             if (!float.IsFinite(fontScale)) fontScale = _cx.Loose[0].S;
         }
-        float px = MathF.Round(Math.Clamp(LabelPx * fontScale, TextRig.MinFontPx, TextRig.AtlasMaxPx));
-        string face = QuickbarKnobs.Text.Typeface.V;
-        if (px != _cx.TextPx || face != _cx.Typeface)
-        {
-            if (_cx.TextPx > 0f) TextRig.ReleaseFace(_cx.Typeface, _cx.TextPx, FaceOwner);
-            _cx.TextPx = px; _cx.Typeface = face;
-            TextRig.Face(face, px, FaceOwner);
-            _cx.AtlasEpoch = -1;
-        }
+        float px = FacePx(LabelPx, fontScale);
+        HoldFaces(QuickbarKnobs.Text.Typeface.V, px, RingsOn ? FacePx(BadgeTextPx, fontScale) : px);
+        HoldCompassFaces();
         ChatService.RequestRebuild();
+    }
+
+    /// <summary>Put a bar where it was left, or at its default. It is held by its own size: the rows of CX's own sets come and go with the
+    /// character, and the bar stays where it is meanwhile, unless they would leave the screen.</summary>
+    private static void PlaceBar(WindowPlacement at, QuickbarLayout l, int vw, int vh, float defX, float defY)
+    {
+        at.EnsureAnchored(vw, vh, l.W, l.H);
+        at.ResolvePosition(vw, vh, l.W, l.H, defX, defY, out l.X, out l.Y);
+        l.X = Window.ClampAxis(l.X, l.FullW, vw); l.Y = Window.ClampAxis(l.Y, l.FullH, vh);
+    }
+
+    private static float FacePx(float designPx, float scale)
+        => MathF.Round(Math.Clamp(designPx * scale, TextRig.MinFontPx, TextRig.AtlasMaxPx));
+
+    /// <summary>Hold the labels' face and the ring badge's, the same one while no badge can show; let go of a size neither uses.</summary>
+    private static void HoldFaces(string face, float px, float badge)
+    {
+        string was = _cx.Typeface;
+        float wasPx = _cx.TextPx, wasBadge = _rings.BadgePx;
+        if (face == was && px == wasPx && badge == wasBadge) return;
+        (_cx.Typeface, _cx.TextPx, _rings.BadgePx, _cx.AtlasEpoch) = (face, px, badge, -1);
+        if (wasPx > 0f && (face != was || wasPx != px && wasPx != badge)) TextRig.ReleaseFace(was, wasPx, FaceOwner);
+        if (wasBadge > 0f && wasBadge != wasPx && (face != was || wasBadge != px && wasBadge != badge)) TextRig.ReleaseFace(was, wasBadge, FaceOwner);
+        if (badge == px) TextRig.Face(face, px, FaceOwner);
+        else TextRig.Faces(face, px, badge, FaceOwner);
     }
 }

@@ -122,7 +122,7 @@ public sealed unsafe partial class AlloyRenderer
                 int range = SceneDb.PartMesh[p];
                 if (range <= 0) continue;
                 int recipe = SceneDb.PartRecipe[p];
-                if (recipe < 0) continue;   // a node the model hides
+                if (recipe < 0 || (DrawRecipe.Flags(recipe) & RecipeFlag.CastOnly) != 0) continue;   // a node the model hides
                 int cls = DrawRecipe.Cls(recipe);
                 // solid as the wall slice has it: no glass, nets or sails
                 if (cls > (int)AlloyClass.Cutout

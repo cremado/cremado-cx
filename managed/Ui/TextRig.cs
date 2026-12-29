@@ -205,6 +205,7 @@ public static unsafe partial class TextRig
                     bool appended = _sheet != null;
                     foreach (FaceRequest r in addedReqs)
                         if (appended && !tryAppend(_sheet!, r)) { appended = false; break; }
+                    if (appended) NoteOnFrame("a face append");   // P57 (DESIGN_hitch F5)
                     if (!appended && !rebake())
                     {
                         for (int i = addedReqs.Count - 1; i >= 0; i--)
@@ -402,7 +403,10 @@ public static unsafe partial class TextRig
         }
         _requests.Add(req);
         if (_sheet != null && _sheet.TryAppendFace(req, out _, out _))
+        {
+            NoteOnFrame("a face append");   // P57 (DESIGN_hitch F5)
             return _sheet.TryFace(typeface, px, out f) ? f : null;
+        }
         if (!Rebake()) { _requests.RemoveAt(_requests.Count - 1); return null; }
         return _sheet != null && _sheet.TryFace(typeface, px, out f) ? f : null;
     }
@@ -494,6 +498,7 @@ public static unsafe partial class TextRig
     /// Every face's UVs move, so one epoch bump invalidates all cached glyph geometry.</summary>
     private static bool Rebake()
     {
+        NoteOnFrame("an atlas bake");   // P57 (DESIGN_hitch F5): a bake off the pool once frames are presented is one on the frame
         int addedStart = AddStyleFaces();
         int side = StartSide;
         bool mips = BuildCpuMips;
@@ -604,6 +609,7 @@ public static unsafe partial class TextRig
     /// GL viewport. A no-op off-device, where the pair stays 0.</summary>
     public static void SampleViewport()
     {
+        _async.Presented = true;   // P57 (DESIGN_hitch F5): from here on a bake off the pool is a bake on the frame
         if (CX.Alloy.Renderer.On && CX.Alloy.GuiPass.Screen(out int w, out int h)) { ViewportW = w; ViewportH = h; return; }
         if (_log == null || !Gl.Init(_log) || Gl.GetIntegerv == null) return;
         int* vp = stackalloc int[4];

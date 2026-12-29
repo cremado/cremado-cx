@@ -85,6 +85,8 @@ internal static partial class GpuGolden
         VmaMoreSelfCheck(vk, check, log);
         VramCapApprovedSelfCheck(vk, log);
         VramSelfCheck(vk, check, log);
+        // P57 (lightmap.scratchkeep, DESIGN_hitch F1): the fixture baked into a kept scratch holding the last page's leftovers
+        LightmapBake.ScratchReuseGolden(vk, check, log);
         SystemRamSelfCheck(check, log);
         SystemRamFound(check, log);
         StaleNamedSelfCheck(vk, check, log);
@@ -152,6 +154,7 @@ internal static partial class GpuGolden
         DofRegressionSelfCheck(vk, check, log);
         DofFogSelfCheck(vk, check, log);
         RainLookApprovedSelfCheck(vk, check, log);
+        CarriedLightApprovedSelfCheck(vk, check, log);
         RainMotionApprovedSelfCheck(vk, check, log);
         RainLateApprovedSelfCheck(vk, check, log);
         FarRainApprovedSelfCheck(vk, check, log);
@@ -189,8 +192,22 @@ internal static partial class GpuGolden
         AoAccumSelfCheck(vk, check, log);
         CullPassVk.GoldenCheck(vk, check, log);
         CasterGatherVk.GoldenCheck(vk, check, log);
+        // P56, P57 (shadow.nightfill): the shipped sun receiver over ground a moon cascade's caster shadows, each pass block the
+        // frames' own fill, under the moon with the fill and without it and under the sun; P57 holds every highlight to the fill-0 one
+        NightFillSelfCheck(vk, check, log);
+        // P60 (shadow.headskin): the lamp filters and the sun receiver with the head rule against today's, over a head with a
+        // nose, ears and hair above a body and the ground, then a head that only walls shade
+        HeadSkinSelfCheck(vk, check, log);
+        // #487 (shadow.dynsoft): a creature's lamp shadow on a baked wall through the mover debt's read and the deferred record's
+        // searched lane, today's against the moving page's own blocker search
+        DynSoftSelfCheck(vk, check, log);
+        // P60c (no white stand-ins): a cut-out sheet through the owned upload with its cut intact, then placeables whose bitmap
+        // names a material the engine holds resident, whose material read never came, or whose material landed late
+        StandInGoldenSelfCheck(vk, check, log);
         CasterLayeredSelfCheck(vk, check, log);
         ContentSolidSelfCheck(vk, check, log);
+        BlendMotionSelfCheck(vk, check, log);
+        SkyMotionSelfCheck(vk, check, log);
         ContentTintSelfCheck(vk, check, log);
         WarmUpSelfCheck(vk, check, log);
         ThrownLoadSelfCheck(vk, check);
@@ -213,11 +230,16 @@ internal static partial class GpuGolden
         UnseenServerLookApprovedSelfCheck(vk, check, log);
         UnseenLookEdgesSelfCheck(vk, check, log);
         HostedMainApprovedSelfCheck(vk, check, log);
+        // P59b: the kilt robes off the player's own files, in every form a frame draws a pair that places its own vertices in, at each value of
+        // the two signals (#410, #513), and out of every pass while their pair is built (P30)
+        KiltFormsSelfCheck(vk, check, log);
         vk.PresentDeviceCheck(check, log);
         vk.PresentHoldCheck(check, log);
         vk.FrameHoldCheck(check, log);
         vk.UploadApprovedExamples(check);
         vk.ScreenCheck(check, log);
+        // last: its quit path shuts NGX down for the device's life
+        DlssSelfCheck(vk, check, log);
     }
 
     /// <summary>FSR 3.1 against a supersampled scene, on this device.</summary>
@@ -242,6 +264,8 @@ internal static partial class GpuGolden
                                      ReadOnlySpan<BufferBinding> extra = default,
                                      ReadOnlySpan<BufferBinding> ubos = default)
     {
+        // P57b: under the golden census (no device) the cases answer zeros, so a golden goes on to its next stage
+        if (Census != null) return new float[outFloats];
         BufferId inb = vk.CreateBuffer(new BufferDesc(Math.Max(input.Length, 1) * sizeof(float),
             BufferUse.Storage | BufferUse.CopyDst, MemoryKind.Device, label + " cases"));
         BufferId outb = vk.CreateBuffer(new BufferDesc(outFloats * sizeof(float),

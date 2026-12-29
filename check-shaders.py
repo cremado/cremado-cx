@@ -722,9 +722,47 @@ def nosun(src):
     return src.replace("#define CX_SUN_SOFT 1", "// CX-49: the soft sun filter is OFF -- too few fragment texture units for its raw cascade views")
 
 
+def blended_lit(src):
+    """The lean blended-lit form of a lit fragment stage, which the runtime makes twice: program.rs' lit_variant for the stock
+    stage and pairs.rs' Variant::Forward for every content pair (cx_core::alloy::shader). The soft sun out, then CX_NO_HOT,
+    then CX_BLENDED_LIT: a line outside the #ifndef CX_BLENDED_LIT guards only fails to compile here."""
+    return define(define(nosun(src), "CX_NO_HOT 1"), "CX_BLENDED_LIT 1")
+
+
+# The narrow square group a device short of 256 threads a group takes, read off the Rust that picks it: the compute bloom's
+# and the HDR space bracket's. The wide one is each stage's own default, which the table compiles as written.
+BLOOM_NARROW = int(re.search(r"fn bloom_group_for\([^)]*\) -> i32 \{\s*if max_invocations >= 256 \{ \d+ \} else \{ (\d+) \}",
+                             open(os.path.join(ROOT, "rust/cx_core/src/alloy/pass/post.rs"), encoding="utf-8").read()).group(1))
+HDRSPACE_NARROW = int(re.search(r"GROUP_NARROW: i32 = (\d+);",
+                                open(os.path.join(ROOT, "rust/cx_core/src/alloy/pass/hdr_space.rs"), encoding="utf-8").read()).group(1))
+
+# post.dlssskypx: the lines pairs.rs' in_its_pixel closes a DLSS frame's hosted sky with, read off it: the four names back to
+# what the sky's own stage gives them.
+SKY_PIXEL_TAIL = re.search(r'const SKY_PIXEL_TAIL: &str = "([^"]+)";',
+                           open(os.path.join(ROOT, "rust/cx_core/src/alloy/shader/pairs.rs"), encoding="utf-8").read()
+                           ).group(1).replace("\\n", "\n")
+
+
+def sky_pixel(fs, g):
+    """`fs` (a sky wrapper's text with its hosted region still unspliced: the marker line stands) as a DLSS frame's sky
+    program is made of it: cx_skypx ahead of the region and the tail behind it, so the hosted stage is translated with the
+    library ahead of it and measures its derivatives and texture taps in the sky's own pixel. Every other frame compiles the
+    wrapper as written. Raises where in_its_pixel answers None, so a text it cannot host is never reported as checked."""
+    at = fs.find(SKY_MARK)
+    end = fs.find("// $VANILLA-END", at) if at >= 0 else -1
+    eol = fs.find("\n", end) if end >= 0 else -1
+    if eol < 0 or (at > 0 and fs[at - 1] != "\n"):
+        raise ValueError("the sky text carries no hosted region of its own lines (// $VANILLA-SKY through // $VANILLA-END) "
+                         "-- was it handed the spliced text?")
+    lib = g["cx_skypx"]
+    return fs[:at] + lib + ("" if lib.endswith("\n") else "\n") + fs[at:eol + 1] + SKY_PIXEL_TAIL + fs[eol + 1:]
+
+
 def programs(g):
     return {
         "fullbright": (g["cx_own_vs"], g["cx_own_fs"]),
+        # its glow-layer twin (program.rs: Id::FullbrightGlow)
+        "fullbright (glow layer)": (g["cx_own_vs"], define(g["cx_own_fs"], "CX_GLOW_WRITE 1")),
         "depth prepass": (g["cx_depth_v"], g["cx_depth_f"]),
         "keyhole depth prepass": (g["cx_depthkey_v"], g["cx_depthkey_f"]),
         # Programs.EnsureDepthFeatProgram: the lit vertex text under the cutout/displaced depth stage
@@ -750,7 +788,11 @@ def programs(g):
         "post bloom upsample": (g["cx_post_vs"], g["cx_bloomup_fs"]),
         "post bloom (compute)": (g["cx_bloom_cs"],),
         "post bloom (compute, packed levels)": (define(g["cx_bloom_cs"], "CX_BLOOM_PACKED 1"),),
+        # ...and at the narrow group, which a device short of 256 threads a group takes
+        "post bloom (compute, narrow group)": (define(g["cx_bloom_cs"], f"CX_BLOOM_GROUP {BLOOM_NARROW}"),),
+        "post bloom (compute, narrow group, packed levels)": (define(define(g["cx_bloom_cs"], f"CX_BLOOM_GROUP {BLOOM_NARROW}"), "CX_BLOOM_PACKED 1"),),
         "hdr space bracket (compute)": (g["cx_hdrspace_cs"],),
+        "hdr space bracket (compute, narrow group)": (define(g["cx_hdrspace_cs"], f"CX_HDRSPACE_GROUP {HDRSPACE_NARROW}"),),
         "post resolve": (g["cx_post_vs"], g["cx_resolve_fs"]),
         "post stack gamma": (g["cx_post_vs"], g["cx_postgam_fs"]),
         "post stack toon": (g["cx_post_vs"], g["cx_toon_fs"]),
@@ -782,6 +824,8 @@ def programs(g):
         "dof sky coverage": (g["cx_fullscreen_v"], g["cx_dofsky_f"]),
         "world alpha": (g["cx_fullscreen_v"], g["cx_opaque_f"]),
         "mover motion": (g["cx_motion_v"], g["cx_motion_f"]),
+        # post.dlssfxmv's, both stages as program.rs makes them (Id::MotionFeat)
+        "mover motion (cut at half)": (define(g["cx_motion_v"], "CX_MOTION_FEAT 1"), bindless(g["cx_motionfeat_f"])),
         "taa resolve": (g["cx_fullscreen_v"], g["cx_taa_f"]),
         "mip chain (hi-Z)": (define(g["cx_spd_c"], "CX_SPD_HIZ 1"),),
         "mip chain (colour)": (g["cx_spd_c"],),
@@ -789,6 +833,7 @@ def programs(g):
         "ssr resolve": (g["cx_fullscreen_v"], g["cx_ssrres_f"]),
         "ssr history": (g["cx_fullscreen_v"], g["cx_ssrhist_f"]),
         "post stack taa": (g["cx_post_vs"], g["cx_taa_fs"]),
+        "highlight mask": (g["cx_depth_v"], g["cx_hilitemask_f"]),
         "highlight composite": (g["cx_fullscreen_v"], g["cx_hilitecomp_f"]),
         "highlight resolve": (g["cx_fullscreen_v"], g["cx_hiliteres_f"]),
         "owned water": (g["cx_water_vs"], g["cx_water_fs"]),
@@ -828,6 +873,8 @@ def programs(g):
         "grass motion vectors": (define(define(g["cx_grass_vs"], "CX_GRASS_UNLIT 1"), "CX_MOTION 1"), define(g["cx_grassdepth_f"], "CX_MOTION 1")),
         "grass blade motion vectors": (define(define(g["cx_gblade_vs"], "CX_GRASS_UNLIT 1"), "CX_MOTION 1"), define(g["cx_gblade_df"], "CX_MOTION 1")),
         "particles": (g["cx_part_v"], g["cx_part_f"]),
+        # their velocity arm, both stages under it (program.rs: Id::ParticleMotion)
+        "particles (motion vectors)": (define(g["cx_part_v"], "CX_MOTION 1"), define(g["cx_part_f"], "CX_MOTION 1")),
         "clustered light build": (g["cx_cluster_cs"],),
         "deferred lights": (g["cx_deferred_cs"],),
         "deferred sun": (g["cx_defsun_cs"],),
@@ -843,6 +890,8 @@ def programs(g):
         "deferred shadow record (wave lockstep)": (define(g["cx_defshadow_cs"], "CX_WALK_WAVE 1"),),
         "light volume fill": (g["cx_lightvol_c"],),
         "mover debt": (g["cx_moverdebt"],),
+        # on a device with wave operations: its tiles' depth range by wave
+        "mover debt (wave depth range)": (define(g["cx_moverdebt"], "CX_WALK_WAVE 1"),),
         "mover apply": (g["cx_moverapply"],),
         "volumetric fog light": (g["cx_vfog_cs"],),
         "volumetric fog integrate": (g["cx_vfogsum_cs"],),
@@ -859,6 +908,8 @@ def programs(g):
         "light beams (scene database)": (g["cx_beamdb_v"], g["cx_beam_f"]),
         "lightmap bake": (g["cx_bake_v"], g["cx_bake_f"]),
         "lightmap encoder": (g["cx_bakeenc_c"],),
+        # the encoder as the bake builds it, one layer of the atlas array at a time
+        "lightmap encoder (layered)": (define(g["cx_bakeenc_c"], "CX_BAKEENC_LAYER 1"),),
         "weather map scatter": (g["cx_wx_scat_c"],),
         "weather map integrate": (g["cx_wx_int_c"],),
         "weather shelter cache": (g["cx_wx_shel_c"],),
@@ -1043,9 +1094,11 @@ def content_pair(g, vs, fs, chain):
     return vtext, ftext, vres, fres
 
 
-def sky_pair(g, vs, fs, chain, native_vs=False, native_fs=False):
+def sky_pair(g, vs, fs, chain, native_vs=False, native_fs=False, sky_px=False):
     """Mirrors SkyStage.Texts + ContentStage.SkyRegion: custom sky vertex half hosted in cx_ownlit_vs (else
-    cx_own_vs), sky fragment half whole in cx_sky_fs under cx_skyenv_f / cx_vanwhole_f."""
+    cx_own_vs), sky fragment half whole in cx_sky_fs under cx_skyenv_f / cx_vanwhole_f. `sky_px` builds a DLSS frame's
+    fragment text (post.dlssskypx, sky_pixel above) for a hosted fragment stage; a stock one has no region to take it.
+    The runtime asks it of a plain (non-native) stage alone."""
     vres = fres = None
     if vs is None:
         vtext = g["cx_own_vs"]
@@ -1066,6 +1119,8 @@ def sky_pair(g, vs, fs, chain, native_vs=False, native_fs=False):
     else:
         sky_line = f"{SKY_MARK}{fs}" + (f" {vs}" if vs else "")
         raw_fs = g["cx_sky_fs"].replace("// $VANILLA-MAIN $SKYFS$", sky_line)
+        if sky_px:
+            raw_fs = sky_pixel(raw_fs, g)
         at = raw_fs.index(SKY_MARK)
         end = raw_fs.index("// $VANILLA-END", at)
         fres = content_stage.translate(fs, True, chain, g["cx_skyenv_f"], "", "", g["cx_vanwhole_f"],
@@ -1082,6 +1137,9 @@ def pair_programs(name, vtext, ftext, fres, vres):
     vb = vs_bindless(vtext) if vres is not None else vtext
     fb = bindless(ftext)
     out = {name: (vb, fb)}
+    # the program its water, blended and forward-only batches draw (pairs.rs: Variant::Forward); the text above is what
+    # every form is made of
+    out[f"{name} (forward, blended lit)"] = (vb, blended_lit(fb))
     if fres is None or not fres.forward_only():
         out[f"{name} (deferred twin)"] = (vb, with_define(with_define(fb, "CX_GBUF_OUT 1"), "CX_DEFERRED 1"))
         out[f"{name} (deferred twin, deferred sun)"] = (vb, with_define(with_define(with_define(nosun(fb), "CX_GBUF_OUT 1"),
@@ -1142,13 +1200,15 @@ def content_programs(g):
         progs.update(pair_programs(f"content pair stock/{f}", vt, ft, fr, vr))
     for svs, sfs, label in (("cx_fixskyv", "cx_fixskyf", "sky pair cx_fixskyv/cx_fixskyf"),
                             (None, "cx_fixskyf", "sky pair stock/cx_fixskyf")):
-        svt, sft, svr, sfr = sky_pair(g, svs, sfs, fix)
-        ref = (svr.refused if svr is not None else None) or (sfr.refused if sfr is not None else None)
-        if ref:
-            print(f"{label}: REFUSED -- {ref}")
-            bad = 1
-        else:
-            progs[label] = (svt, sft)
+        # ...and once more as a DLSS frame draws it (post.dlssskypx)
+        for px, plabel in ((False, label), (True, label + " (post.dlssskypx)")):
+            svt, sft, svr, sfr = sky_pair(g, svs, sfs, fix, sky_px=px)
+            ref = (svr.refused if svr is not None else None) or (sfr.refused if sfr is not None else None)
+            if ref:
+                print(f"{plabel}: REFUSED -- {ref}")
+                bad = 1
+            else:
+                progs[plabel] = (svt, sft)
     stock = content_stage.stock_shaders(paths.get("NWN_DIR") or "")
     if not stock:
         print("content pair: no game keys under NWN_DIR -- the engine-side oracle is off, fixtures only")
@@ -1592,6 +1652,12 @@ def native_programs(raw, g):
                     bad = 1
                 else:
                     texts[f"sky stage {stage} ({where}, the native stage's fallback)"] = (fvt, fft)
+                    pvt, pft, _, pfr = sky_pair(g, None, stage, chain, sky_px=True)
+                    if pfr is not None and pfr.refused:
+                        print(f"sky stage: {stage}.shd ({where}, post.dlssskypx): FAILED -- {pfr.refused}")
+                        bad = 1
+                    else:
+                        texts[f"sky stage {stage} ({where}, the native stage's fallback, post.dlssskypx)"] = (pvt, pft)
         for p in passes:
             cs = splice(raw["cx_pass_cs"].replace("$PASSCS$", p["ref"]), {}, raw, read=chain)
             texts[f"pass {p['ref']} ({native}, {where})"] = (cs,)

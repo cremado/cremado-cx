@@ -31,6 +31,7 @@ public sealed unsafe partial class AlloyRenderer
         // sync: the fixture draws its one frame now, and a pipeline still compiling on the worker would be no frame at all
         bool built = path == Weather.WxPath.Mesh ? VkWxMeshEnsure(vk, s, k, log, sync: true)
                                                  : VkWxCullEnsure(vk, s) && VkWxEnsure(vk, s, k, log);
+        if (!built) log.Always($"GpuGolden: the weather fixture's {path} programs for kind {kind} were refused (logged above)");
         ImageId col = VkTarget(vk, Format.Rgba16F, n, n, "golden weather colour", ImageUse.CopySrc);
         ImageId cover = vk.CreateImage(new ImageDesc(ImageKind.Tex2DArray, Format.D32F, n, n, 1, 1, 1, 1,
                                                      ImageUse.Sampled | ImageUse.CopyDst, "golden weather cover"));
@@ -108,7 +109,10 @@ public sealed unsafe partial class AlloyRenderer
                                                 new(react, 0, 0, LoadOp.Clear, StoreOp.Store, default)];
         if (!ok || _vkWorld.NBatches == 0
             || !VkWorldFlush(cl, c, 0, colors, in depth, n, n, indirect: false, phase: 0, writesDepth: false, commands: s.Cmd))
+        {
+            log.Always($"GpuGolden: the weather fixture's {path} draw of kind {kind} was refused or recorded nothing");
             return null;
+        }
         cl.CopyImageToBuffer(new CopyToBufferCmd(col, new ImageRegion(0, 0, 0, 0), n, n, rb, 0));
         var bytes = new byte[n * n * 8];
         if (!vk.Submit(cl) || !vk.ReadBack(rb, bytes)) return null;

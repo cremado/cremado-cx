@@ -112,6 +112,13 @@ internal static unsafe class Issue
     internal static bool BlendedAlphaHost(bool lit, int feat)
         => lit && ShaderFeatures.IsContent(feat) && ContentPrograms.AskReady(feat) && ContentPrograms.MayAlterAlpha(feat);
 
+    /// <summary>Does a faded batch (<see cref="Batch.Faded"/>) of a pair whose vertex half places its parts (the
+    /// kilt's <c>vs_p410c_*</c>) draw through its lean forward program after the resolve, as an alpha-altering pair's
+    /// fringe does? With no texel whole the interiors draw none of it, and the plain stages would place it wrong, so the
+    /// OIT pass skipped it whole: a hiding character's kilt never drew. A decal keeps its layer.</summary>
+    internal static bool FadedMoverHost(bool faded, bool lit, int feat, bool decal)
+        => faded && !decal && lit && ShaderFeatures.IsContent(feat) && ContentPrograms.AskReady(feat) && ContentPrograms.MayMove(feat);
+
     /// <summary>The content variant a world batch may bind in <c>VkIssue</c>: <see cref="ContentVariant.Deferred"/>
     /// inside the deferred G-buffer pass when the pair has a deferred twin; lean <see cref="ContentVariant.Forward"/>
     /// for the multisample coverage pass (no G-buffer), for a blended alpha-altering pair whose coverage/alpha plain

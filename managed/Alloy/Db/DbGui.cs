@@ -73,6 +73,7 @@ internal static unsafe partial class DbGui
     {
         _latch = false;
         RustHost.NativePanelsSceneBoundsBegin();
+        BubbleGlide.NewFrame();
     }
 
     /// <summary>Object <paramref name="o"/> joined scene <paramref name="scene"/>: append it, so the draw order
@@ -175,6 +176,9 @@ internal static unsafe partial class DbGui
             if (isTooltip) { near = 0.018f; far = 0.0205f; }
         }
         if (!GuiCapture.BeginDbLayer(v.X, v.Y, v.W, v.H, near, far, clear, overlay)) { _refusedNoLayer++; LastWhy = 'l'; return 0; }
+        // one of the game's own world-anchored bubbles (the tooltip shares the models, not the anchor)
+        bool bubble = BubbleGlide.IsBubble(name[..n]) && scene.Value != TooltipProbe.Scene;
+        bool words = BubbleGlide.IsWords(name[..n]);
         (GuiCapture.Layers[GuiCapture.LayerN - 1].LoadScreen, GuiCapture.Layers[GuiCapture.LayerN - 1].Cursor) = (loadScreen, cursor);
         CX.Services.Nui.NuiModelDoll.ModelSlot? slot = CX.Services.Nui.NuiModelDoll.OfScene(SceneDb.SceneFacade[s]);
         uint redirect = slot?.TargetTex ?? 0u;
@@ -186,6 +190,8 @@ internal static unsafe partial class DbGui
 
         Matrix4x4 viewProj = v.View * v.Proj;
         if (redirect != 0) viewProj *= Matrix4x4.CreateScale(1f, -1f, 1f);
+        else if (bubble && BubbleAnchor(members, head, out Vector3 anchor))
+            viewProj = BubbleGlide.Follow(scene, anchor, in v, in viewProj, nowMs, Renderer.BubbleGlide.V);
         int issued = 0, walked = 0, hidden = 0, texts = 0;
         // The DumpAt'th time each scene draws. Per scene, because a panel that opens mid-session
         // -- the inventory, the character sheet -- is one nobody has seen before and a flat budget is spent on
@@ -210,12 +216,12 @@ internal static unsafe partial class DbGui
             {
                 DbId m = members[k];
                 if (SceneDb.Objects.Valid(m))
-                    issued += DrawOne(m.Index, s, in v, in viewProj, lit, in light, nowMs, dump, syncScene, trackBounds, ref bounds, ref walked, ref hidden, ref texts);
+                    issued += DrawOne(m.Index, s, in v, in viewProj, lit, in light, nowMs, dump, syncScene, trackBounds, words, ref bounds, ref walked, ref hidden, ref texts);
             }
         else
             for (int o = head; o >= 0; o = _objNext[o])
                 if (SceneDb.Objects.LiveAt(o))
-                    issued += DrawOne(o, s, in v, in viewProj, lit, in light, nowMs, dump, syncScene, trackBounds, ref bounds, ref walked, ref hidden, ref texts);
+                    issued += DrawOne(o, s, in v, in viewProj, lit, in light, nowMs, dump, syncScene, trackBounds, words, ref bounds, ref walked, ref hidden, ref texts);
         if (trackBounds && bounds.Any)
         {
             nint sf = SceneDb.SceneFacade[s];
@@ -238,7 +244,7 @@ internal static unsafe partial class DbGui
     /// the draws it issued.</summary>
     private static int DrawOne(int o, int s, in RenderSnapshot.ViewRec v, in Matrix4x4 viewProj, bool lit,
                                in CX.Services.Nui.ModelLight light, uint nowMs, bool dump, bool syncScene,
-                               bool trackBounds, ref SceneBoundsAcc bounds, ref int walked, ref int hidden, ref int texts)
+                               bool trackBounds, bool words, ref SceneBoundsAcc bounds, ref int walked, ref int hidden, ref int texts)
     {
         int issued = 0;
         {
@@ -277,7 +283,8 @@ internal static unsafe partial class DbGui
                     issued += Parts(am.Index, in v, in viewProj, lit, in light, in at, true, syncScene, trackBounds, ref bounds);
                 }
                 if (!glyphs) return issued;
-                Matrix4x4 mvp = SceneDb.ObjWorld[o] * viewProj;
+                Matrix4x4 mvp = SceneDb.ObjWorld[o] * (!words ? viewProj
+                    : BubbleGlide.FollowWords(SceneDb.Objects.IdAt(o), SceneDb.ObjWorld[o].Translation, in v, in viewProj, nowMs, Renderer.BubbleGlide.V));
                 // Depth-written as the engine draws text, so a control drawn later behind it stays under it.
                 int runs = TextQuads.Issue(d, in mvp, d.Font.Atlas, TextObjects.CaretAlpha(nowMs),
                                            depthTest: true, depthWrite: true);
@@ -402,6 +409,7 @@ internal static unsafe partial class DbGui
             if (idx <= 0) { _noGeometry++; _skips.NoGeom++; continue; }
 
             RecipeFlag fl = DrawRecipe.Flags(recipe);
+            if ((fl & RecipeFlag.CastOnly) != 0) { _skips.Off++; continue; }
             int bones = -1;
             if ((fl & RecipeFlag.Skinned) != 0)
             {
@@ -681,6 +689,30 @@ internal static unsafe partial class DbGui
         return RustHost.P18DbSceneGuiPrefixEq(s, len, want);
     }
 
+    /// <summary>The point a bubble scene's glide follows: its first shown text object's place, else its first shown
+    /// member's. The game moves a bubble whole, so any member's move is the bubble's.</summary>
+    private static bool BubbleAnchor(DbList? members, int head, out Vector3 at)
+    {
+        int first = -1;
+        if (members != null)
+            for (int k = 0; k < members.Count; k++)
+            {
+                DbId m = members[k];
+                if (!SceneDb.Objects.Valid(m) || !SceneDb.ObjVisible[m.Index]) continue;
+                if (SceneDb.ObjKindOf[m.Index] == ObjKind.Text) { at = SceneDb.ObjWorld[m.Index].Translation; return true; }
+                if (first < 0) first = m.Index;
+            }
+        else
+            for (int o = head; o >= 0; o = _objNext[o])
+            {
+                if (!SceneDb.Objects.LiveAt(o) || !SceneDb.ObjVisible[o]) continue;
+                if (SceneDb.ObjKindOf[o] == ObjKind.Text) { at = SceneDb.ObjWorld[o].Translation; return true; }
+                if (first < 0) first = o;
+            }
+        at = first >= 0 ? SceneDb.ObjWorld[first].Translation : default;
+        return first >= 0;
+    }
+
     /// <summary>A text object's layout box, which is the other half of where its glyphs land: TextQuads
     /// centres a line inside <c>MaxWidth</c>, so a box of zero centres it on the object's own ORIGIN however
     /// right that origin is. Dump only; empty for anything that is not text.</summary>
@@ -811,6 +843,7 @@ internal static unsafe partial class DbGui
          + (_refusedNoLayer > 0 ? $" LAYERS REFUSED {_refusedNoLayer}" : "")
          + (_refusedNoPass > 0 ? $" NO GUI PASS {_refusedNoPass}" : "")
          + (_bubblesRefused > 0 ? $" {_bubblesRefused} vanilla bubble view(s) refused (CX draws its own)" : "")
+         + BubbleGlide.Note(Renderer.BubbleGlide.V)
          + (_lPending > 0 ? $" {_lPending} part(s) waiting on textures" : "")
          + (_notFinite > 0 ? $" {_notFinite} part(s) with a NON-FINITE matrix NOT DRAWN" : "")
          + " " + DbAnim.AttachStats()

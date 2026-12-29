@@ -80,6 +80,101 @@ internal static class ExamineSelfCheck
         check.Expect(over && win.Wheel(1, 150f, 150f), "one over the window is the window's");
         win.Close(sound: false);
 
+        // An edge or a corner drags the window to another size. It keeps that size at any scale, on the screen and readable.
+        UiHost.Alone(() =>
+        {
+            WindowSnap.Inject(null, (1920f, 1080f));
+            try
+            {
+                var sized = new ExamineWindow(0, static () => true);
+                int moves = 0, sizes = 0;
+                sized.Placed = (_, resized) => { if (resized) sizes++; else moves++; };
+                sized.Frame.Snap = false;
+                sized.Show(doc, 1, 1);
+                void Scale(float to) => sized.Fit(atlas, atlas, to, (0f, 0f), 1920f, 1080f);
+                void Drag(float x, float y, float dx, float dy)
+                {
+                    _ = sized.Down(1, x, y, 1, 0);
+                    _ = sized.Move(x + dx, y + dy);
+                    _ = sized.Up(x + dx, y + dy, out _, out _);
+                }
+                Window r = sized.Win;
+                Scale(2f);
+                check.Expect((r.W, r.H) == (856f, 892f), $"a window is the stock panel's size until it is resized ({r.W} x {r.H})");
+                (r.X, r.Y) = (100f, 60f);
+                Drag(r.X + r.W - 4f, r.Y + r.H - 4f, 100f, -100f);
+                check.Expect((r.X, r.Y, r.W, r.H) == (100f, 60f, 956f, 792f) && sized.Size == (478f, 396f) && (moves, sizes) == (0, 1),
+                    $"the corner sizes both ways and says so once ({r.X},{r.Y} {r.W} x {r.H}, {sized.Size}, {moves}/{sizes})");
+                Scale(2f);
+                check.Expect((r.W, r.H) == (956f, 792f), "the next frame leaves the size alone");
+                Scale(1f);
+                check.Expect((r.X, r.Y, r.W, r.H) == (50f, 30f, 478f, 396f), $"half the scale is half the window ({r.X},{r.Y} {r.W} x {r.H})");
+                Drag(r.X + 2f, r.Y + 200f, -500f, 0f);
+                check.Expect((r.X, r.W) == (0f, 528f), $"the left edge stops at the screen's ({r.X}, {r.W})");
+                Drag(r.X + r.W - 2f, r.Y + 200f, 5000f, 0f);
+                check.Expect((r.X, r.W) == (0f, 1920f), $"and so does the right one ({r.X}, {r.W})");
+                Drag(r.X + r.W - 2f, r.Y + r.H - 2f, -5000f, -5000f);
+                var (minW, minH) = sized.Frame.MinSize!();
+                check.Expect((r.W, r.H) == (minW, minH) && minW == 240f && minH > 100f, $"the smallest still shows a title and lines of text ({r.W} x {r.H})");
+                int was = sizes;
+                (float W, float H) kept = sized.Size;
+                _ = sized.Down(1, r.X + r.W - 2f, r.Y + r.H * 0.5f, 1, 0);
+                bool held = sized.Frame.Resizing;
+                _ = sized.Up(r.X + r.W - 2f, r.Y + r.H * 0.5f, out _, out _);
+                check.Expect(held && !sized.Frame.Active && sizes == was && sized.Size == kept, "a click on an edge is no resize");
+                _ = sized.Down(1, r.X + r.W - 2f, r.Y + r.H * 0.5f, 1, 0);
+                _ = sized.Move(r.X + r.W + 58f, r.Y + r.H * 0.5f);
+                sized.PointerLost();
+                check.Expect(!sized.Frame.Active && sizes == was + 1 && sized.Size == (kept.W + 60f, kept.H),
+                    $"a resize the pointer leaves keeps the size it had reached ({sized.Size})");
+                kept = sized.Size;
+                Drag(r.X + 40f, r.Y + 12f, 30f, 30f);
+                check.Expect(moves == 1 && (r.X, r.Y) == (30f, 60f) && sized.Size == kept && (r.W, r.H) == kept,
+                    $"the title still moves the window and leaves its size ({r.X},{r.Y} {r.W} x {r.H})");
+                was = moves;
+                _ = sized.Down(1, r.X + 40f, r.Y + 12f, 1, 0);
+                _ = sized.Up(r.X + 40f, r.Y + 12f, out _, out _);
+                check.Expect(moves == was && !sized.Frame.Active, $"a click on the title saves nothing ({moves} of {was})");
+                // The cross answers down to the last row of the title bar, and the text starts under it.
+                float unit = sized.Frame.ZoneScale!(), bar = r.Y + sized.Frame.TitlePx * unit, cross = r.X + r.W - 10f * unit;
+                bool Closes(float y)
+                {
+                    _ = sized.Down(1, cross, y, 1, 0);
+                    _ = sized.Up(cross, y, out bool close, out _);
+                    return close;
+                }
+                bool middle = Closes((r.Y + bar) * 0.5f), last = Closes(bar - 1f), under = Closes(bar + 1f);
+                check.Expect(middle && last && !under && !sized.Frame.Active, $"the cross answers to the foot of the title bar ({middle}, {last}, {under})");
+                // Nine presses of 2026-12-29, as shares of the window: each fell where the game's own panel has its Close button.
+                sized.Size = (ExamineWindow.StockW, ExamineWindow.StockH);
+                Scale(unit);
+                bool ShutsAt(float acrossW, float downH)
+                {
+                    float x = r.X + r.W * acrossW, y = r.Y + r.H * downH;
+                    _ = sized.Down(1, x, y, 1, 0);
+                    _ = sized.Up(x, y, out bool close, out _);
+                    return close;
+                }
+                int hits = 0;
+                foreach ((float across, float down) in new[] { (0.609f, 0.906f), (0.583f, 0.947f), (0.821f, 0.953f), (0.827f, 0.909f), (0.906f, 0.941f),
+                                                               (0.746f, 0.955f), (0.812f, 0.958f), (0.818f, 0.968f), (0.894f, 0.961f) })
+                    if (ShutsAt(across, down)) hits++;
+                check.Expect(hits == 9 && !ShutsAt(0.3f, 0.95f) && !ShutsAt(0.8f, 0.86f), $"the Close button at the foot answers where the game's own did ({hits} of 9)");
+                _ = sized.Down(1, r.X + r.W - 3f * unit, r.Y + r.H - 3f * unit, 1, 0);
+                check.Expect(sized.Frame.GrabEdges == (RustHost.FrameEdgeRight | RustHost.FrameEdgeBottom), "the corner beside it still resizes");
+                sized.PointerLost();
+                bool foot = ExamineKnobs.CloseButton.V;
+                try
+                {
+                    ExamineKnobs.CloseButton.SetTransient(false);
+                    check.Expect(!ShutsAt(0.8f, 0.95f), "with the button off its place is the window's");
+                }
+                finally { ExamineKnobs.CloseButton.SetTransient(foot); }
+                sized.Close(sound: false);
+            }
+            finally { WindowSnap.EndInject(); }
+        });
+
         // The server has the item panel disabled, and examines an item for the player itself.
         using (var engine = new FakeDisabledPanels())
             UiHost.Alone(() =>

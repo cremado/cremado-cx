@@ -18,7 +18,7 @@ internal struct RustAlloySsrArm
     private byte _pad0, _pad1, _pad2;
 }
 
-/// <summary>One frame of the reflections, matching <c>cx_alloy::ssr::SsrFrame</c> (280 bytes).</summary>
+/// <summary>One frame of the reflections, matching <c>cx_alloy::ssr::SsrFrame</c> (304 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RustAlloySsrFrame
 {
@@ -44,6 +44,9 @@ internal struct RustAlloySsrFrame
     public float PlZ;
     public byte PlOn, LastTry;
     private byte _pad0, _pad1;
+    /// <summary><c>weather.puddlelayer</c>: the sky a water film mirrors with no probe (<c>SceneFog.FilmSky</c>), at the
+    /// horizon and overhead.</summary>
+    public Vector3 WxSky, WxSkyUp;
 }
 
 /// <summary>What a reflections call answers, matching <c>cx_alloy::ssr::SsrOut</c> (52 bytes).</summary>

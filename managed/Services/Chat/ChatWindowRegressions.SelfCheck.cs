@@ -18,6 +18,9 @@ internal static class ChatWindowRegressions
         var atlas = Atlas();
         LoneTab(check, atlas);
         foreach (bool bar in new[] { false, true }) TellToLoneTab(check, atlas, bar);
+        LineKeepsItsWay(check);
+        ChannelWordAlone(check);
+        OldPortrait(check);
 
         // Given the typing bar is open in Main
         // When the player clicks a tab in a second window that can send on Party
@@ -328,6 +331,7 @@ internal static class ChatWindowRegressions
             bool prevInGame = GameGate.InGame, prevFade = GameGate.ScreenFade, prevTyping = ChatService.IsTyping;
             bool prevFocused = UiInputService.SetAppFocusedForCheck(true);
             int prevTabMode = ChatKnobs.Tab.V;
+            bool prevDrafts = ChatKnobs.Drafts.V;
             ChatLayout? prevLayout = ChatService.UseLayout(null);
             try
             {
@@ -379,10 +383,72 @@ internal static class ChatWindowRegressions
                     bool takenUnfocused = UiHost.DispatchKey(0x09, 0); // SDLK_TAB
                     check.Expect(opened3 && !takenUnfocused && !ChatService.IsTyping && win.SendChannel == Channel.Talk,
                         $"Tab while window is unfocused closes chat without cycling channel: opened={opened3} taken={takenUnfocused} typing={ChatService.IsTyping} ch={win.SendChannel}");
+
+                    // 5b (fork). A fade to black in the middle of a line: the next letter is the
+                    // line's, not a key of the game's, and the line closes once nothing was typed for two seconds.
+                    UiInputService.SetAppFocusedForCheck(true);
+                    ChatService.Open();
+                    bool opened4 = ChatService.IsTyping;
+                    GameGate.ScreenFade = true;
+                    bool takenMid = UiHost.DispatchKey(0x61, 0); // SDLK_a
+                    string? mid = ChatService.UnusableTypingReason(win);
+                    check.Expect(opened4 && takenMid && ChatService.IsTyping && mid == null,
+                        $"a letter typed as the screen fades goes to the line: opened={opened4} taken={takenMid} typing={ChatService.IsTyping} ({mid ?? "stays open"})");
+                    check.Expect(!UiHost.DispatchMouseButton(true, 1, 100, 100), "a press on the chat under a fade is taken by the line's window");
+                    ChatService.AgeTypingForCheck(ChatService.MidLineMs);
+                    bool takenLate = UiHost.DispatchKey(0x61, 0); // SDLK_a
+                    check.Expect(!takenLate && ChatService.UnusableTypingReason(win) != null, $"a covered line left alone for two seconds stays open: taken={takenLate}");
+                    GameGate.ScreenFade = false;
+                    ChatService.CloseChat(false);
+
+                    // 5c (fork). A server window lies over the box as Enter is pressed: the line opens, its box over the server's window and
+                    // the letters its own, it stays there however long the typist thinks, and it goes back under as the line closes.
+                    ChatService.CoveredForCheck = true;
+                    try
+                    {
+                        ChatService.Open();
+                        bool opened5 = ChatService.IsTyping, lifted = win.OnTop && !win.AboveNui;
+                        bool taken5 = UiHost.DispatchKey(0x61, 0); // SDLK_a
+                        ChatService.AgeTypingForCheck(ChatService.MidLineMs);
+                        ChatService.LiftTyping();   // the next frame's
+                        string? thinking = ChatService.UnusableTypingReason(win);
+                        ChatService.CloseChat(false);
+                        check.Expect(opened5 && lifted && taken5 && thinking == null && !win.OnTop,
+                            $"a line opens on top of the server window that covers it: opened={opened5} lifted={lifted} taken={taken5} ({thinking ?? "stays open"}) after={win.OnTop}");
+                        ChatService.CoveredForCheck = false;
+                        ChatService.Open();
+                        bool under = !win.OnTop;
+                        ChatService.CoveredForCheck = true;
+                        ChatService.LiftTyping();
+                        check.Expect(under && win.OnTop && ChatService.IsTyping, $"a server window that comes while a line is open lifts it: under={under} over={win.OnTop} typing={ChatService.IsTyping}");
+                        ChatService.CloseChat(false);
+                    }
+                    finally { ChatService.CoveredForCheck = null; }
+
+                    // 6. With drafts off, a line the lost focus cut off comes back, once, the next time typing opens on its
+                    // tab; a line opened for a command leaves it waiting; Esc keeps nothing.
+                    ChatKnobs.Drafts.SetTransient(false);
+                    UiInputService.SetAppFocusedForCheck(true);
+                    ChatService.Open();
+                    ChatService.Edit.Load("*counts the");
+                    UiInputService.OnWindowEvent(UiInputService.SdlWindowFocusLost);
+                    string closed = ChatService.Edit.Text;
+                    ChatService.Open(draft: false);
+                    string command = ChatService.Edit.Text;
+                    ChatService.CloseChat(false);
+                    ChatService.Open();
+                    string back = ChatService.Edit.Text;
+                    ChatService.CloseChat(false);   // what Esc does
+                    ChatService.Open();
+                    string afterEsc = ChatService.Edit.Text;
+                    ChatService.CloseChat(false);
+                    check.Expect(closed == "" && command == "" && back == "*counts the" && afterEsc == "",
+                        $"drafts off: a line cut off by a lost focus comes back once, Esc drops it: closed '{closed}' command '{command}' back '{back}' after Esc '{afterEsc}'");
                 });
             }
             finally
             {
+                ChatKnobs.Drafts.SetTransient(prevDrafts);
                 ChatService.IsTyping = prevTyping;
                 GameGate.InGame = prevInGame;
                 GameGate.ScreenFade = prevFade;
@@ -426,7 +492,7 @@ internal static class ChatWindowRegressions
     }
 
     /// <summary>A window with one tab has no tab row: the text starts at its top, its gear sits on a backdrop over the text,
-    /// its body moves it, and a tell window shows its name beside the gear. Oracle: a 400 x 300 window at 500,500 with an
+    /// the 28 px strip at its top moves it, and a tell window shows its name beside the gear. Oracle: a 400 x 300 window at 500,500 with an
     /// 8 px scrollbar gutter, the 22 px gear 3 px clear of it and of the frame's 3 px top edge.</summary>
     private static void LoneTab(Checker check, GlyphAtlas atlas)
     {
@@ -449,18 +515,21 @@ internal static class ChatWindowRegressions
         check.Expect(!win.OverGear(878, 514) && win.OverGear(878, 542), "with the typing bar on top the gear sits under it");
         win.FooterVisible = win.InputOnTop = false;
 
-        // When the player presses the text, moves 3 px and lets go, then presses and drags 40 px
-        // Then the click leaves the window alone and the drag moves it, unless it is locked
+        // When the player presses the top strip, moves 3 px and lets go, then presses and drags 40 px
+        // Then the click leaves the window alone and the drag moves it, unless it is locked; the text under the strip is the game's
         WindowSnap.Inject(System.Array.Empty<NuiSnapRect>());
         try
         {
-            void Drag(int dx) { win.MouseDown(700, 650); win.MouseMove(700 + dx, 650); win.MouseUp(700 + dx, 650); }
+            void Drag(int dx, int y = 515) { win.MouseDown(700, y); win.MouseMove(700 + dx, y); win.MouseUp(700 + dx, y); }
             Drag(3);
-            check.Expect(win.X == 500f, "a click on the text does not nudge the window");
+            check.Expect(win.X == 500f, "a click on the top strip does not nudge the window");
+            bool taken = win.MouseDown(700, 650) | win.MouseUp(700, 650);
+            Drag(40, 650);
+            check.Expect(!taken && win.X == 500f, "a press on the text is the game's, and a drag of it moves nothing");
             win.Locked = true; Drag(40);
-            check.Expect(win.X == 500f, "a locked window's text does not move it");
+            check.Expect(win.X == 500f, "a locked window's top strip does not move it");
             win.Locked = false; Drag(40);
-            check.Expect(win.X > 500f && win.Y == 500f && win.W == 400f, $"a drag of the text moves the window ({win.X},{win.Y})");
+            check.Expect(win.X > 500f && win.Y == 500f && win.W == 400f, $"a drag of the top strip moves the window ({win.X},{win.Y})");
             win.X = 500f; win.Y = 500f;
         }
         finally { WindowSnap.EndInject(); }
@@ -551,6 +620,152 @@ internal static class ChatWindowRegressions
             ChatKnobs.StretchTop.V = savedBar;
             ChatService.UseLayout(wasLayout);
             ChatService.UsePlayerResolver(wasRoster);
+        }
+    }
+
+    /// <summary>A line cut off half-typed, or parked as a draft, comes back on the channel it was typed on, whatever was
+    /// selected meanwhile; a cut-off one never outlives its session. Through the chat's own open, close and focus loss.</summary>
+    private static void LineKeepsItsWay(Checker check)
+    {
+        ChatWindow win = Lone(new Tab("All", 0xffffffff));
+        var layout = new ChatLayout(win);
+        var roster = new TellTarget.FakeRoster();
+        roster.Add(42u, player: "moll_acct", character: "Moll");
+        Live(layout, roster, () =>
+        {
+            void Type(Channel on, string line) { win.SendChannel = on; ChatService.Open(); ChatService.Edit.Load(line); }
+            void Cut(Channel on, string line) { Type(on, line); UiInputService.OnWindowEvent(UiInputService.SdlWindowFocusLost); }
+            string Reopened() { ChatService.Open(); string line = ChatService.Edit.Text; ChatService.CloseChat(false); return line; }
+
+            // Given half a whisper cut off by a lost focus, with drafts off
+            // When Shout is selected before typing opens again, or a new session starts
+            // Then it comes back as a whisper with Shout still selected, and after the new session not at all
+            ChatKnobs.Drafts.SetTransient(false);
+            Cut(Channel.Whisper, "*leans in");
+            string same = Reopened();
+            Cut(Channel.Whisper, "*leans in");
+            win.SendChannel = Channel.Shout;
+            string louder = Reopened();
+            Channel selected = win.SendChannel;
+            check.Expect(same == "*leans in" && louder == "/w *leans in" && selected == Channel.Shout,
+                         $"a cut-off whisper comes back as a whisper: '{same}', with Shout selected '{louder}' on {selected}");
+            Cut(Channel.Whisper, "*leans in");
+            ChatService.ResetLayoutForSession(layout);
+            string next = Reopened();
+            check.Expect(next == "" && win.SendChannel == Channel.Talk, $"a new session drops a cut-off line: '{next}' on {win.SendChannel}");
+
+            // Given half a tell to Moll cut off
+            // When she logs out and another Moll logs in
+            // Then the line is addressed to the first by her account, which reaches nobody
+            Cut(Channel.Talk, "/t \"Moll\" meet me");
+            roster.Remove(42u);
+            roster.Add(43u, player: "other_acct", character: "Moll");
+            string tell = Reopened();
+            check.Expect(tell == "/tp \"moll_acct\" meet me", $"a cut-off tell never goes to a namesake: '{tell}'");
+
+            // Given half a whisper parked by Esc, with drafts on
+            // When a new session starts, on Talk
+            // Then the draft comes back as a whisper
+            ChatKnobs.Drafts.SetTransient(true);
+            Type(Channel.Whisper, "*leans in");
+            ChatService.CloseChat(false);
+            ChatService.ResetLayoutForSession(layout);
+            string draft = Reopened();
+            check.Expect(draft == "/w *leans in" && win.SendChannel == Channel.Talk, $"a draft keeps its channel over a new session: '{draft}' with {win.SendChannel} selected");
+        });
+    }
+
+    /// <summary>A channel word with only spaces after it picks its channel and sends nothing: a send on a channel that does not
+    /// stay selected, as none but Talk does here, would leave the window on Talk.</summary>
+    private static void ChannelWordAlone(Checker check)
+    {
+        static void Submit(string line) { ChatService.Open(draft: false); ChatService.Edit.Load(line); ChatService.CloseChat(true); }
+
+        // Given a tab that shows every channel
+        // When the player sends /dm and a space, then the bare /dm
+        // Then the first only selects DM, and the second goes out
+        ChatWindow all = Lone(new Tab("All", 0xffffffff));
+        Live(new ChatLayout(all), null, () =>
+        {
+            int lines = ChatService.LineCount;
+            Submit("/dm ");
+            check.Expect(all.SendChannel == Channel.DM && ChatService.LineCount == lines, $"/dm and a space select DM and send nothing: {all.SendChannel}");
+            Submit("/dm");
+            check.Expect(all.SendChannel == Channel.Talk, $"a bare /dm goes out: {all.SendChannel}");
+        });
+
+        // Given a tab that shows Talk and Whisper only, on Whisper
+        // When the player sends /dm and a space
+        // Then it stays on Whisper instead of falling to Talk, and chat says why
+        ChatWindow near = Lone(new Tab("Near", 0x009));
+        Live(new ChatLayout(near), null, () =>
+        {
+            near.SendChannel = Channel.Whisper;
+            int lines = ChatService.LineCount;
+            Submit("/dm ");
+            check.Expect(near.SendChannel == Channel.Whisper && ChatService.LineCount == lines + 1, $"a tab that shows no DM keeps its channel: {near.SendChannel}, {ChatService.LineCount - lines} line(s) said");
+        });
+    }
+
+    /// <summary>A click on the portrait of an old line, on a server that shows a code for every account: a tell by the
+    /// character's name while its sender alone bears it, by their code once a second player does, and only a word in chat
+    /// once the sender is gone, though one player still bears the name.</summary>
+    private static void OldPortrait(Checker check)
+    {
+        var roster = new TellTarget.FakeRoster { Local = 1u };
+        roster.Add(1u, player: "Co17Up0", character: "Me");
+        roster.Add(42u, player: "vZJ2G8o", character: "Moll");
+        ChatWindow win = Lone(new Tab("All", 0xffffffff));
+        Live(new ChatLayout(win), roster, () =>
+        {
+            string Click()
+            {
+                win.PortraitHits = new[] { new PortraitHit(510f, 600f, 20f, 31f, 42u, "vZJ2G8o", Ts: System.DateTime.UtcNow, Account: "vZJ2G8o", Character: "Moll") };
+                ChatService.OnMouseButton(true, UiInputService.SdlButtonLeft, 515, 610);
+                string prompt = ChatService.IsTyping ? ChatService.Edit.Text : "no prompt";
+                if (ChatService.IsTyping) ChatService.CloseChat(false);
+                return prompt;
+            }
+            int lines = ChatService.LineCount;
+            string alone = Click();
+            roster.Add(57u, player: "ZYdwfxn", character: "Moll");
+            string shared = Click();
+            check.Expect(alone == "/t \"Moll\" " && shared == "/tp \"vZJ2G8o\" " && ChatService.LineCount == lines,
+                         $"a line's sender is told by name while they alone bear it, then by code: '{alone}', '{shared}'");
+            roster.Remove(42u);
+            string gone = Click();
+            check.Expect(gone == "no prompt" && ChatService.LineCount == lines + 1,
+                         $"once they log out no tell starts, not even to the one Moll left, and chat says so: '{gone}', {ChatService.LineCount - lines} line(s) said");
+        });
+    }
+
+    /// <summary>Run <paramref name="body"/> with the chat live on <paramref name="layout"/> and <paramref name="roster"/>, in a
+    /// module and in focus, then put back what it was on; the lines it said go with it.</summary>
+    private static void Live(ChatLayout layout, IPlayerResolver? roster, System.Action body)
+    {
+        bool inGame = GameGate.InGame, inModule = GameGate.InModule, fade = GameGate.ScreenFade, typing = ChatService.IsTyping, drafts = ChatKnobs.Drafts.V;
+        var history = ChatService.Edit.History;
+        string text = ChatService.Edit.Text;
+        bool focused = UiInputService.SetAppFocusedForCheck(true);
+        ChatLayout? wasLayout = ChatService.UseLayout(layout);
+        IPlayerResolver? wasRoster = ChatService.UsePlayerResolver(roster);
+        try
+        {
+            GameGate.InGame = GameGate.InModule = true;
+            GameGate.ScreenFade = ChatService.IsTyping = false;
+            UiHost.Alone(() => { _ = ChatService.NewSurfaces(); body(); });
+        }
+        finally
+        {
+            ChatService.DropLines();
+            ChatKnobs.Drafts.SetTransient(drafts);
+            ChatService.IsTyping = typing;
+            GameGate.InGame = inGame; GameGate.InModule = inModule; GameGate.ScreenFade = fade;
+            UiInputService.SetAppFocusedForCheck(focused);
+            ChatService.UseLayout(wasLayout);
+            ChatService.UsePlayerResolver(wasRoster);
+            ChatService.Edit.LoadHistory(history);
+            ChatService.Edit.Load(text);
         }
     }
 

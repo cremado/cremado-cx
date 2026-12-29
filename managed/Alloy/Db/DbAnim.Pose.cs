@@ -28,15 +28,15 @@ public static unsafe partial class DbAnim
     /// <inheritdoc cref="CtlPosition"/>
     private const int CtlSelfIllum = Ctl.SelfIllumColor, CtlAlpha = Ctl.Alpha;
 
-    /// <summary><see cref="SceneDb.PartLitAnim"/>'s three column bits, and <see cref="LitKeyed"/>: a light track
-    /// with more than one key has driven the part, so its value never settles -- the bake's
-    /// <see cref="CX.Alloy.LightmapBake.AnimationDrives"/> test.</summary>
-    internal const byte LitColour = 1, LitRadius = 2, LitMul = 4, LitKeyed = 8;
+    /// <summary><see cref="SceneDb.PartLitAnim"/>'s column bits, and <see cref="LitKeyed"/>: a colour, radius or
+    /// multiplier track with more than one key has driven the part, so its value never settles -- the bake's
+    /// <see cref="CX.Alloy.LightmapBake.AnimationDrives"/> test. The vertical displacement lights nothing, so never keys it.</summary>
+    internal const byte LitColour = 1, LitRadius = 2, LitMul = 4, LitKeyed = 8, LitVdisp = 16;
 
     private static int _litWrites;
 
-    /// <summary>Light tracks with no DB column (shadow radius, vertical displacement), sampled by nobody.
-    /// Named in the period line so "that light does not flicker right" has a line to check.</summary>
+    /// <summary>Light tracks with no DB column (shadow radius, and any id no light column answers to), sampled by
+    /// nobody. Named in the period line so "that light does not flicker right" has a line to check.</summary>
     private static int _litUncarried;
 
     /// <summary>The light terms the feed reads for part <paramref name="p"/>: the animated column once an
@@ -56,6 +56,17 @@ public static unsafe partial class DbAnim
     public static float LitMul1(int p, float rest)
         => (uint)p < (uint)SceneDb.MaxParts && (SceneDb.PartLitAnim[p] & LitMul) != 0
             ? SceneDb.PartLitMul[p] : rest;
+
+    /// <summary>Per part, a light's animated vertical displacement: a value only where <see cref="SceneDb.PartLitAnim"/> says
+    /// <see cref="LitVdisp"/>, which a new tenant starts without. Kept here: only the light feed reads it.</summary>
+    private sealed class LitLiftState { public readonly float[] At = new float[SceneDb.MaxParts]; }
+    private static readonly LitLiftState _litLift = new();
+
+    /// <summary>The vertical displacement <c>DbInputs.Light</c> reads for part <paramref name="p"/>, under the same rule:
+    /// the animated column once written, the rest key until then. Stock reads it only for its shadows.</summary>
+    public static float LitVdisp1(int p, float rest)
+        => (uint)p < (uint)SceneDb.MaxParts && (SceneDb.PartLitAnim[p] & LitVdisp) != 0
+            ? _litLift.At[p] : rest;
 
     /// <summary>Does light part <paramref name="p"/> keep moving: a multi-key colour, radius or multiplier track
     /// on its model node, or on an animation that has posed it. A single-key track settles and is not motion. The
@@ -110,12 +121,22 @@ public static unsafe partial class DbAnim
     /// so it is collected with it when the model cache evicts the model.</summary>
     private static readonly ConditionalWeakTable<ModelCache.AnimBinding, int[]> _inverse = new();
 
+    /// <summary>The binding's inverse map: kept on the binding itself with <c>anim.piecebind</c> on, in
+    /// <see cref="_inverse"/> with it off. Both are <see cref="BuildInverse"/>'s map.</summary>
     private static int[] Inverse(ModelCache.AnimBinding b)
     {
+        if (_cuts.Pieces) return b.NodeInverse ??= BuildInverse(b);
         if (_inverse.TryGetValue(b, out int[]? inv)) return inv;
-        inv = new int[b.Model.Nodes.Length];
-        RustHost.P18DbAnimBuildInverse(b.Node, inv);
+        inv = BuildInverse(b);
         _inverse.Add(b, inv);
+        return inv;
+    }
+
+    /// <summary>Model node index to the animation node that drives it, or -1.</summary>
+    private static int[] BuildInverse(ModelCache.AnimBinding b)
+    {
+        int[] inv = new int[b.Model.Nodes.Length];
+        RustHost.P18DbAnimBuildInverse(b.Node, inv);
         return inv;
     }
 
@@ -152,7 +173,7 @@ public static unsafe partial class DbAnim
         }
         if (xform) Moved(i);
         if (wrote || (_flags[i] & ObjAnim.PoseOwed) != 0)
-            wrote |= PoseComposition(model, inv, anim, obj, t, scale, w);
+            wrote |= PoseComposition(model, bind, inv, anim, obj, t, scale, w);
         return wrote;
     }
 
@@ -239,22 +260,26 @@ public static unsafe partial class DbAnim
         return m;
     }
 
-    private static bool PoseComposition(ModelDef model, int[] baseInv, AnimDef anim, DbId obj, float t, float scale, float w)
+    private static bool PoseComposition(ModelDef model, ModelCache.AnimBinding baseBind, int[] baseInv, AnimDef anim, DbId obj,
+                                        float t, float scale, float w)
     {
         bool anyPiece = false;
         AnchorMap? anchorMap = null;
+        bool remembered = _cuts.Pieces;
         foreach (DbId c in SceneDb.Pieces(obj))
         {
             int ci = c.Index;
             ModelDef? cm = SceneDb.ObjModel[ci];
             int first = SceneDb.ObjPartFirst[ci], n = SceneDb.ObjPartCount[ci];
             if (cm == null || n <= 0) continue;
-            anchorMap ??= AnchorMapOf(anim);
-            int under = AnchorChild(model, baseInv, anim, anchorMap, SceneDb.ObjAttachPart[ci], cm);
-            if (under < 0) continue;
-            ModelCache.AnimBinding bind = ModelCache.BindUnder(cm, anim, under);
-            if (bind.Bound == 0) continue;
-            int[] inv = Inverse(bind);
+            int[]? inv;
+            if (remembered) inv = PieceInverse(model, baseBind, baseInv, anim, ci, cm);
+            else
+            {
+                anchorMap ??= AnchorMapOf(anim);
+                inv = PieceInverseFull(model, baseInv, anim, ci, cm, anchorMap);
+            }
+            if (inv == null) continue;
             AnimNode[] nodes = anim.Nodes;
             bool wrote = false, xform = false;
             for (int k = 0; k < n; k++)
@@ -307,6 +332,23 @@ public static unsafe partial class DbAnim
         }
         return anyPiece;
     }
+
+    /// <summary>A grafted piece's inverse map under <paramref name="anim"/>, the long way: the anchor's child by name
+    /// (through <paramref name="cache"/>, else the animation's own anchor map), the binding under it and its inverse.
+    /// Null when the piece takes no track.</summary>
+    private static int[]? PieceInverseFull(ModelDef model, int[] baseInv, AnimDef anim, int ci, ModelDef cm, AnchorMap? cache = null)
+    {
+        int under = AnchorChild(model, baseInv, anim, cache ?? AnchorMapOf(anim), SceneDb.ObjAttachPart[ci], cm);
+        if (under < 0) return null;
+        ModelCache.AnimBinding bind = ModelCache.BindUnder(cm, anim, under);
+        if (bind.Bound == 0) return null;
+        return Inverse(bind);
+    }
+
+    /// <summary><see cref="AnchorChild(ModelDef, int[], AnimDef, AnchorMap, int, ModelDef)"/> through the animation's own
+    /// anchor map, for the remembered piece bindings' misses and audits.</summary>
+    private static int AnchorChild(ModelDef model, int[] inv, AnimDef anim, int anchor, ModelDef piece)
+        => AnchorChild(model, inv, anim, AnchorMapOf(anim), anchor, piece);
 
     /// <summary>The animation node a grafted piece's root pairs with: the child of the anchor part's animation
     /// node that carries the root's name, or -1. A piece grafted onto the base model's ROOT keeps the old
@@ -445,9 +487,27 @@ public static unsafe partial class DbAnim
                         }
                         return true;
                     }
-                    // A light's other two tracks (shadowRadius 96, verticalDisplacement 100) have no DB
-                    // consumer. Counted rather than handed to the emitter sink: a block there is keyed by
-                    // PART, and spending the sink's 256 on lights nothing reads would refuse a real emitter.
+                    case Ctl.LightVerticalDisplacement:
+                    {
+                        // the shadow origin's lift: it lights nothing, so it never sets LitKeyed
+                        byte prevFlags = SceneDb.PartLitAnim[p];
+                        byte nextFlags = (byte)(prevFlags | LitVdisp);
+                        float was = (prevFlags & LitVdisp) != 0 ? _litLift.At[p] : Rest1(p, Ctl.LightVerticalDisplacement, 0f);
+                        float v = SampleFloat(c, t);
+                        float now = RustHost.P18DbAnimBlendScalar(was, v, w);
+                        if (nextFlags == prevFlags && now == was) return false;
+                        SceneDb.PartLitAnim[p] = nextFlags;
+                        _litLift.At[p] = now;
+                        if (now != was)
+                        {
+                            SceneDb.Parts.Mark(p, Dirty.Material);
+                            _litWrites++;
+                        }
+                        return true;
+                    }
+                    // shadowRadius (96) has no DB consumer: a cube stays at the light's full reach. Counted rather than
+                    // handed to the emitter sink: a block there is keyed by PART, and spending the sink's 256 on lights
+                    // nothing reads would refuse a real emitter.
                     default:
                         _litUncarried++;
                         return false;

@@ -267,4 +267,126 @@ mod tests {
         reset_all();
         assert!((get_hitch_ms() - INIT_HITCH_MS).abs() < 1e-4);
     }
+
+    #[test]
+    fn snapshot_layout_is_pinned() {
+        use core::mem::{offset_of, size_of};
+        // 82 zones x 2 rows and 28 events: upstream's 80 / 25 plus the fork's 2 zones and 3 events.
+        assert_eq!(offset_of!(FrameZonesSnapshot, worst), 164 * 8);
+        assert_eq!(offset_of!(FrameZonesSnapshot, ev_sum), 4 * 164 * 8);
+        assert_eq!(offset_of!(FrameZonesSnapshot, ev_hitch), 4 * 164 * 8 + 28 * 8);
+        assert_eq!(offset_of!(FrameZonesSnapshot, dt_sum), 4 * 164 * 8 + 2 * 28 * 8);
+        assert_eq!(offset_of!(FrameZonesSnapshot, blame), 5744);
+        assert_eq!(offset_of!(FrameZonesSnapshot, hitch_ms), 5808);
+        assert_eq!(size_of::<FrameZonesSnapshot>(), 5816);
+    }
+
+    /// The managed side of these tables, read from the C# sources this crate is built beside: a count or an
+    /// ordinal that drifts on one side only would drop zones, misfile them, or copy past `FzSnapshotData`.
+    const CS_FRAME_ZONES: &str = include_str!("../../../../managed/Framework/FrameZones.cs");
+    const CS_PHASE12: &str = include_str!("../../../../managed/Framework/RustHost.Phase12.cs");
+
+    /// The members of `public enum <name>` in C# source, in order (comment lines skipped).
+    fn cs_enum<'a>(src: &'a str, name: &str) -> Vec<&'a str> {
+        let header = format!("public enum {name}");
+        let at = src.find(&header).unwrap_or_else(|| panic!("no `{header}` in the C# source"));
+        let body = &src[at + header.len()..];
+        let open = body.find('{').expect("the enum's body");
+        let mut out = Vec::new();
+        for line in body[open + 1..].lines() {
+            let t = line.trim();
+            if t.starts_with('}') {
+                break;
+            }
+            if t.is_empty() || t.starts_with("//") {
+                continue;
+            }
+            let code = t.split("//").next().unwrap_or("");
+            out.extend(code.split(',').map(str::trim).filter(|n| !n.is_empty()));
+        }
+        out
+    }
+
+    fn ordinal(members: &[&str], name: &str) -> usize {
+        members.iter().position(|m| *m == name).unwrap_or_else(|| panic!("C# enum has no `{name}`"))
+    }
+
+    /// `[InlineArray(n)] internal struct <name>` in C# source: `n`.
+    fn cs_inline_array(src: &str, name: &str) -> usize {
+        let decl = format!("internal struct {name}");
+        let at = src.find(&decl).unwrap_or_else(|| panic!("no `{decl}` in the C# source"));
+        let attr = src[..at].rfind("[InlineArray(").expect("an InlineArray attribute") + "[InlineArray(".len();
+        let close = src[attr..].find(')').expect("the attribute's close") + attr;
+        src[attr..close].trim().parse().expect("a literal length")
+    }
+
+    #[test]
+    fn counts_and_ordinals_match_the_managed_side() {
+        use cx_core::framework::frame_zones::{EV_ENROLL, NESTED_IDX, ZONE_ENROLL, ZONE_NET, ZONE_PACE, ZONE_PRESENT, ZONE_UI};
+        use cx_core::perf::cores as pc;
+
+        let zones = cs_enum(CS_FRAME_ZONES, "Zone");
+        let evs = cs_enum(CS_FRAME_ZONES, "Ev");
+        assert_eq!(ordinal(&zones, "Count"), ZONE_COUNT, "Zone.Count vs ZONE_COUNT");
+        assert_eq!(ordinal(&evs, "Count"), EV_COUNT, "Ev.Count vs EV_COUNT");
+        assert_eq!(zones[ZONE_COUNT - 2..ZONE_COUNT], ["ArenaDrain", "ArenaUpload"]);
+        assert_eq!(evs[EV_COUNT - 3..EV_COUNT], ["ArenaKiB", "GlowDraws", "GlowGroups"]);
+
+        for (name, rust) in [
+            ("Enroll", ZONE_ENROLL), ("Ui", ZONE_UI), ("Present", ZONE_PRESENT), ("Net", ZONE_NET),
+            ("Pace", ZONE_PACE), ("Nested", NESTED_IDX),
+            ("Shadow", pc::ZONE_SHADOW), ("Shim", pc::ZONE_SHIM), ("Alloy", pc::ZONE_ALLOY), ("Res", pc::ZONE_RES),
+            ("Ai", pc::ZONE_AI), ("Gui", pc::ZONE_GUI), ("Seam", pc::ZONE_SEAM), ("Demand", pc::ZONE_DEMAND),
+            ("DemDds", pc::ZONE_DEM_DDS), ("DemTga", pc::ZONE_DEM_TGA), ("DemPlt", pc::ZONE_DEM_PLT),
+            ("DemMdl", pc::ZONE_DEM_MDL), ("DemOther", pc::ZONE_DEM_OTHER), ("Image", pc::ZONE_IMAGE),
+            ("TexRead", pc::ZONE_TEX_READ), ("TexDecode", pc::ZONE_TEX_DECODE), ("Bsp", pc::ZONE_BSP),
+            ("Buckets", pc::ZONE_BUCKETS), ("Bcn", pc::ZONE_BCN),
+        ] {
+            assert_eq!(ordinal(&zones, name), rust, "FrameZones.Zone.{name}");
+        }
+        for (name, rust) in [
+            ("Enroll", EV_ENROLL), ("Demands", pc::EV_DEMANDS), ("DdsDemands", pc::EV_DDS_DEMANDS),
+            ("TgaDemands", pc::EV_TGA_DEMANDS), ("PltDemands", pc::EV_PLT_DEMANDS), ("MdlDemands", pc::EV_MDL_DEMANDS),
+        ] {
+            assert_eq!(ordinal(&evs, name), rust, "FrameZones.Ev.{name}");
+        }
+
+        assert_eq!(cs_inline_array(CS_PHASE12, "FzZoneArray"), TOTAL_ZONES, "FzZoneArray vs ROWS * ZONE_COUNT");
+        assert_eq!(cs_inline_array(CS_PHASE12, "FzEvArray"), EV_COUNT, "FzEvArray vs EV_COUNT");
+        assert_eq!(cs_inline_array(CS_PHASE12, "FzBlameArray"), BLAME_LEN, "FzBlameArray vs BLAME_LEN");
+    }
+
+    #[test]
+    fn managed_snapshot_struct_matches_this_one() {
+        // FzSnapshotData's fields in order, sized and aligned as the sequential C# layout lays them out.
+        let decl = "internal struct FzSnapshotData";
+        let at = CS_PHASE12.find(decl).expect("FzSnapshotData");
+        let body = &CS_PHASE12[at..];
+        let body = &body[body.find('{').unwrap() + 1..body.find('}').unwrap()];
+        let mut kinds = Vec::new();
+        let (mut off, mut align_max) = (0usize, 1usize);
+        for line in body.lines().map(str::trim).filter(|l| l.starts_with("public ")) {
+            let ty = line.split_whitespace().nth(1).expect("a field type");
+            let (size, align) = match ty {
+                "FzZoneArray" => (cs_inline_array(CS_PHASE12, ty) * 8, 8),
+                "FzEvArray" => (cs_inline_array(CS_PHASE12, ty) * 8, 8),
+                "FzBlameArray" => (cs_inline_array(CS_PHASE12, ty) * 4, 4),
+                "long" => (8, 8),
+                "int" | "float" => (4, 4),
+                other => panic!("FzSnapshotData field of unexpected type `{other}`"),
+            };
+            off = off.next_multiple_of(align) + size;
+            align_max = align_max.max(align);
+            kinds.push(ty);
+        }
+        assert_eq!(
+            kinds,
+            [
+                "FzZoneArray", "FzZoneArray", "FzZoneArray", "FzZoneArray", "FzEvArray", "FzEvArray", "long", "long",
+                "long", "long", "long", "long", "FzBlameArray", "int", "int", "int", "float",
+            ],
+            "FzSnapshotData's field order vs FrameZonesSnapshot's"
+        );
+        assert_eq!(off.next_multiple_of(align_max), core::mem::size_of::<FrameZonesSnapshot>());
+    }
 }

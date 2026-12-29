@@ -156,6 +156,24 @@ internal static unsafe partial class TexRegistry
             TexDecode.Free(got, made.PxLen);
         }
 
+        // Fork (#474): a head's eye layers win their block. Three skin texels and one tattoo-1 texel at 40: the
+        // majority gives skin, the eye keep gives the eye at its own intensity; only head resrefs ask for it.
+        byte[] eye = Plt(2, 2, 10, false, 200, 0, 40, 8, 210, 0, 220, 0);
+        bool plainMade = PltImage.Decode(eye, out TexDecode.Picture plainEye, out string? pe);
+        bool keptMade = PltImage.Decode(eye, out TexDecode.Picture keptEye, out string? ke, TexDecode.Ask.Eyes);
+        Expect(plainMade && keptMade, $"the eye-keep 2x2 was refused: {pe ?? ke}");
+        if (plainMade && keptMade)
+        {
+            Expect(plainEye.Px[8] == 210 && plainEye.Px[9] == 0, $"the plain chain gave ({plainEye.Px[8]}, {plainEye.Px[9]}), not (210, 0)");
+            Expect(keptEye.Px[8] == 40 && keptEye.Px[9] == 8, $"the eye-keep chain gave ({keptEye.Px[8]}, {keptEye.Px[9]}), not (40, 8)");
+        }
+        TexDecode.Free(plainEye.Px, plainEye.PxLen);
+        TexDecode.Free(keptEye.Px, keptEye.PxLen);
+        TexDecode.Ask headKeep = Renderer.PltEyes.Boot ? TexDecode.Ask.Eyes : TexDecode.Ask.None;
+        Expect(PltImage.KeepLayersFor("pmd0_head351") == headKeep && PltImage.KeepLayersFor("PFH0_HEAD001") == headKeep
+               && PltImage.KeepLayersFor("pmh0_chest004") == TexDecode.Ask.None,
+            "the eye keep is not asked for head PLTs alone");
+
         // The same pairs, RLE: a control byte's low seven bits are COUNT-1, its top bit means "repeat the
         // next byte". Four literals, a one-run, two literals, a one-run.
         byte[] packed = Plt(2, 2, 10, true, 0x03, 10, 0, 20, 1, 0x80, 30, 0x01, 0, 40, 0x80, 0);
@@ -539,6 +557,28 @@ internal static unsafe partial class TexRegistry
             FreeData(jCut);
         }
         finally { Renderer.Bcn.Boot = bcnBoot; }
+        // 4c (fork): a relief map goes up at the size its file holds under alloy.wholemaps, and from its first level within 1024 without
+        // it. A 2048x4 BC5 of twelve levels: 512 + 256 + ... + 1 + 1 + 1 blocks of 16 bytes.
+        bool wholeBoot = Renderer.WholeMaps.Boot;
+        try
+        {
+            byte[] relief = new byte[128 + 1025 * 16];
+            "DDS "u8.CopyTo(relief);
+            BinaryPrimitives.WriteUInt32LittleEndian(relief.AsSpan(12), 4);
+            BinaryPrimitives.WriteUInt32LittleEndian(relief.AsSpan(16), 2048);
+            BinaryPrimitives.WriteUInt32LittleEndian(relief.AsSpan(28), 12);
+            "ATI2"u8.CopyTo(relief.AsSpan(84));
+            foreach (bool whole in (bool[])[true, false])
+            {
+                Renderer.WholeMaps.Boot = whole;
+                var jr = new Job { Kind = TexKind.Plain, Resref = "cx_test_wall_n", Mip = true };
+                Decode(jr, relief);
+                Expect(jr.Why == null && jr.Compressed && jr.W == (whole ? 2048 : 1024) && jr.Levels == (whole ? 12 : 11),
+                    $"a 2048 relief map went up {jr.W} wide in {jr.Levels} level(s) with alloy.wholemaps {(whole ? "on" : "off")} ({jr.Why})");
+                FreeData(jr);
+            }
+        }
+        finally { Renderer.WholeMaps.Boot = wholeBoot; }
 
         ok &= RuntimeOverrideCheck(log);
         ok &= DeviceLossCheck(log);

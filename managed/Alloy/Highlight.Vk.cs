@@ -141,7 +141,7 @@ internal static unsafe partial class Highlight
         }
         for (int g = 0; g < groups; g++)
         {
-            if (!Outlined(_batch[g].Cls)) continue;
+            if (!Outlined(_batch[g].Cls) || AlloyRenderer.VkPairUnread(g)) continue;
             if (ShaderFeatures.OutOfPrepass(_batch[g].Feat) && !AlloyRenderer.VkMaskTwinReady(_batch[g].Feat)) continue;
             for (int j = _batch[g].Start; j < _batch[g].Start + _batch[g].Len; j++)
             {
@@ -179,7 +179,8 @@ internal static unsafe partial class Highlight
         {
             if (SceneDb.PartMerged[p] || SceneDb.PartAlpha[p] <= 0f) continue;
             int recipe = SceneDb.PartRecipe[p];
-            if (recipe < 0 || !Outlined(DrawRecipe.Cls(recipe))) continue;
+            // a mesh that only casts (hidden, its shadow on) is never drawn, so it outlines nothing
+            if (recipe < 0 || (DrawRecipe.Flags(recipe) & RecipeFlag.CastOnly) != 0 || !Outlined(DrawRecipe.Cls(recipe))) continue;
             if (SceneDb.PartTex(p, recipe, 0).IsNull) continue;
             bool enabled = true;
             for (int a = p; a >= first; a = SceneDb.PartParent[a])
@@ -288,7 +289,7 @@ internal static unsafe partial class Highlight
         int end = groups < _gBlendEnd ? groups : _gBlendEnd;
         for (int g = 0; g < end; g++)
         {
-            if (g >= _gOpaqueEnd && _batch[g].Dst != Issue.AuroraOneMinusSrcAlpha) continue;
+            if (g >= _gOpaqueEnd && _batch[g].Dst != Issue.AuroraOneMinusSrcAlpha || AlloyRenderer.VkPairUnread(g)) continue;
             if (ShaderFeatures.OutOfPrepass(_batch[g].Feat) && !AlloyRenderer.VkMaskTwinReady(_batch[g].Feat)) continue;
             for (int j = _batch[g].Start; j < _batch[g].Start + _batch[g].Len; j++)
             {

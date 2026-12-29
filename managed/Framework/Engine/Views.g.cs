@@ -92,6 +92,7 @@ global using unsafe FeedbackHitCheckHostileFn = delegate* unmanaged<nint, nint*,
 global using unsafe FeedbackHitCheckNonHostileFn = delegate* unmanaged<nint, nint*, nint, int*, int, int>;
 global using unsafe SetHitcheckIgnoreListFn = delegate* unmanaged<nint, nint, void>;
 global using unsafe SdlGetModStateFn = delegate* unmanaged<int>;
+global using unsafe SdlSetHintFn = delegate* unmanaged<byte*, byte*, int>;
 global using unsafe SdlGetKeyboardFocusFn = delegate* unmanaged<nint>;
 global using unsafe SdlShowSimpleMessageBoxFn = delegate* unmanaged<uint, byte*, byte*, nint, int>;
 global using unsafe SdlGetMouseStateFn = delegate* unmanaged<int*, int*, uint>;
@@ -479,6 +480,7 @@ global using unsafe StreamSetLoopingFn = delegate* unmanaged<nint, int, void>;
 global using unsafe SoundShutDownFn = delegate* unmanaged<nint, void>;
 global using unsafe InvSetInventoryVisibleFn = delegate* unmanaged<nint, int, int, uint, void>;
 global using unsafe InvToggleDisplayFn = delegate* unmanaged<nint, void>;
+global using unsafe InvClearInventoryFn = delegate* unmanaged<nint, void>;
 global using unsafe InvHandleInvButtonFn = delegate* unmanaged<nint, void>;
 global using unsafe InvCloseForLevelupFn = delegate* unmanaged<nint, void>;
 global using unsafe SendPossessFamiliarFn = delegate* unmanaged<nint, void>;
@@ -516,6 +518,22 @@ global using unsafe QuickButtonSetSpellFn = delegate* unmanaged<nint, long, void
 global using unsafe QuickButtonSetSlaFn = delegate* unmanaged<nint, long, void>;
 global using unsafe QuickButtonSetCommandFn = delegate* unmanaged<nint, nint, nint, void>;
 global using unsafe QuickButtonHandleLeftButtonFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarCtorFn = delegate* unmanaged<nint, nint>;
+global using unsafe QuickbarDeleteFn = delegate* unmanaged<nint, int, nint>;
+global using unsafe QuickbarSetCommandFn = delegate* unmanaged<nint, byte, nint, nint, void>;
+global using unsafe QuickbarUpdateItemsFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarRemoveItemFn = delegate* unmanaged<nint, nint, void>;
+global using unsafe QuickbarUpdateItemCountFn = delegate* unmanaged<nint, uint, void>;
+global using unsafe QuickbarUpdateFeatsFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdateModesFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdatePolymorphFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdateSpellsFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdateSlaFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdateSpontaneousFn = delegate* unmanaged<nint, byte, void>;
+global using unsafe QuickbarUpdateSummonFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdateEmotesFn = delegate* unmanaged<nint, void>;
+global using unsafe QuickbarUpdateAssociatesFn = delegate* unmanaged<nint, uint, int, void>;
+global using unsafe QuickbarUpdateAttacksFn = delegate* unmanaged<nint, void>;
 global using unsafe ItemPlayDropSoundFn = delegate* unmanaged<nint, void>;
 global using unsafe GetInventoryPanelFn = delegate* unmanaged<nint, nint>;
 global using unsafe InvboxAddItemFn = delegate* unmanaged<nint, uint, int, int, int, void>;
@@ -1919,6 +1937,17 @@ public readonly unsafe partial struct CGuiCallback(IntPtr ptr)
     public CGuiCallback this[int i] => new(Ptr + i * EngineLayout.CallbackStride);
 }
 
+/// <summary>Typed view of an engine <c>CGuiCompassPanel*</c>.</summary>
+public readonly unsafe partial struct CGuiCompassPanel(IntPtr ptr)
+{
+    /// <summary>The engine object.</summary>
+    public readonly IntPtr Ptr = ptr;
+    /// <summary>No object.</summary>
+    public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.CompassPanelView"/>
+    public CGuiViewport Viewport => new(Ptr + EngineLayout.CompassPanelView);
+}
+
 /// <summary>Typed view of an engine <c>CGuiContainer*</c>.</summary>
 public readonly unsafe partial struct CGuiContainer(IntPtr ptr)
 {
@@ -2045,6 +2074,8 @@ public readonly unsafe partial struct CGuiInGame(IntPtr ptr)
     public ref IntPtr ChatWindow => ref *(IntPtr*)(Ptr + EngineLayout.InGameGuiChatWindow);
     /// <inheritdoc cref="SymbolMap.CloseDialog"/>
     public void CloseDialog() => EngineFn.CloseDialog(Ptr);
+    /// <inheritdoc cref="EngineLayout.GuiInGameCompass"/>
+    public ref IntPtr Compass => ref *(IntPtr*)(Ptr + EngineLayout.GuiInGameCompass);
     /// <inheritdoc cref="EngineLayout.InGameGuiDialog"/>
     public ref IntPtr Dialog => ref *(IntPtr*)(Ptr + EngineLayout.InGameGuiDialog);
     /// <inheritdoc cref="EngineLayout.GuiInGameDisabledPanels"/>
@@ -2762,6 +2793,8 @@ public readonly unsafe partial struct CNWCCreature(IntPtr ptr)
     public ref int Plated => ref *(int*)(Ptr + EngineLayout.CreaturePlated);
     /// <inheritdoc cref="SymbolMap.PlayFootstep"/>
     public void PlayFootstep() => EngineFn.PlayFootstep(Ptr);
+    /// <inheritdoc cref="EngineLayout.CreaturePolymorphed"/>
+    public ref int Polymorphed => ref *(int*)(Ptr + EngineLayout.CreaturePolymorphed);
     /// <inheritdoc cref="EngineLayout.CreatureRightHandItem"/>
     public ref uint RightHandItem => ref *(uint*)(Ptr + EngineLayout.CreatureRightHandItem);
     /// <inheritdoc cref="EngineLayout.CreatureRunRate"/>
@@ -2944,6 +2977,8 @@ public readonly unsafe partial struct CNWCItem(IntPtr ptr)
     public ref byte PendingY => ref *(byte*)(Ptr + EngineLayout.ItemPendingY);
     /// <inheritdoc cref="EngineLayout.ItemPossessor"/>
     public ref uint Possessor => ref *(uint*)(Ptr + EngineLayout.ItemPossessor);
+    /// <inheritdoc cref="EngineLayout.ItemPropertyUses"/>
+    public Span<ushort> PropertyUses { [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] get => new((void*)(Ptr + EngineLayout.ItemPropertyUses), 8); }
     /// <inheritdoc cref="EngineLayout.ItemRepoX"/>
     public ref byte RepoX => ref *(byte*)(Ptr + EngineLayout.ItemRepoX);
     /// <inheritdoc cref="EngineLayout.ItemRepoY"/>
@@ -3356,6 +3391,8 @@ public readonly unsafe partial struct CNWItemProperty(IntPtr ptr)
     public readonly IntPtr Ptr = ptr;
     /// <summary>No object.</summary>
     public bool IsNull => Ptr == IntPtr.Zero;
+    /// <inheritdoc cref="EngineLayout.ItemPropertyCost"/>
+    public ref ushort CostValue => ref *(ushort*)(Ptr + EngineLayout.ItemPropertyCost);
     /// <inheritdoc cref="EngineLayout.ItemPropertyType"/>
     public ref ushort PropertyName => ref *(ushort*)(Ptr + EngineLayout.ItemPropertyType);
     /// <inheritdoc cref="EngineLayout.ItemPropertySubType"/>
@@ -3688,6 +3725,8 @@ public readonly unsafe partial struct CPanelInventory(IntPtr ptr)
     public CGuiLabel ContainerTitle => new(Ptr + EngineLayout.InvContainerTitle);
     /// <inheritdoc cref="EngineLayout.InvEquipPanel"/>
     public CPanelInvEquip EquipPanel => new(Ptr + EngineLayout.InvEquipPanel);
+    /// <inheritdoc cref="SymbolMap.InvClearInventory"/>
+    public void InvClearInventory() => EngineFn.InvClearInventory(Ptr);
     /// <inheritdoc cref="SymbolMap.InvContainerPageDown"/>
     public void InvContainerPageDown() => EngineFn.InvContainerPageDown(Ptr);
     /// <inheritdoc cref="SymbolMap.InvContainerPageUp"/>
@@ -5909,6 +5948,10 @@ public static unsafe class EngineFn
     private static bool _SdlGetModStateDone;
     /// <inheritdoc cref="SymbolMap.SdlGetModState"/>
     public static SdlGetModStateFn SdlGetModState => (SdlGetModStateFn)(_SdlGetModStateDone ? _SdlGetModState : Resolve(ref _SdlGetModState, ref _SdlGetModStateDone, SymbolMap.SdlGetModState));
+    private static IntPtr _SdlSetHint;
+    private static bool _SdlSetHintDone;
+    /// <inheritdoc cref="SymbolMap.SdlSetHint"/>
+    public static SdlSetHintFn SdlSetHint => (SdlSetHintFn)(_SdlSetHintDone ? _SdlSetHint : Resolve(ref _SdlSetHint, ref _SdlSetHintDone, SymbolMap.SdlSetHint));
     private static IntPtr _SdlGetKeyboardFocus;
     private static bool _SdlGetKeyboardFocusDone;
     /// <inheritdoc cref="SymbolMap.SdlGetKeyboardFocus"/>
@@ -7502,6 +7545,10 @@ public static unsafe class EngineFn
     private static bool _InvToggleDisplayDone;
     /// <inheritdoc cref="SymbolMap.InvToggleDisplay"/>
     public static InvToggleDisplayFn InvToggleDisplay => (InvToggleDisplayFn)(_InvToggleDisplayDone ? _InvToggleDisplay : Resolve(ref _InvToggleDisplay, ref _InvToggleDisplayDone, SymbolMap.InvToggleDisplay));
+    private static IntPtr _InvClearInventory;
+    private static bool _InvClearInventoryDone;
+    /// <inheritdoc cref="SymbolMap.InvClearInventory"/>
+    public static InvClearInventoryFn InvClearInventory => (InvClearInventoryFn)(_InvClearInventoryDone ? _InvClearInventory : Resolve(ref _InvClearInventory, ref _InvClearInventoryDone, SymbolMap.InvClearInventory));
     private static IntPtr _InvHandleInvButton;
     private static bool _InvHandleInvButtonDone;
     /// <inheritdoc cref="SymbolMap.InvHandleInvButton"/>
@@ -7650,6 +7697,70 @@ public static unsafe class EngineFn
     private static bool _QuickButtonHandleLeftButtonDone;
     /// <inheritdoc cref="SymbolMap.QuickButtonHandleLeftButton"/>
     public static QuickButtonHandleLeftButtonFn QuickButtonHandleLeftButton => (QuickButtonHandleLeftButtonFn)(_QuickButtonHandleLeftButtonDone ? _QuickButtonHandleLeftButton : Resolve(ref _QuickButtonHandleLeftButton, ref _QuickButtonHandleLeftButtonDone, SymbolMap.QuickButtonHandleLeftButton));
+    private static IntPtr _QuickbarCtor;
+    private static bool _QuickbarCtorDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarCtor"/>
+    public static QuickbarCtorFn QuickbarCtor => (QuickbarCtorFn)(_QuickbarCtorDone ? _QuickbarCtor : Resolve(ref _QuickbarCtor, ref _QuickbarCtorDone, SymbolMap.QuickbarCtor));
+    private static IntPtr _QuickbarDelete;
+    private static bool _QuickbarDeleteDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarDelete"/>
+    public static QuickbarDeleteFn QuickbarDelete => (QuickbarDeleteFn)(_QuickbarDeleteDone ? _QuickbarDelete : Resolve(ref _QuickbarDelete, ref _QuickbarDeleteDone, SymbolMap.QuickbarDelete));
+    private static IntPtr _QuickbarSetCommand;
+    private static bool _QuickbarSetCommandDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarSetCommand"/>
+    public static QuickbarSetCommandFn QuickbarSetCommand => (QuickbarSetCommandFn)(_QuickbarSetCommandDone ? _QuickbarSetCommand : Resolve(ref _QuickbarSetCommand, ref _QuickbarSetCommandDone, SymbolMap.QuickbarSetCommand));
+    private static IntPtr _QuickbarUpdateItems;
+    private static bool _QuickbarUpdateItemsDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateItems"/>
+    public static QuickbarUpdateItemsFn QuickbarUpdateItems => (QuickbarUpdateItemsFn)(_QuickbarUpdateItemsDone ? _QuickbarUpdateItems : Resolve(ref _QuickbarUpdateItems, ref _QuickbarUpdateItemsDone, SymbolMap.QuickbarUpdateItems));
+    private static IntPtr _QuickbarRemoveItem;
+    private static bool _QuickbarRemoveItemDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarRemoveItem"/>
+    public static QuickbarRemoveItemFn QuickbarRemoveItem => (QuickbarRemoveItemFn)(_QuickbarRemoveItemDone ? _QuickbarRemoveItem : Resolve(ref _QuickbarRemoveItem, ref _QuickbarRemoveItemDone, SymbolMap.QuickbarRemoveItem));
+    private static IntPtr _QuickbarUpdateItemCount;
+    private static bool _QuickbarUpdateItemCountDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateItemCount"/>
+    public static QuickbarUpdateItemCountFn QuickbarUpdateItemCount => (QuickbarUpdateItemCountFn)(_QuickbarUpdateItemCountDone ? _QuickbarUpdateItemCount : Resolve(ref _QuickbarUpdateItemCount, ref _QuickbarUpdateItemCountDone, SymbolMap.QuickbarUpdateItemCount));
+    private static IntPtr _QuickbarUpdateFeats;
+    private static bool _QuickbarUpdateFeatsDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateFeats"/>
+    public static QuickbarUpdateFeatsFn QuickbarUpdateFeats => (QuickbarUpdateFeatsFn)(_QuickbarUpdateFeatsDone ? _QuickbarUpdateFeats : Resolve(ref _QuickbarUpdateFeats, ref _QuickbarUpdateFeatsDone, SymbolMap.QuickbarUpdateFeats));
+    private static IntPtr _QuickbarUpdateModes;
+    private static bool _QuickbarUpdateModesDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateModes"/>
+    public static QuickbarUpdateModesFn QuickbarUpdateModes => (QuickbarUpdateModesFn)(_QuickbarUpdateModesDone ? _QuickbarUpdateModes : Resolve(ref _QuickbarUpdateModes, ref _QuickbarUpdateModesDone, SymbolMap.QuickbarUpdateModes));
+    private static IntPtr _QuickbarUpdatePolymorph;
+    private static bool _QuickbarUpdatePolymorphDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdatePolymorph"/>
+    public static QuickbarUpdatePolymorphFn QuickbarUpdatePolymorph => (QuickbarUpdatePolymorphFn)(_QuickbarUpdatePolymorphDone ? _QuickbarUpdatePolymorph : Resolve(ref _QuickbarUpdatePolymorph, ref _QuickbarUpdatePolymorphDone, SymbolMap.QuickbarUpdatePolymorph));
+    private static IntPtr _QuickbarUpdateSpells;
+    private static bool _QuickbarUpdateSpellsDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateSpells"/>
+    public static QuickbarUpdateSpellsFn QuickbarUpdateSpells => (QuickbarUpdateSpellsFn)(_QuickbarUpdateSpellsDone ? _QuickbarUpdateSpells : Resolve(ref _QuickbarUpdateSpells, ref _QuickbarUpdateSpellsDone, SymbolMap.QuickbarUpdateSpells));
+    private static IntPtr _QuickbarUpdateSla;
+    private static bool _QuickbarUpdateSlaDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateSla"/>
+    public static QuickbarUpdateSlaFn QuickbarUpdateSla => (QuickbarUpdateSlaFn)(_QuickbarUpdateSlaDone ? _QuickbarUpdateSla : Resolve(ref _QuickbarUpdateSla, ref _QuickbarUpdateSlaDone, SymbolMap.QuickbarUpdateSla));
+    private static IntPtr _QuickbarUpdateSpontaneous;
+    private static bool _QuickbarUpdateSpontaneousDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateSpontaneous"/>
+    public static QuickbarUpdateSpontaneousFn QuickbarUpdateSpontaneous => (QuickbarUpdateSpontaneousFn)(_QuickbarUpdateSpontaneousDone ? _QuickbarUpdateSpontaneous : Resolve(ref _QuickbarUpdateSpontaneous, ref _QuickbarUpdateSpontaneousDone, SymbolMap.QuickbarUpdateSpontaneous));
+    private static IntPtr _QuickbarUpdateSummon;
+    private static bool _QuickbarUpdateSummonDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateSummon"/>
+    public static QuickbarUpdateSummonFn QuickbarUpdateSummon => (QuickbarUpdateSummonFn)(_QuickbarUpdateSummonDone ? _QuickbarUpdateSummon : Resolve(ref _QuickbarUpdateSummon, ref _QuickbarUpdateSummonDone, SymbolMap.QuickbarUpdateSummon));
+    private static IntPtr _QuickbarUpdateEmotes;
+    private static bool _QuickbarUpdateEmotesDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateEmotes"/>
+    public static QuickbarUpdateEmotesFn QuickbarUpdateEmotes => (QuickbarUpdateEmotesFn)(_QuickbarUpdateEmotesDone ? _QuickbarUpdateEmotes : Resolve(ref _QuickbarUpdateEmotes, ref _QuickbarUpdateEmotesDone, SymbolMap.QuickbarUpdateEmotes));
+    private static IntPtr _QuickbarUpdateAssociates;
+    private static bool _QuickbarUpdateAssociatesDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateAssociates"/>
+    public static QuickbarUpdateAssociatesFn QuickbarUpdateAssociates => (QuickbarUpdateAssociatesFn)(_QuickbarUpdateAssociatesDone ? _QuickbarUpdateAssociates : Resolve(ref _QuickbarUpdateAssociates, ref _QuickbarUpdateAssociatesDone, SymbolMap.QuickbarUpdateAssociates));
+    private static IntPtr _QuickbarUpdateAttacks;
+    private static bool _QuickbarUpdateAttacksDone;
+    /// <inheritdoc cref="SymbolMap.QuickbarUpdateAttacks"/>
+    public static QuickbarUpdateAttacksFn QuickbarUpdateAttacks => (QuickbarUpdateAttacksFn)(_QuickbarUpdateAttacksDone ? _QuickbarUpdateAttacks : Resolve(ref _QuickbarUpdateAttacks, ref _QuickbarUpdateAttacksDone, SymbolMap.QuickbarUpdateAttacks));
     private static IntPtr _ItemPlayDropSound;
     private static bool _ItemPlayDropSoundDone;
     /// <inheritdoc cref="SymbolMap.ItemPlayDropSound"/>
@@ -8799,6 +8910,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.SdlGetModState"/>; returns the slot holding the next layer, or null.</summary>
     public static SdlGetModStateFn* ChainSdlGetModState(this HookService h, SdlGetModStateFn handler, int priority) =>
         (SdlGetModStateFn*)h.Chain(SymbolMap.SdlGetModState, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.SdlSetHint"/>; returns the original, or null.</summary>
+    public static SdlSetHintFn InstallSdlSetHint(this HookService h, SdlSetHintFn handler) =>
+        (SdlSetHintFn)h.Install(SymbolMap.SdlSetHint, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.SdlSetHint"/>; returns the slot holding the next layer, or null.</summary>
+    public static SdlSetHintFn* ChainSdlSetHint(this HookService h, SdlSetHintFn handler, int priority) =>
+        (SdlSetHintFn*)h.Chain(SymbolMap.SdlSetHint, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.SdlGetKeyboardFocus"/>; returns the original, or null.</summary>
     public static SdlGetKeyboardFocusFn InstallSdlGetKeyboardFocus(this HookService h, SdlGetKeyboardFocusFn handler) =>
         (SdlGetKeyboardFocusFn)h.Install(SymbolMap.SdlGetKeyboardFocus, (IntPtr)handler);
@@ -11121,6 +11238,12 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.InvToggleDisplay"/>; returns the slot holding the next layer, or null.</summary>
     public static InvToggleDisplayFn* ChainInvToggleDisplay(this HookService h, InvToggleDisplayFn handler, int priority) =>
         (InvToggleDisplayFn*)h.Chain(SymbolMap.InvToggleDisplay, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.InvClearInventory"/>; returns the original, or null.</summary>
+    public static InvClearInventoryFn InstallInvClearInventory(this HookService h, InvClearInventoryFn handler) =>
+        (InvClearInventoryFn)h.Install(SymbolMap.InvClearInventory, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.InvClearInventory"/>; returns the slot holding the next layer, or null.</summary>
+    public static InvClearInventoryFn* ChainInvClearInventory(this HookService h, InvClearInventoryFn handler, int priority) =>
+        (InvClearInventoryFn*)h.Chain(SymbolMap.InvClearInventory, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.InvHandleInvButton"/>; returns the original, or null.</summary>
     public static InvHandleInvButtonFn InstallInvHandleInvButton(this HookService h, InvHandleInvButtonFn handler) =>
         (InvHandleInvButtonFn)h.Install(SymbolMap.InvHandleInvButton, (IntPtr)handler);
@@ -11343,6 +11466,102 @@ public static unsafe class EngineHooks
     /// <summary>Chains onto <see cref="SymbolMap.QuickButtonHandleLeftButton"/>; returns the slot holding the next layer, or null.</summary>
     public static QuickButtonHandleLeftButtonFn* ChainQuickButtonHandleLeftButton(this HookService h, QuickButtonHandleLeftButtonFn handler, int priority) =>
         (QuickButtonHandleLeftButtonFn*)h.Chain(SymbolMap.QuickButtonHandleLeftButton, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarCtor"/>; returns the original, or null.</summary>
+    public static QuickbarCtorFn InstallQuickbarCtor(this HookService h, QuickbarCtorFn handler) =>
+        (QuickbarCtorFn)h.Install(SymbolMap.QuickbarCtor, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarCtor"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarCtorFn* ChainQuickbarCtor(this HookService h, QuickbarCtorFn handler, int priority) =>
+        (QuickbarCtorFn*)h.Chain(SymbolMap.QuickbarCtor, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarDelete"/>; returns the original, or null.</summary>
+    public static QuickbarDeleteFn InstallQuickbarDelete(this HookService h, QuickbarDeleteFn handler) =>
+        (QuickbarDeleteFn)h.Install(SymbolMap.QuickbarDelete, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarDelete"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarDeleteFn* ChainQuickbarDelete(this HookService h, QuickbarDeleteFn handler, int priority) =>
+        (QuickbarDeleteFn*)h.Chain(SymbolMap.QuickbarDelete, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarSetCommand"/>; returns the original, or null.</summary>
+    public static QuickbarSetCommandFn InstallQuickbarSetCommand(this HookService h, QuickbarSetCommandFn handler) =>
+        (QuickbarSetCommandFn)h.Install(SymbolMap.QuickbarSetCommand, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarSetCommand"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarSetCommandFn* ChainQuickbarSetCommand(this HookService h, QuickbarSetCommandFn handler, int priority) =>
+        (QuickbarSetCommandFn*)h.Chain(SymbolMap.QuickbarSetCommand, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateItems"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateItemsFn InstallQuickbarUpdateItems(this HookService h, QuickbarUpdateItemsFn handler) =>
+        (QuickbarUpdateItemsFn)h.Install(SymbolMap.QuickbarUpdateItems, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateItems"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateItemsFn* ChainQuickbarUpdateItems(this HookService h, QuickbarUpdateItemsFn handler, int priority) =>
+        (QuickbarUpdateItemsFn*)h.Chain(SymbolMap.QuickbarUpdateItems, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarRemoveItem"/>; returns the original, or null.</summary>
+    public static QuickbarRemoveItemFn InstallQuickbarRemoveItem(this HookService h, QuickbarRemoveItemFn handler) =>
+        (QuickbarRemoveItemFn)h.Install(SymbolMap.QuickbarRemoveItem, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarRemoveItem"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarRemoveItemFn* ChainQuickbarRemoveItem(this HookService h, QuickbarRemoveItemFn handler, int priority) =>
+        (QuickbarRemoveItemFn*)h.Chain(SymbolMap.QuickbarRemoveItem, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateItemCount"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateItemCountFn InstallQuickbarUpdateItemCount(this HookService h, QuickbarUpdateItemCountFn handler) =>
+        (QuickbarUpdateItemCountFn)h.Install(SymbolMap.QuickbarUpdateItemCount, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateItemCount"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateItemCountFn* ChainQuickbarUpdateItemCount(this HookService h, QuickbarUpdateItemCountFn handler, int priority) =>
+        (QuickbarUpdateItemCountFn*)h.Chain(SymbolMap.QuickbarUpdateItemCount, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateFeats"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateFeatsFn InstallQuickbarUpdateFeats(this HookService h, QuickbarUpdateFeatsFn handler) =>
+        (QuickbarUpdateFeatsFn)h.Install(SymbolMap.QuickbarUpdateFeats, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateFeats"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateFeatsFn* ChainQuickbarUpdateFeats(this HookService h, QuickbarUpdateFeatsFn handler, int priority) =>
+        (QuickbarUpdateFeatsFn*)h.Chain(SymbolMap.QuickbarUpdateFeats, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateModes"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateModesFn InstallQuickbarUpdateModes(this HookService h, QuickbarUpdateModesFn handler) =>
+        (QuickbarUpdateModesFn)h.Install(SymbolMap.QuickbarUpdateModes, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateModes"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateModesFn* ChainQuickbarUpdateModes(this HookService h, QuickbarUpdateModesFn handler, int priority) =>
+        (QuickbarUpdateModesFn*)h.Chain(SymbolMap.QuickbarUpdateModes, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdatePolymorph"/>; returns the original, or null.</summary>
+    public static QuickbarUpdatePolymorphFn InstallQuickbarUpdatePolymorph(this HookService h, QuickbarUpdatePolymorphFn handler) =>
+        (QuickbarUpdatePolymorphFn)h.Install(SymbolMap.QuickbarUpdatePolymorph, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdatePolymorph"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdatePolymorphFn* ChainQuickbarUpdatePolymorph(this HookService h, QuickbarUpdatePolymorphFn handler, int priority) =>
+        (QuickbarUpdatePolymorphFn*)h.Chain(SymbolMap.QuickbarUpdatePolymorph, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateSpells"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateSpellsFn InstallQuickbarUpdateSpells(this HookService h, QuickbarUpdateSpellsFn handler) =>
+        (QuickbarUpdateSpellsFn)h.Install(SymbolMap.QuickbarUpdateSpells, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateSpells"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateSpellsFn* ChainQuickbarUpdateSpells(this HookService h, QuickbarUpdateSpellsFn handler, int priority) =>
+        (QuickbarUpdateSpellsFn*)h.Chain(SymbolMap.QuickbarUpdateSpells, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateSla"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateSlaFn InstallQuickbarUpdateSla(this HookService h, QuickbarUpdateSlaFn handler) =>
+        (QuickbarUpdateSlaFn)h.Install(SymbolMap.QuickbarUpdateSla, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateSla"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateSlaFn* ChainQuickbarUpdateSla(this HookService h, QuickbarUpdateSlaFn handler, int priority) =>
+        (QuickbarUpdateSlaFn*)h.Chain(SymbolMap.QuickbarUpdateSla, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateSpontaneous"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateSpontaneousFn InstallQuickbarUpdateSpontaneous(this HookService h, QuickbarUpdateSpontaneousFn handler) =>
+        (QuickbarUpdateSpontaneousFn)h.Install(SymbolMap.QuickbarUpdateSpontaneous, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateSpontaneous"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateSpontaneousFn* ChainQuickbarUpdateSpontaneous(this HookService h, QuickbarUpdateSpontaneousFn handler, int priority) =>
+        (QuickbarUpdateSpontaneousFn*)h.Chain(SymbolMap.QuickbarUpdateSpontaneous, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateSummon"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateSummonFn InstallQuickbarUpdateSummon(this HookService h, QuickbarUpdateSummonFn handler) =>
+        (QuickbarUpdateSummonFn)h.Install(SymbolMap.QuickbarUpdateSummon, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateSummon"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateSummonFn* ChainQuickbarUpdateSummon(this HookService h, QuickbarUpdateSummonFn handler, int priority) =>
+        (QuickbarUpdateSummonFn*)h.Chain(SymbolMap.QuickbarUpdateSummon, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateEmotes"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateEmotesFn InstallQuickbarUpdateEmotes(this HookService h, QuickbarUpdateEmotesFn handler) =>
+        (QuickbarUpdateEmotesFn)h.Install(SymbolMap.QuickbarUpdateEmotes, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateEmotes"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateEmotesFn* ChainQuickbarUpdateEmotes(this HookService h, QuickbarUpdateEmotesFn handler, int priority) =>
+        (QuickbarUpdateEmotesFn*)h.Chain(SymbolMap.QuickbarUpdateEmotes, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateAssociates"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateAssociatesFn InstallQuickbarUpdateAssociates(this HookService h, QuickbarUpdateAssociatesFn handler) =>
+        (QuickbarUpdateAssociatesFn)h.Install(SymbolMap.QuickbarUpdateAssociates, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateAssociates"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateAssociatesFn* ChainQuickbarUpdateAssociates(this HookService h, QuickbarUpdateAssociatesFn handler, int priority) =>
+        (QuickbarUpdateAssociatesFn*)h.Chain(SymbolMap.QuickbarUpdateAssociates, (IntPtr)handler, priority);
+    /// <summary>Hooks <see cref="SymbolMap.QuickbarUpdateAttacks"/>; returns the original, or null.</summary>
+    public static QuickbarUpdateAttacksFn InstallQuickbarUpdateAttacks(this HookService h, QuickbarUpdateAttacksFn handler) =>
+        (QuickbarUpdateAttacksFn)h.Install(SymbolMap.QuickbarUpdateAttacks, (IntPtr)handler);
+    /// <summary>Chains onto <see cref="SymbolMap.QuickbarUpdateAttacks"/>; returns the slot holding the next layer, or null.</summary>
+    public static QuickbarUpdateAttacksFn* ChainQuickbarUpdateAttacks(this HookService h, QuickbarUpdateAttacksFn handler, int priority) =>
+        (QuickbarUpdateAttacksFn*)h.Chain(SymbolMap.QuickbarUpdateAttacks, (IntPtr)handler, priority);
     /// <summary>Hooks <see cref="SymbolMap.ItemPlayDropSound"/>; returns the original, or null.</summary>
     public static ItemPlayDropSoundFn InstallItemPlayDropSound(this HookService h, ItemPlayDropSoundFn handler) =>
         (ItemPlayDropSoundFn)h.Install(SymbolMap.ItemPlayDropSound, (IntPtr)handler);

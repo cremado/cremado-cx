@@ -78,7 +78,7 @@ internal static partial class GpuGolden
         check.Expect(r.Refused == null, $"{resref} was refused: {r.Refused}");
         if (r.Refused != null) return null;
         string label = "golden content tint " + resref;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(TintIn, TintOut)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(TintIn, TintOut)
             + feat[featAt..(feat.IndexOf('\n', featAt) + 1)] + r.Host
             + "void main()\n{\n    int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;\n"
             + "    cxGoldDye = vec4(uIn[i], uIn[i + 1], uIn[i + 2], uIn[i + 3]);\n    cxGoldSlot = vec4(uIn[i + 4], uIn[i + 5], 0.0, 0.0);\n"

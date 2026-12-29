@@ -73,6 +73,10 @@ void main()
     if (bb >= 0) gl_Position = uVP * d.model * pos;
     else gl_Position = uVP * d.model * vec4(aPos, 1.0);
     vDepth = gl_Position.w;
+#ifdef CX_CAST_LAYER
+    // occ.w: shadow.headself / hatself, the layered caster stages' push (a content vertex half that sets its own position casts unpushed; -1 never pushes)
+    if (d.occ.w > 0.0) gl_Position += CxCastPush(uViewTbl[vi], world.xyz, d.occ.w);
+#endif
     vWorld = world.xyz;
     vNrm = mat3(d.model) * (bb >= 0 ? mat3(skin) * aNrm : aNrm);
     // The tangent rides the same matrices as the normal -- a posed cloak's frame has to follow its pose --

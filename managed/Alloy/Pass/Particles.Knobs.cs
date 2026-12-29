@@ -13,6 +13,11 @@ internal static unsafe partial class Particles
     internal static readonly KnobGroup G;
     internal static readonly Knob<bool> Enabled, Soft, Lit, Shadows, Sort, Grid, Guard, Batch, Sampler, Diag;
     internal static readonly Knob<int> Viz;
+    internal static readonly Knob<float> FogSlab;
+
+    /// <summary><c>particles.fogslab</c>'s default: the metres of fog one of Haze's weather fog cards stands for, the
+    /// slab the normal game's own particle stage fades them over (0 = the engine's fade of at most 0.2).</summary>
+    internal const float FogSlabDefault = 10f;
     internal static readonly Knob<string> FootDust;
     internal static readonly Knob<float> FootDustStrength;
 
@@ -31,6 +36,9 @@ internal static unsafe partial class Particles
         Lit = G.Toggle("lit", "Lit particles", true,
                        help: "Lets smoke, dust, and mist pick up nearby sunlight, torches, and spell lighting.")
                .Ladder(Quality.Effects, false, true, true, true).AllowServer();
+        FogSlab = G.Slider("fogslab", "Weather fog depth", 0f, 30f, 0.5f, FogSlabDefault, "m", Tier.ChatOnly,
+                           help: "Each weather fog card stands for this many metres of fog and fades by the depth behind it, "
+                               + "so the fog round a body stays thin and only the far fog builds up. 0 = the engine's own fade.");
         FootDust = G.Dropdown("footdust", "Footstep dust",
                               new[] { FootDust3D, FootDustClassic, FootDustOff }, FootDust3D,
                               new[] { "3D wisps & grains", "Classic", "Off" },

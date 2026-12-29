@@ -28,12 +28,22 @@ internal static class SlotPrograms
         return p.Code;
     }
 
+    /// <summary>The programs an override was lost in: each counted, and the player told on screen when files of his own are in use.</summary>
+    internal static void NoteLost(params string[] programs)
+    {
+        foreach (string name in programs)
+        {
+            AlloyRenderer.NotePassShaderFallback(name);
+            ShaderResource.TellLost(name);
+        }
+    }
+
     private static ProgLoaded Run(VkBackend? vk, byte pass, uint slot, uint form, ProgHosted? hosted)
     {
         VulkanToolchain.Prepare();
         ProgLoaded p = RustHost.ProgLoad(vk?.Handle ?? 0, pass, slot, form, hosted, VulkanToolchain.ScalarBlocks);
         VulkanToolchain.DrainCacheDamage();
-        foreach (string name in p.Lost) AlloyRenderer.NotePassShaderFallback(name);
+        NoteLost(p.Lost);
         return p;
     }
 
@@ -88,7 +98,7 @@ internal static class SlotPrograms
     private static ProgGot Settled(ProgGot got)
     {
         VulkanToolchain.DrainCacheDamage();
-        foreach (string name in got.Lost) AlloyRenderer.NotePassShaderFallback(name);
+        NoteLost(got.Lost);
         return got;
     }
 

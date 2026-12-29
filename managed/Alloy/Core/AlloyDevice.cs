@@ -27,13 +27,17 @@ internal static class AlloyDevice
         if (Renderer.OnVulkan && s.Vk == null && !s.VkRefused)
         {
             UserFolders.Settle(log);   // before the pipeline cache opens: it lives in the game's CACHE folder
+            // the player's development and override folders, read on a thread of their own while the device is made, so the
+            // first program build finds the player's own shaders read and no build after it touches the disk
+            ShaderResource.StartFolders(log);
             s.VkRefused = (s.Vk = VkBackend.TryCreate(log,
                 oneQueue: Renderer.OneQueue.Boot,
                 capMib: Renderer.VramCap.Boot,
-                lowLatency: Renderer.LowLatency.V,
+                lowLatency: Renderer.LowLatencyLive,
                 dynBlend: Renderer.DynBlend.Boot,
                 gpl: Renderer.Gpl.Boot,
-                gpuDebug: Renderer.GpuDebug.Boot)) == null;
+                gpuDebug: Renderer.GpuDebug.Boot,
+                dlssExts: Post.DlssExt.Boot)) == null;
             // the seam's image copies and the translation counters against fixtures, when self-checks or GPU debug are on
             if (SelfCheckGuard.Enabled || Renderer.GpuDebug.Boot)
             {

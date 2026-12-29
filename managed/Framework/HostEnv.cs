@@ -49,5 +49,13 @@ public static class HostEnv
 
     /// <summary>True when the launch opted into running self-checks inside a real game client (<c>CX_SELFCHECK=1</c>).</summary>
     public static bool SelfChecksRequested => Environment.GetEnvironmentVariable("CX_SELFCHECK") == "1";
+
+    /// <summary>A folder holding a player's own sky stage for the DLSS sky golden to host beside its synthetic one: the
+    /// install harness's input, never the game's. Null when unset.</summary>
+    public static string? GoldSkyStage => Environment.GetEnvironmentVariable("CX_GOLD_SKYSTAGE");
+
+    /// <summary>The data file naming the kilt golden's robes and the folders their models, materials, tables and shader
+    /// texts are read from: the install harness's input, never the game's. Null when unset.</summary>
+    public static string? GoldKiltSet => Environment.GetEnvironmentVariable("CX_GOLD_KILTSET");
 #pragma warning restore RS0030
 }

@@ -49,7 +49,7 @@ internal static unsafe partial class DrawRecipe
         if ((uint)node >= (uint)model.Nodes.Length || range < 0) return -1;
         NodeDef nd = model.Nodes[node];
         MeshDef? mesh = meshOverride ?? nd.Mesh;
-        if (mesh == null || !mesh.Render || mesh.Indices.Length == 0) return -1;
+        if (mesh == null || !Interns(model, mesh) || mesh.Indices.Length == 0) return -1;
         // Deliberately NOT what the node is answered with: another instance of this model must get its own.
         int r = Take(model, node, mesh, mtrOverride ? overrideMtr?.Name ?? "" : null, dynamic: true);
         if (r >= 0) Fill(r, nd, mesh, mtrOverride, overrideMtr, existingRange: range);

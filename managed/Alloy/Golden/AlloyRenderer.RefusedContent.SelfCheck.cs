@@ -49,5 +49,6 @@ public sealed unsafe partial class AlloyRenderer
             check.Expect(said == 1, $"a refused content program was said {said} times over {asks + 1} asks");
         }
         finally { (_log, _vkc) = (log, colour); }
+        OverriddenContentSelfCheck(vk, check);   // ...and one refused for a player's own broken library, which is not given up
     }
 }

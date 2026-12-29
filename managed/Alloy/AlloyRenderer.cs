@@ -27,9 +27,9 @@ public sealed unsafe partial class AlloyRenderer : IExtenderService
     /// saturated table makes that key a bucket every unseen texture shares, costing the sort its point.</summary>
     internal const int MaxMats = 16384;
     /// <summary>Floats per CxDraw record: std430 <c>mat4 + vec4 rot + vec4 amb + vec4 dif + vec4 emi + vec4
-    /// pbr + vec4 spc + vec4 feat + mat4 prev + vec4 ext0..ext2</c> = 288 bytes, whose alignment (16) already
-    /// divides the size, so the array stride is 288 with no padding.</summary>
-    internal const int DrawFloats = 72;
+    /// pbr + vec4 spc + vec4 feat + mat4 prev + vec4 ext0..ext2 + vec4 occ</c> = 304 bytes, whose alignment (16)
+    /// already divides the size, so the array stride is 304 with no padding.</summary>
+    internal const int DrawFloats = 76;
     /// <summary>ADR 0026: where the three material-extension vec4s (<c>ext0..ext2</c>) start -- after
     /// <c>prev</c>, so no older field moved.</summary>
     internal const int ExtFloat = 60;
@@ -104,6 +104,10 @@ public sealed unsafe partial class AlloyRenderer : IExtenderService
     /// <see cref="Db.ObjFlag.Border"/> so lit and water stages apply border shading strictly to <c>_Edge.2da</c>
     /// tiles. Binds nothing; bits 0..23 stay exact in float32.</summary>
     internal const int BorderBit = 1 << 23;
+    /// <summary>A lit record's <c>emi.w</c> for a creature's part-based head (its skin and the meshes it marks shadow 0),
+    /// whose shadow lookups the stock lit stage moves <c>shadow.headskin</c> toward each light. Every other reader takes it
+    /// as a creature's -1 (they test emi.w against 0 and 0.5); the mask holds no free bit. Set whatever the knob reads.</summary>
+    internal const float HeadSkinEmi = -2f;
     /// <summary>Mask bit of palette slot <paramref name="k"/> (<c>texture7</c> is 0).</summary>
     internal static int PalSlotBit(int k) => PalBit0 << k;
     /// <summary>Texture unit slot 1 binds on; the rest follow it. Units 0/1/2 are diffuse, sun cascades and
@@ -611,7 +615,8 @@ public sealed unsafe partial class AlloyRenderer : IExtenderService
                         CubeDynUnit = TextureSlots.LocalShadowDyn,
                         SunDynUnit = TextureSlots.SunShadowDyn;
     /// <summary>Shadow depth bias in WORLD units, sent per cascade as a fraction of that cascade's published
-    /// depth range so it stays a constant world distance whatever the fit. Small because the receiver's normal
+    /// depth range so it stays a constant world distance whatever the fit; on a creature's own surface the moving-caster
+    /// layer's is capped on finer cascades (<see cref="CasterPass.SunDynBiasCap"/>). Small because the receiver's normal
     /// offset carries most of the acne fight; <c>/shadow csmbias</c> tunes it.</summary>
     private static float _sunWorldBias => Shadows.CsmBias.V;
 }

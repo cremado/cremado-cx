@@ -32,7 +32,7 @@ internal static partial class GpuGolden
                                                                vec2(uIn[b + 4], uIn[b + 5]));
                      }
                      """;
-        PipelineId pipe = vk.CreateCompute(src, "golden ssr join");
+        PipelineId pipe = GoldCompute(vk, src, "golden ssr join");
         check.Expect(!pipe.IsNull, "the SSR join golden's stage builds for the device");
         if (!pipe.IsNull)
         {

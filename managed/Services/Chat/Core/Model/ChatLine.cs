@@ -15,6 +15,12 @@ public sealed class ChatLine
     /// tell with no portrait, or a speaker the roster did not hold. It outlives <see cref="PlayerId"/>, which a relog
     /// replaces, so a tell tab still finds its sender's earlier tells.</summary>
     public string SenderName { get; }
+    /// <summary><see cref="SenderName"/> for any player's speech, portrait or not (a shout from another area has none):
+    /// the one name a player keeps across characters, so an ignore follows them (<see cref="IgnoreList"/>).</summary>
+    public string AccountName { get; }
+    /// <summary>The speaker's CHARACTER name for any player's speech, portrait or not, as the line arrived: what an ignore
+    /// by character reads and what a portrait's menu calls them.</summary>
+    public string SpeakerName { get; }
     public uint PlayerId { get; }
     public string PortraitResref { get; }
     public ColorRun[] ColorRuns { get; }
@@ -25,6 +31,9 @@ public sealed class ChatLine
     /// <summary>For outbound Tell echoes: the recipient's name parsed from the "[To Name]" prefix.
     /// Empty for incoming Tells and all other channels. Enables two-sided conversation tabs.</summary>
     public string TellRecipient { get; }
+    /// <summary>For a note of <c>chat.ignorenote</c>, the lines it stands for; null for every other line.</summary>
+    // Fork
+    public HeldLines? Held { get; }
 
     /// <summary>This line's number among every line built this run, from 1: what a <see cref="TabFilters"/> keys its
     /// remembered answers on.</summary>
@@ -46,10 +55,12 @@ public sealed class ChatLine
 
     public ChatLine(uint channel, string senderName, uint playerId, string portraitResref,
                     ColorRun[] colorRuns, DateTime timestamp, string rawText, GameStamp gameTime = default,
-                    string tellRecipient = "")
+                    string tellRecipient = "", string accountName = "", string speakerName = "", HeldLines? held = null)
     {
         Channel = channel;
         SenderName = senderName;
+        AccountName = accountName;
+        SpeakerName = speakerName;
         PlayerId = playerId;
         PortraitResref = portraitResref;
         ColorRuns = colorRuns;
@@ -57,5 +68,6 @@ public sealed class ChatLine
         GameTime = gameTime;
         RawText = rawText;
         TellRecipient = tellRecipient;
+        Held = held;
     }
 }

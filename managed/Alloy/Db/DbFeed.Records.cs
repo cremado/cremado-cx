@@ -51,6 +51,8 @@ public static unsafe partial class DbFeed
             AlloyRenderer.DbSeatsWrittenLate();
             FinishFold(-2);
         }
+        // fork #471b: a kilt no edge asked again marks its parts before this frame's fold reads the marks
+        CloakWatch.Audit(Environment.TickCount64);
         ref SeatTable.Tally did = ref _fold.Did;
         if (did.Owed == 0 && SceneDb.Objects.DirtyCount == 0 && SceneDb.Parts.DirtyCount == 0)
             did.Seated = did.Released = did.Rewritten = did.StillLast = 0;

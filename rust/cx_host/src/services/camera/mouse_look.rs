@@ -1,6 +1,7 @@
 //! Pure-Rust mouse-look, action camera, aim assist, target fire, and action feedback service
 //! (`MouseLookService.cs`, `AimAssist.cs`, `TargetFire.cs`, `ActionFeedback.cs`).
 
+use alloc::format;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicPtr, AtomicU32, Ordering};
 
@@ -10,7 +11,7 @@ use cx_core::camera::solve::{
     GROUND_TARGET_TYPE, HEADER_BYTES, MINOR_CANCEL_ACTION, NO_POINT, OBJECT_INVALID,
     PLACEABLE_LIFT, TARGET_BIT_CREATURE, TYPE_CREATURE, TYPE_DOOR, TYPE_PLACEABLE,
     decide_action_target_activate, feedback_pending_count, feedback_target_offset,
-    is_feedback_major, sqrt_f32,
+    is_feedback_major, sqrt_f32, turn_blocks_mouse_look,
 };
 use cx_core::camera::cursor_key::{
     CursorKeyMachine, EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP,
@@ -25,17 +26,21 @@ use crate::engine::engine_gen::{SymId, fns};
 use crate::runtime::game_gate;
 use crate::runtime::knobs::KnobRef;
 use crate::platform::sdl::{
-    SDL_BUTTON_MIDDLE, SDL_BUTTON_RIGHT, SDL_EVENT_SIZE, SDL_KEYDOWN, SDL_KEYUP,
-    SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION, SDL_WINDOW_FOCUS_LOST,
-    SDL_WINDOWEVENT, SdlRawEvent, engine_gui_wants_press, viewport_size,
+    GUI_PRESS_MASK, SDL_BUTTON_LMASK, SDL_BUTTON_MIDDLE, SDL_BUTTON_RIGHT, SDL_BUTTON_RMASK, SDL_EVENT_SIZE,
+    SDL_KEYDOWN, SDL_KEYUP, SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION, SDL_WINDOW_FOCUS_LOST,
+    SDL_WINDOWEVENT, SdlRawEvent, engine_gui_wants_press, gui_tag_u32, mouse_buttons, nui_hovered,
+    vanilla_gui_at, viewport_size,
 };
 use crate::runtime::service::HostContext;
 use crate::services::camera::service::{
-    app, gate_up, mode, mode_action, mode_action_allowed, mode_alt_toggle, mode_assist,
-    mode_assist_px, mode_auto_target, mode_enabled, mode_feedback, mode_invert, mode_mouse_look,
-    mode_right_drag, mode_sens, mode_threshold, module, player_creature, read_camera_projector,
+    MODE_TOP_DOWN, app, engine_yaw, gate, gate_name, gate_up, live, mode, mode_action, mode_action_allowed,
+    mode_alt_toggle, mode_assist, mode_assist_px, mode_auto_target, mode_enabled, mode_feedback,
+    mode_invert, mode_mouse_look, mode_over_windows, mode_right_drag, mode_sens, mode_threshold, module,
+    player_creature, read_camera_projector,
 };
-use crate::services::camera::bridge::{action_camera_keyboard_free, keyboard_free, ui_hit_test};
+use crate::services::camera::bridge::{
+    action_camera_keyboard_free, keyboard_free, ui_any_suppress_chords, ui_hit_test,
+};
 use crate::services::{read_slot, read_trampoline, store_opt_fn};
 use crate::services::camera::free_cam;
 use crate::services::ui::pointer_capture;
@@ -75,6 +80,18 @@ struct MouseLookState {
     origin_x: i32,
     origin_y: i32,
     held_ev: [u8; SDL_EVENT_SIZE],
+    /// A middle press was kept from the engine ([`engine_keeps_middle`]), so its release is kept too, however
+    /// the look ended; the next middle press clears it.
+    swallow_middle_up: bool,
+
+    /// `[midpress]`: where the middle press being routed went (set by the route, logged by
+    /// [`on_win_message`]), when the open press went down (0 = none open) and the engine yaw then, and when the last
+    /// middle release came.
+    mid_verdict: &'static str,
+    mid_why: &'static str,
+    mid_down_ms: u64,
+    mid_down_yaw: f32,
+    mid_up_ms: u64,
 
     looks: i32,
     clicks: i32,
@@ -109,6 +126,12 @@ impl MouseLookState {
             origin_x: 0,
             origin_y: 0,
             held_ev: [0; SDL_EVENT_SIZE],
+            swallow_middle_up: false,
+            mid_verdict: MID_GAME,
+            mid_why: "",
+            mid_down_ms: 0,
+            mid_down_yaw: 0.0,
+            mid_up_ms: 0,
             looks: 0,
             clicks: 0,
             actions: 0,
@@ -475,6 +498,191 @@ pub fn feed_cursor_event(ev: isize, gate_open: bool, m: i32) -> bool {
     )
 }
 
+/// [`middle_press_keeper`]'s verdicts: CX keeps the press, or the engine does -- outside top-down (nothing to say),
+/// for a gate that takes the camera from the player, for the free camera, or for a modal CX window.
+pub(crate) const MIDDLE_CX: u8 = 0;
+pub(crate) const MIDDLE_ENGINE: u8 = 1;
+pub(crate) const MIDDLE_ENGINE_GATE: u8 = 2;
+pub(crate) const MIDDLE_ENGINE_FREE_CAM: u8 = 3;
+pub(crate) const MIDDLE_ENGINE_MODAL: u8 = 4;
+
+/// Who keeps the middle press that starts a look. The engine's own orbit button: it keeps the
+/// press everywhere but top-down, whose armed orbit would hold the view until the release; in top-down too while
+/// the camera is not the player's to turn, the free camera is on, or a modal CX window suppresses chords.
+#[inline]
+pub(crate) const fn middle_press_keeper(top_down: bool, turn_blocked: bool, free_cam: bool, modal: bool) -> u8 {
+    if !top_down {
+        MIDDLE_ENGINE
+    } else if turn_blocked {
+        MIDDLE_ENGINE_GATE
+    } else if free_cam {
+        MIDDLE_ENGINE_FREE_CAM
+    } else if modal {
+        MIDDLE_ENGINE_MODAL
+    } else {
+        MIDDLE_CX
+    }
+}
+
+/// Why the engine keeps the middle press that starts a look in mode `m` (`""` outside top-down), or `None` when CX
+/// keeps it.
+fn engine_keeps_middle(m: i32) -> Option<&'static str> {
+    let g = gate();
+    let blocked = live() && turn_blocks_mouse_look(g);
+    match middle_press_keeper(m == MODE_TOP_DOWN, blocked, free_cam::active(), ui_any_suppress_chords()) {
+        MIDDLE_CX => None,
+        MIDDLE_ENGINE_GATE => Some(gate_name(g)),
+        MIDDLE_ENGINE_FREE_CAM => Some("the free camera"),
+        MIDDLE_ENGINE_MODAL => Some("a modal CX window"),
+        _ => Some(""),
+    }
+}
+
+/// A middle press over a window turns the camera only where CX keeps the press anyway (`cx_keeps`), with
+/// `<mode>.overwindows` on, never over a server NUI window (its widgets may use the middle button), and never while
+/// the left or right button is down (an item or a window being dragged). The stock panels and the CX windows have no
+/// use for the middle button, so the window never sees the press.
+#[inline]
+pub(crate) const fn middle_over_window_rule(knob: bool, cx_keeps: bool, nui: bool, other_button: bool) -> bool {
+    knob && cx_keeps && !nui && !other_button
+}
+
+/// [`middle_over_window_rule`] for a middle press in mode `m`, read live.
+fn middle_turns_over_window(m: i32) -> bool {
+    middle_over_window_rule(
+        mode_over_windows(m),
+        engine_keeps_middle(m).is_none(),
+        nui_hovered(),
+        (mouse_buttons() & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0,
+    )
+}
+
+/// `[midpress]` verdicts: where a middle press went. [`on_win_message`] logs one line per press and one per
+/// release, so a press that turns nothing shows in cx.log with its reason.
+const MID_GAME: &str = "to the game";
+const MID_LOOK: &str = "CX turns the camera";
+const MID_LOOK_OVER: &str = "CX turns the camera over the window (topdown.overwindows)";
+const MID_LOOK_ENGINE: &str = "CX turns the camera, the game keeps the press";
+const MID_ENGINE_ORBIT: &str = "the game's own orbit";
+const MID_WINDOW: &str = "the window under it takes it, no turn";
+const MID_MLOOK_OFF: &str = "the game's own orbit, CX mouse-look is off in this mode";
+const MID_ACTION: &str = "the action camera has the mouse";
+const MID_BUSY: &str = "to the game, another drag is on";
+const MID_KEY: &str = "a server window waiting for a key takes it";
+/// A press this soon after the last release says so on its line: a button that chatters shows as pairs.
+const MID_REPRESS_MS: u64 = 500;
+
+#[inline]
+fn note_mid(verdict: &'static str, why: &'static str) {
+    let mut s = STATE.lock();
+    s.mid_verdict = verdict;
+    s.mid_why = why;
+}
+
+/// What lies under a middle press, read before the route: a stock panel (its tag), a server NUI window, a CX window.
+struct MidUnder {
+    gui: isize,
+    nui: bool,
+    cx: bool,
+}
+
+impl MidUnder {
+    fn at(x: i32, y: i32) -> Self {
+        Self { gui: vanilla_gui_at(GUI_PRESS_MASK), nui: nui_hovered(), cx: ui_hit_test(x, y) }
+    }
+
+    fn describe(&self) -> alloc::string::String {
+        let mut d = alloc::string::String::new();
+        if self.cx {
+            d.push_str("a CX window");
+        }
+        if self.nui {
+            if !d.is_empty() {
+                d.push_str(" + ");
+            }
+            d.push_str("a NUI window");
+        }
+        if self.gui != 0 {
+            if !d.is_empty() {
+                d.push_str(" + ");
+            }
+            d.push_str("the game's ");
+            for c in gui_tag_u32(self.gui).to_be_bytes() {
+                d.push(if c.is_ascii_graphic() { c as char } else { '?' });
+            }
+            d.push_str(" window");
+        }
+        if d.is_empty() {
+            d.push_str("the world");
+        }
+        d
+    }
+}
+
+/// A middle press or release in `ev`: (down, x, y).
+fn middle_edge(ev: isize) -> Option<(bool, i32, i32)> {
+    if ev == 0 {
+        return None;
+    }
+    let raw = SdlRawEvent::new(ev);
+    let ty = unsafe { raw.ev_type() };
+    if (ty != SDL_MOUSEBUTTONDOWN && ty != SDL_MOUSEBUTTONUP) || unsafe { raw.button() } != SDL_BUTTON_MIDDLE {
+        return None;
+    }
+    Some((ty == SDL_MOUSEBUTTONDOWN, unsafe { raw.mouse_x() }, unsafe { raw.mouse_y() }))
+}
+
+fn log_mid_down(x: i32, y: i32, under: &MidUnder) {
+    let now = clock::monotonic_ms();
+    let yaw = engine_yaw();
+    let (verdict, why, last_up) = {
+        let mut s = STATE.lock();
+        s.mid_down_ms = now.max(1);
+        s.mid_down_yaw = yaw;
+        (s.mid_verdict, s.mid_why, s.mid_up_ms)
+    };
+    let mut line = format!("[midpress] down at ({x},{y}) over {}: {verdict}", under.describe());
+    if !why.is_empty() {
+        line.push_str(&format!(" ({why})"));
+    }
+    if last_up != 0 && now.saturating_sub(last_up) < MID_REPRESS_MS {
+        line.push_str(&format!("; {} ms after the last release", now.saturating_sub(last_up)));
+    }
+    crate::runtime::log::global_info(&line);
+}
+
+fn log_mid_up() {
+    let now = clock::monotonic_ms();
+    let yaw = engine_yaw();
+    let (down_ms, yaw0) = {
+        let mut s = STATE.lock();
+        let d = s.mid_down_ms;
+        s.mid_down_ms = 0;
+        s.mid_up_ms = now.max(1);
+        (d, s.mid_down_yaw)
+    };
+    if down_ms == 0 {
+        crate::runtime::log::global_info("[midpress] up, with no press seen before it");
+        return;
+    }
+    crate::runtime::log::global_info(&format!(
+        "[midpress] up after {} ms: yaw {yaw0:.1} -> {yaw:.1} ({:+.1} deg)",
+        now.saturating_sub(down_ms),
+        yaw - yaw0
+    ));
+}
+
+/// What ends a look mid-drag, or `None`: the free camera, or a gate that takes the camera from the player. A
+/// clear-view search (which flickers near walls) or a server clamp does not: the turn is left to the engine's own
+/// limits, as the stock orbit does.
+fn drag_ender() -> Option<&'static str> {
+    if free_cam::active() {
+        return Some("the free camera");
+    }
+    let g = gate();
+    if live() && turn_blocks_mouse_look(g) { Some(gate_name(g)) } else { None }
+}
+
 fn release_drag() {
     let (was_looking, ox, oy) = {
         let mut s = STATE.lock();
@@ -635,7 +843,28 @@ fn on_action_event(ev: isize) -> i32 {
     unsafe { forward_win(ev) }
 }
 
+/// The window-message layer: [`route_win_message`] routes the event; a middle press or release also leaves a
+/// `[midpress]` line, with what lay under the press, read before the route.
 pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
+    let edge = middle_edge(ev);
+    let under = match edge {
+        Some((true, x, y)) => {
+            let u = MidUnder::at(x, y);
+            note_mid(MID_GAME, "");
+            Some(u)
+        }
+        _ => None,
+    };
+    let r = unsafe { route_win_message(ev) };
+    match (edge, under) {
+        (Some((true, x, y)), Some(u)) => log_mid_down(x, y, &u),
+        (Some((false, _, _)), _) => log_mid_up(),
+        _ => {}
+    }
+    r
+}
+
+unsafe fn route_win_message(ev: isize) -> i32 {
     if ev == 0 {
         return unsafe { forward_win(ev) };
     }
@@ -647,11 +876,36 @@ pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
     } else {
         sync_hud_cursor();
     }
+    // The release of a middle press kept from the engine is kept too: the engine never had its press.
+    let ty_pre = unsafe { raw_pre.ev_type() };
+    let mid_edge = (ty_pre == SDL_MOUSEBUTTONDOWN || ty_pre == SDL_MOUSEBUTTONUP)
+        && unsafe { raw_pre.button() } == SDL_BUTTON_MIDDLE;
+    let mid_down = mid_edge && ty_pre == SDL_MOUSEBUTTONDOWN;
+    if mid_edge {
+        let (swallow, end_look) = {
+            let mut s = STATE.lock();
+            let swallow = s.swallow_middle_up;
+            s.swallow_middle_up = false;
+            (swallow, s.state == DragState::Looking && s.button == SDL_BUTTON_MIDDLE)
+        };
+        if swallow && ty_pre == SDL_MOUSEBUTTONUP {
+            if end_look {
+                release_drag();
+            }
+            return 0;
+        }
+    }
     if crate::services::nui::window_keys::claims(raw_pre) {
+        if mid_down {
+            note_mid(MID_KEY, "");
+        }
         return unsafe { forward_win(ev) };
     }
     let m = mode();
     if !mode_mouse_look(m) {
+        if mid_down {
+            note_mid(MID_MLOOK_OFF, "");
+        }
         if STATE.lock().state != DragState::Idle {
             release_drag();
         }
@@ -670,6 +924,9 @@ pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
         return 0;
     }
     if action_held() {
+        if mid_down {
+            note_mid(MID_ACTION, "");
+        }
         return on_action_event(ev);
     }
     let raw = SdlRawEvent::new(ev);
@@ -682,6 +939,9 @@ pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
         && (ty == SDL_MOUSEBUTTONDOWN || ty == SDL_MOUSEBUTTONUP)
         && unsafe { raw.button() } != cur_btn
     {
+        if mid_down {
+            note_mid(MID_BUSY, "");
+        }
         unsafe {
             raw.set_x(ox);
             raw.set_y(oy);
@@ -693,12 +953,22 @@ pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
         SDL_MOUSEBUTTONDOWN => {
             let b = unsafe { raw.button() };
             let right_on = mode_right_drag(m);
+            if mid_down && cur_state != DragState::Idle {
+                note_mid(MID_BUSY, "");
+            }
             if cur_state == DragState::Idle
                 && (b == SDL_BUTTON_MIDDLE || (b == SDL_BUTTON_RIGHT && right_on))
             {
                 let mx = unsafe { raw.mouse_x() };
                 let my = unsafe { raw.mouse_y() };
-                if !engine_gui_wants_press() && !ui_hit_test(mx, my) {
+                let clear = !engine_gui_wants_press() && !ui_hit_test(mx, my);
+                // #486: a middle press over a window with no use for the middle button (the inventory, a container,
+                // the chat frame) still turns the camera where CX keeps the press; the window never sees it.
+                let over = !clear && b == SDL_BUTTON_MIDDLE && middle_turns_over_window(m);
+                if mid_down && !clear && !over {
+                    note_mid(MID_WINDOW, "");
+                }
+                if clear || over {
                     {
                         let mut s = STATE.lock();
                         s.origin_x = mx;
@@ -717,6 +987,26 @@ pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
                         }
                     }
                     pointer_capture::begin(mx, my, false);
+                    // The engine's own orbit button: it keeps the press and we keep the cursor, except in top-down
+                    // (P24, issue 435), where CX keeps the press and the pump's focus and chords still run.
+                    match engine_keeps_middle(m) {
+                        Some(why) => {
+                            if why.is_empty() {
+                                note_mid(MID_LOOK_ENGINE, "");
+                            } else {
+                                crate::runtime::log::global_info(&format!(
+                                    "[mouselook] a top-down middle press went to the game: {why}"
+                                ));
+                                note_mid(MID_ENGINE_ORBIT, why);
+                            }
+                        }
+                        None => {
+                            note_mid(if over { MID_LOOK_OVER } else { MID_LOOK }, "");
+                            STATE.lock().swallow_middle_up = true;
+                            let _ = crate::services::ui::ui_input::kept_press(b, mx, my, crate::platform::sdl::raw_mods());
+                            return 0;
+                        }
+                    }
                     return unsafe { forward_win(ev) };
                 }
             }
@@ -738,7 +1028,8 @@ pub unsafe extern "C" fn on_win_message(ev: isize) -> i32 {
                     return 0;
                 }
             } else if cur_state == DragState::Looking {
-                if gate_up() || free_cam::active() {
+                if let Some(why) = drag_ender() {
+                    crate::runtime::log::global_info(&format!("[mouselook] a look ended mid-drag: {why}"));
                     release_drag();
                     return 0;
                 }
@@ -1866,6 +2157,247 @@ mod tests {
         // With action camera disabled, vanilla dialog camera runs untouched.
         assert!(!should_suppress_dialog_camera(1, false));
         assert!(!should_suppress_dialog_camera(2, false));
+    }
+
+    #[test]
+    fn top_down_middle_press_is_kept_from_the_engine_unless_the_camera_is_not_the_players() {
+        // P24 (issue 435): only top-down keeps the press, and not under a turn-blocking gate, the free camera or a
+        // modal CX window (those leave the stock orbit, or the window, owning it).
+        assert_eq!(middle_press_keeper(true, false, false, false), MIDDLE_CX);
+        assert_eq!(middle_press_keeper(false, false, false, false), MIDDLE_ENGINE);
+        assert_eq!(middle_press_keeper(false, true, true, true), MIDDLE_ENGINE);
+        assert_eq!(middle_press_keeper(true, true, true, true), MIDDLE_ENGINE_GATE);
+        assert_eq!(middle_press_keeper(true, false, true, true), MIDDLE_ENGINE_FREE_CAM);
+        assert_eq!(middle_press_keeper(true, false, false, true), MIDDLE_ENGINE_MODAL);
+    }
+
+    use cx_core::camera::solve::{
+        GATE_ACTIVE, GATE_ATTACHED, GATE_CLEAR_VIEW, GATE_CUTSCENE, GATE_DIALOG, GATE_LOCKED, GATE_NO_MODULE,
+        GATE_OFF,
+    };
+
+    static FORWARDED: AtomicI32 = AtomicI32::new(0);
+    static KEPT: AtomicI32 = AtomicI32::new(0);
+    static KEPT_AT: AtomicI64 = AtomicI64::new(0);
+    static SUPPRESS: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn fake_forward(_ev: isize) -> i32 {
+        FORWARDED.fetch_add(1, Ordering::AcqRel);
+        1
+    }
+
+    unsafe extern "C" fn fake_kept_press(btn: u8, x: i32, y: i32, _mods: i32) {
+        KEPT.fetch_add(1, Ordering::AcqRel);
+        KEPT_AT.store(((btn as i64) << 48) | ((x as i64) << 24) | (y as i64), Ordering::Release);
+    }
+
+    unsafe extern "C" fn fake_suppress() -> u8 {
+        u8::from(SUPPRESS.load(Ordering::Acquire))
+    }
+
+    /// One SDL event in a zeroed, aligned 56-byte buffer: type, button and position.
+    #[repr(C, align(8))]
+    struct Ev([u8; SDL_EVENT_SIZE]);
+
+    fn send(ty: u32, button: u8, x: i32, y: i32) -> i32 {
+        let mut ev = Ev([0; SDL_EVENT_SIZE]);
+        ev.0[0..4].copy_from_slice(&ty.to_le_bytes());
+        ev.0[0x10] = button;
+        ev.0[0x14..0x18].copy_from_slice(&x.to_le_bytes());
+        ev.0[0x18..0x1C].copy_from_slice(&y.to_le_bytes());
+        unsafe { on_win_message(ev.0.as_mut_ptr() as isize) }
+    }
+
+    fn drag_state() -> DragState {
+        STATE.lock().state
+    }
+
+    #[test]
+    fn a_drag_rides_out_the_clear_view_gate_and_top_down_keeps_its_middle_press() {
+        let _guard = crate::services::INPUT_TEST_LOCK.lock();
+        reset_for_test();
+        crate::services::ui::pointer_capture::reset_for_test();
+        let mut slot: isize = fake_forward as *const () as usize as isize;
+        let prev_next = test_swap_next_win(&raw mut slot);
+        unsafe { crate::services::ui::ui_input::set_kept_press_cb(fake_kept_press as *const () as usize) };
+        let bridge = crate::services::camera::bridge::CameraUiBridgeConfig {
+            any_suppress_cb: fake_suppress as *const () as usize,
+            ..Default::default()
+        };
+        unsafe { crate::services::camera::bridge::configure(&bridge) };
+        let reset_counts = || {
+            FORWARDED.store(0, Ordering::Release);
+            KEPT.store(0, Ordering::Release);
+        };
+        let (down, up, motion) = (SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION);
+
+        // Chase: the engine keeps its orbit press; near a wall the clear-view gate flickers on mid-drag.
+        crate::services::camera::service::test_set_verdict(true, GATE_ACTIVE, 0);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 400, 300), 1);
+        assert_eq!((FORWARDED.load(Ordering::Acquire), KEPT.load(Ordering::Acquire)), (1, 0));
+        assert_eq!(drag_state(), DragState::Looking);
+        for g in [GATE_CLEAR_VIEW, GATE_LOCKED, GATE_OFF, GATE_ACTIVE, GATE_CLEAR_VIEW] {
+            crate::services::camera::service::test_set_verdict(true, g, 0);
+            assert_eq!(send(motion, 0, 410, 305), 0);
+            assert_eq!(drag_state(), DragState::Looking, "gate {g} must not end the drag (issue 435)");
+        }
+        crate::services::camera::service::test_set_verdict(true, GATE_DIALOG, 0);
+        assert_eq!(send(motion, 0, 420, 310), 0);
+        assert_eq!(drag_state(), DragState::Idle, "a dialog camera ends the drag");
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 420, 310), 1, "the engine had the press, so it gets the release");
+
+        // Top-down with the mode master off (as played): CX keeps the press and its release; focus and chords still run.
+        for (gate, label) in [(GATE_OFF, "off"), (GATE_CLEAR_VIEW, "clear-view"), (GATE_ACTIVE, "active")] {
+            crate::services::camera::service::test_set_verdict(true, gate, MODE_TOP_DOWN);
+            reset_counts();
+            assert_eq!(send(down, SDL_BUTTON_MIDDLE, 100, 200), 0, "{label}: the press is CX's");
+            assert_eq!(FORWARDED.load(Ordering::Acquire), 0, "{label}: the engine never sees the press");
+            assert_eq!(KEPT.load(Ordering::Acquire), 1, "{label}: the pump's focus and chords run");
+            assert_eq!(KEPT_AT.load(Ordering::Acquire), (2 << 48) | (100 << 24) | 200);
+            assert_eq!(drag_state(), DragState::Looking);
+            crate::services::camera::service::test_set_verdict(true, GATE_CLEAR_VIEW, MODE_TOP_DOWN);
+            assert_eq!(send(motion, 0, 130, 220), 0);
+            assert_eq!(drag_state(), DragState::Looking, "{label}: clear-view does not end a top-down drag");
+            assert_eq!(send(up, SDL_BUTTON_MIDDLE, 130, 220), 0, "{label}: the release is kept with its press");
+            assert_eq!(FORWARDED.load(Ordering::Acquire), 0);
+            assert_eq!(drag_state(), DragState::Idle);
+            assert!(!STATE.lock().swallow_middle_up);
+        }
+
+        // A kept press whose look another gate ended still keeps its release; the next press starts clean.
+        crate::services::camera::service::test_set_verdict(true, GATE_OFF, MODE_TOP_DOWN);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 50, 60), 0);
+        crate::services::camera::service::test_set_verdict(true, GATE_CUTSCENE, MODE_TOP_DOWN);
+        assert_eq!(send(motion, 0, 70, 80), 0);
+        assert_eq!(drag_state(), DragState::Idle, "a cutscene ends the drag");
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 70, 80), 0, "the engine never had the press");
+        assert_eq!(FORWARDED.load(Ordering::Acquire), 0);
+
+        // Top-down while the camera is not the player's, or a modal CX window is up: the engine keeps the press.
+        for gate in [GATE_DIALOG, GATE_ATTACHED, GATE_NO_MODULE] {
+            crate::services::camera::service::test_set_verdict(true, gate, MODE_TOP_DOWN);
+            reset_counts();
+            assert_eq!(send(down, SDL_BUTTON_MIDDLE, 10, 20), 1, "gate {gate}: the stock press");
+            assert_eq!((FORWARDED.load(Ordering::Acquire), KEPT.load(Ordering::Acquire)), (1, 0));
+            assert_eq!(send(motion, 0, 30, 40), 0);
+            assert_eq!(drag_state(), DragState::Idle, "gate {gate} ends the look");
+            assert_eq!(send(up, SDL_BUTTON_MIDDLE, 30, 40), 1, "gate {gate}: its release goes with it");
+        }
+        crate::services::camera::service::test_set_verdict(true, GATE_OFF, MODE_TOP_DOWN);
+        SUPPRESS.store(true, Ordering::Release);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 10, 20), 1, "a modal CX window: the stock press");
+        assert_eq!(KEPT.load(Ordering::Acquire), 0);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 10, 20), 1);
+        assert_eq!(drag_state(), DragState::Idle);
+        SUPPRESS.store(false, Ordering::Release);
+
+        crate::services::camera::bridge::clear_for_test();
+        unsafe { crate::services::ui::ui_input::set_kept_press_cb(0) };
+        test_swap_next_win(prev_next);
+        crate::services::camera::service::reset_for_test();
+        crate::services::ui::pointer_capture::reset_for_test();
+        reset_for_test();
+    }
+
+    static OVER_CX: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn fake_hit_test(_x: i32, _y: i32) -> u8 {
+        u8::from(OVER_CX.load(Ordering::Acquire))
+    }
+
+    #[test]
+    fn a_middle_press_over_a_window_turns_the_top_down_camera() {
+        // #486, the rule: only where CX keeps the press, with the switch on, never over NUI or during another drag.
+        assert!(middle_over_window_rule(true, true, false, false));
+        assert!(!middle_over_window_rule(false, true, false, false), "topdown.overwindows off: the window keeps it");
+        assert!(!middle_over_window_rule(true, false, false, false), "the game keeps the press: no override");
+        assert!(!middle_over_window_rule(true, true, true, false), "a server NUI window keeps its press");
+        assert!(!middle_over_window_rule(true, true, false, true), "an item or a window on the move");
+
+        let _guard = crate::services::INPUT_TEST_LOCK.lock();
+        reset_for_test();
+        crate::services::ui::pointer_capture::reset_for_test();
+        let mut slot: isize = fake_forward as *const () as usize as isize;
+        let prev_next = test_swap_next_win(&raw mut slot);
+        unsafe { crate::services::ui::ui_input::set_kept_press_cb(fake_kept_press as *const () as usize) };
+        let bridge = crate::services::camera::bridge::CameraUiBridgeConfig {
+            hit_test_cb: fake_hit_test as *const () as usize,
+            any_suppress_cb: fake_suppress as *const () as usize,
+            ..Default::default()
+        };
+        unsafe { crate::services::camera::bridge::configure(&bridge) };
+        let reset_counts = || {
+            FORWARDED.store(0, Ordering::Release);
+            KEPT.store(0, Ordering::Release);
+        };
+        let (down, up, motion) = (SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP, SDL_MOUSEMOTION);
+        OVER_CX.store(true, Ordering::Release);
+
+        // Top-down over a CX window (a chat frame): CX keeps the press and turns; the window never sees it.
+        crate::services::camera::service::test_set_verdict(true, GATE_OFF, MODE_TOP_DOWN);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 600, 900), 0, "the press is the look's");
+        assert_eq!((FORWARDED.load(Ordering::Acquire), KEPT.load(Ordering::Acquire)), (0, 1));
+        assert_eq!(drag_state(), DragState::Looking);
+        assert_eq!(STATE.lock().mid_verdict, MID_LOOK_OVER);
+        assert!(STATE.lock().mid_down_ms != 0, "the press is open");
+        assert_eq!(send(motion, 0, 640, 910), 0, "the motion is the turn's");
+        assert_eq!(drag_state(), DragState::Looking);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 640, 910), 0, "the release is kept with its press");
+        assert_eq!(FORWARDED.load(Ordering::Acquire), 0);
+        assert_eq!(drag_state(), DragState::Idle);
+        assert_eq!(STATE.lock().mid_down_ms, 0, "the release closed the press");
+        assert!(STATE.lock().mid_up_ms != 0);
+
+        // Nothing under the press: the plain look, as before.
+        OVER_CX.store(false, Ordering::Release);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 1600, 700), 0);
+        assert_eq!(STATE.lock().mid_verdict, MID_LOOK);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 1600, 700), 0);
+        assert_eq!(drag_state(), DragState::Idle);
+        OVER_CX.store(true, Ordering::Release);
+
+        // The switch off: the window takes the press, as before #486.
+        crate::runtime::knobs::bind_bool(b"topdown.overwindows", false, false).unwrap();
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 600, 900), 1, "the window's press");
+        assert_eq!((FORWARDED.load(Ordering::Acquire), KEPT.load(Ordering::Acquire)), (1, 0));
+        assert_eq!(drag_state(), DragState::Idle);
+        assert_eq!(STATE.lock().mid_verdict, MID_WINDOW);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 600, 900), 1);
+        crate::runtime::knobs::bind_bool(b"topdown.overwindows", true, true).unwrap();
+
+        // A modal CX window or a dialog: the game keeps the press there anyway, so the window under it takes it.
+        SUPPRESS.store(true, Ordering::Release);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 600, 900), 1);
+        assert_eq!(drag_state(), DragState::Idle);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 600, 900), 1);
+        SUPPRESS.store(false, Ordering::Release);
+        crate::services::camera::service::test_set_verdict(true, GATE_DIALOG, MODE_TOP_DOWN);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 600, 900), 1);
+        assert_eq!(drag_state(), DragState::Idle);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 600, 900), 1);
+
+        // Chase keeps the stock rule: the engine keeps its orbit press, and the window under it takes it.
+        crate::services::camera::service::test_set_verdict(true, GATE_ACTIVE, 0);
+        reset_counts();
+        assert_eq!(send(down, SDL_BUTTON_MIDDLE, 600, 900), 1);
+        assert_eq!(drag_state(), DragState::Idle);
+        assert_eq!(send(up, SDL_BUTTON_MIDDLE, 600, 900), 1);
+
+        OVER_CX.store(false, Ordering::Release);
+        crate::services::camera::bridge::clear_for_test();
+        unsafe { crate::services::ui::ui_input::set_kept_press_cb(0) };
+        test_swap_next_win(prev_next);
+        crate::services::camera::service::reset_for_test();
+        crate::services::ui::pointer_capture::reset_for_test();
+        reset_for_test();
     }
 
     #[test]

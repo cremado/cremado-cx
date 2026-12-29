@@ -61,6 +61,13 @@ internal static unsafe class PltPalettes
     /// <summary>Has any slot been read? False means every PLT in the scene would resolve black, which is the
     /// one state this class must not reach quietly.</summary>
     internal static bool Loaded => _t->Loaded > 0;
+    /// <summary>Every slot read. Until then <see cref="LoadMissing"/> keeps trying the slots that missed: one
+    /// loaded slot is not "the palettes loaded" -- a slot left unset resolves its PLT layers BLACK.</summary>
+    internal static bool AllLoaded => _t->Loaded >= Slots;
+    /// <summary>Passes each slot has missed, for the quiet retry and its one closing line.</summary>
+    private static readonly int[] _misses = new int[Slots];
+    /// <summary>The slot's last miss found the palette but could not read or decode it: retried rarely, not each frame.</summary>
+    private static readonly bool[] _unreadable = new bool[Slots];
     private static bool _loudEmpty;
 
     internal static void Attach(ExtenderLog log) => _log = log;
@@ -69,8 +76,13 @@ internal static unsafe class PltPalettes
     /// <paramref name="resref"/>. Game thread; reads the resource synchronously, as the engine does (seven
     /// 180 KiB TGAs at boot). False means the resource is missing, which is loud and counted -- a missing
     /// palette would otherwise be a silently black creature.</summary>
-    internal static bool SetPalette(int slot, string resref)
+    internal static bool SetPalette(int slot, string resref) => SetPalette(slot, resref, quiet: false, out _);
+
+    /// <summary><see cref="SetPalette(int, string)"/>; <paramref name="quiet"/> drops the miss line, for a retry whose
+    /// first miss was already logged, and <paramref name="absent"/> says a miss found no such palette yet.</summary>
+    private static bool SetPalette(int slot, string resref, bool quiet, out bool absent)
     {
+        absent = false;
         if ((uint)slot >= Slots)
         {
             _refused++;
@@ -78,13 +90,19 @@ internal static unsafe class PltPalettes
             return false;
         }
         _slotNames[slot] = string.IsNullOrEmpty(resref) ? Default[slot] : resref;
-        if (!ReadTga(resref, out byte[]? rgba, out int w, out int h, out string? why))
+        if (!ReadTga(resref, out byte[]? rgba, out int w, out int h, out string? why, out absent))
         {
+            if (quiet) return false;   // a retry's miss: its first was counted and said
             _refused++;
             _log?.Always($"PltPalettes: \"{resref}\" did not load into slot {slot} -- {why}. "
                        + (_t->Set[slot] ? "That slot KEEPS ITS PREVIOUS PALETTE, so its PLT layers show the wrong colours"
                                      : "Every PLT layer whose rows fall in that slot resolves BLACK"));
             return false;
+        }
+        if (!_t->Set[slot] && _misses[slot] > 0)
+        {
+            _refused--;   // its first miss was the key table filling, not a refusal
+            _log?.Always($"PltPalettes: \"{resref}\" loaded into slot {slot} after {_misses[slot]} missed pass(es)");
         }
         fixed (byte* p = rgba) cxrs_tex_palette_fill(slot, p, (nuint)rgba!.Length, w, h);
         return true;
@@ -107,7 +125,7 @@ internal static unsafe class PltPalettes
         if (cxrs_tex_palette_make() != 0 || _loudEmpty) return;
         _loudEmpty = true;
         _log?.Always("PltPalettes: asked to upload a master palette with NO slot loaded -- every PLT "
-                   + "would resolve black. Refusing; PltPalettes.LoadDefaults has not run or every "
+                   + "would resolve black. Refusing; PltPalettes.LoadMissing (LoadDefaults with Alloy off) has not run or every "
                    + "palette resource was missing (its own lines say which)");
     }
 
@@ -144,6 +162,25 @@ internal static unsafe class PltPalettes
             _log?.Always("PltPalettes: not one of the seven palettes loaded -- every PLT resolves BLACK. The "
                        + "per-slot lines above say why");
         }
+    }
+
+    // The first passes run while the base key table is still filling, so one can find some palettes and miss the rest: slot 6,
+    // both tattoo layers and the irises painted in them, stayed black for the session.
+    /// <summary>The defaults for the slots still unset, called each frame until all seven are read: a slot never asked again
+    /// draws its PLT layers BLACK. One line when a slot first misses and one when it lands; one still absent after 600 passes
+    /// is asked every 60th, one found but unreadable every 600th.</summary>
+    internal static void LoadMissing()
+    {
+        for (int s = 0; s < Slots; s++)
+        {
+            if (_t->Set[s]) continue;
+            int m = _misses[s];
+            int every = _unreadable[s] ? 600 : m > 600 ? 60 : 1;
+            if (m % every != 0) { _misses[s] = m + 1; continue; }
+            if (!SetPalette(s, Default[s], quiet: m > 0, out bool absent)) { _misses[s] = m + 1; _unreadable[s] = !absent; }
+        }
+        if (!Loaded && !_loudEmpty && _misses[0] == 1 && !_unreadable[0])
+            _log?.Always("PltPalettes: no palette is in the resource tables yet -- retrying each frame, quietly");
     }
 
     /// <summary>Bitmask (bits 0..<see cref="Slots"/>-1) of slots whose active resref appears in
@@ -205,10 +242,12 @@ internal static unsafe class PltPalettes
     internal static void ContextLost() => cxrs_tex_palette_lost();
 
     /// <summary>One palette TGA, decoded to RGBA8 in memory order (the engine's own TGA read swaps R and B,
-    /// which <see cref="RasterReader.PrepareTga"/> reproduces). Game thread.</summary>
-    private static bool ReadTga(string resref, out byte[]? rgba, out int w, out int h, out string? why)
+    /// which <see cref="RasterReader.PrepareTga"/> reproduces). Game thread. <paramref name="absent"/>: the miss found no
+    /// such palette, so it may still turn up.</summary>
+    private static bool ReadTga(string resref, out byte[]? rgba, out int w, out int h, out string? why, out bool absent)
     {
         rgba = null; w = h = 0;
+        absent = true;
         if (!ResLocate.Ready && !ResLocate.Attach(out why))
         {
             why ??= "the resource manager is not attached";
@@ -231,6 +270,7 @@ internal static unsafe class PltPalettes
             if (!ResLocate.Locate(table, entry, resId, out loc, out why, out ResLocate.Source src, allowResident: true))
             { why ??= $"the resource is {src}"; return false; }
         }
+        absent = false;   // located: a miss from here read or decoded it
         if (loc.Kind != KindNwSync)
         {
             if (!_handles.Read(loc, out ReadOnlySpan<byte> raw, out why)) return false;

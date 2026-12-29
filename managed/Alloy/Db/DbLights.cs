@@ -24,6 +24,7 @@ internal static partial class DbLights
         public int AreaIdx, LocalIdx;
         public Vector3 BaseCol;
         public float BaseRange, BaseMul, Keep, Phase;
+        public float LiftReach; // what the shadow origin's lift adds to the cube's range (RecordCaster)
     }
 
     private struct LightRef
@@ -38,13 +39,15 @@ internal static partial class DbLights
         public IntPtr Id;
         public Vector3 Pos, BaseCol;
         public float BaseRange, BaseMul, Keep, Phase;
-        public byte Flags; // bit0=Ambient, bit1=StaticFlag, bit2=Casts, bit3=Flickered, bit4=Blinded, bit5=Tile, bit6=Carried
+        public float Lift; // the light's shadow lift (DbLight.ShadowLift)
+        public byte Flags; // bit0=Ambient, bit1=StaticFlag, bit2=Casts, bit3=Flickered, bit4=Blinded, bit5=Tile, bit6=Carried, bit7=Borne by a creature
     }
 
     private struct StaticFlickerEntry
     {
         public StaticAdmittedLight Light;
         public int AreaIdx, LocalIdx;
+        public float LiftReach;
     }
 
     private sealed class LightCacheState
@@ -70,6 +73,7 @@ internal static partial class DbLights
         public bool[] StaticOutAmb = new bool[64];
         public bool[] StaticOutStatic = new bool[64];
         public int[] StaticOutSetIdx = new int[64];
+        public bool[] StaticOutCarried = new bool[64];
         public IntPtr[] StaticOutLocalId = new IntPtr[64];
         public Vector3[] StaticOutLocalPos = new Vector3[64];
         public float[] StaticOutLocalRange = new float[64];
@@ -82,7 +86,7 @@ internal static partial class DbLights
         public bool TableValid, HadStaticFlickerZeroSkipped;
         public uint SceneVal, BlindVal;
         public float RadiusMult, FlickerVar;
-        public uint LightRev;
+        public uint LightRev, ShadowKnobs;
         public int LightCount, LitHigh, LitLive, TileHigh, TileLive;
         public long LitMark;
         public bool HaveArea, Night, BakeProduces;
@@ -267,6 +271,7 @@ internal static partial class DbLights
         _cache.RadiusMult = radiusMult;
         _cache.FlickerVar = Lighting.Flicker.V;
         _cache.LightRev = DbInputs.LightRev;
+        _cache.ShadowKnobs = ShadowKnobs();
         _cache.LightCount = DbInputs.LightCount;
         _cache.LitHigh = SceneDb.Lights.High;
         _cache.LitLive = SceneDb.Lights.Live;
@@ -308,6 +313,7 @@ internal static partial class DbLights
                 Array.Copy(_cache.StaticOutAmb, FrameInputs.AreaLightAmbient, sa);
                 Array.Copy(_cache.StaticOutStatic, FrameInputs.AreaLightStatic, sa);
                 Array.Copy(_cache.StaticOutSetIdx, FrameInputs.AreaLightSetIndex, sa);
+                Array.Copy(_cache.StaticOutCarried, FrameInputs.AreaLightCarried, sa);
                 Array.Fill(FrameInputs.AreaLightSlot, -1, 0, sa);
                 FrameInputs.LightCount = sa;
                 FrameInputs.LiveLightCount = sa;
@@ -370,7 +376,7 @@ internal static partial class DbLights
                     FrameInputs.AreaLightSetIndex[areaIdx] = setIndex;
                     if (sf.LocalIdx >= 0 && !subtracts)
                     {
-                        FrameInputs.LocalLightRange[sf.LocalIdx] = adjR;
+                        FrameInputs.LocalLightRange[sf.LocalIdx] = adjR + sf.LiftReach;
                         FrameInputs.LocalLightColor[sf.LocalIdx] = rgb;
                     }
                     if (_cache.FlickerCount == _cache.Flickers.Length)
@@ -385,6 +391,7 @@ internal static partial class DbLights
                         BaseMul = e.BaseMul,
                         Keep = e.Keep,
                         Phase = e.Phase,
+                        LiftReach = sf.LiftReach,
                     };
                 }
             }
@@ -442,19 +449,21 @@ internal static partial class DbLights
                 bool staticFlag = (e.Flags & 2) != 0;
                 bool casts = (e.Flags & 4) != 0;
                 bool blinded = (e.Flags & 16) != 0;
+                bool borne = (e.Flags & 128) != 0;
                 bool subtracts = Subtracts(rgb);
                 int setIndex = -1;
                 bool isStatic = !subtracts && LightmapBake.RecordDb(e.Id, e.Pos, adjR, rgb, ambient, staticFlag, out setIndex);
                 if (blinded) continue;
                 int areaIdx = FrameInputs.LightCount;
-                FrameInputs.RecordAreaLight(e.Id, e.Pos, adjR, rgb, ambient, isStatic, setIndex);
+                FrameInputs.RecordAreaLight(e.Id, e.Pos, adjR, rgb, ambient, isStatic, setIndex, carried: borne);
                 _admitted++;
                 if (isStatic) _static++;
                 int localIdx = -1;
-                if (!ambient && casts && !subtracts)
+                float liftReach = 0f;
+                if (CastsCube(ambient, casts, subtracts, borne))
                 {
                     localIdx = FrameInputs.LocalLightCount;
-                    FrameInputs.RecordLocalLight(e.Id, e.Pos, adjR, rgb, carried: (e.Flags & 64) != 0);
+                    liftReach = RecordCaster(e.Id, e.Pos, adjR, rgb, e.Lift, carried: (e.Flags & 64) != 0);
                 }
                 if (flickered)
                 {
@@ -470,6 +479,7 @@ internal static partial class DbLights
                         BaseMul = e.BaseMul,
                         Keep = e.Keep,
                         Phase = e.Phase,
+                        LiftReach = liftReach,
                     };
                     if (_cache.StaticFlickerCount == _cache.StaticFlickers.Length)
                         Array.Resize(ref _cache.StaticFlickers, _cache.StaticFlickers.Length * 2);
@@ -478,6 +488,7 @@ internal static partial class DbLights
                         Light = e,
                         AreaIdx = areaIdx,
                         LocalIdx = localIdx,
+                        LiftReach = liftReach,
                     };
                 }
             }
@@ -492,6 +503,7 @@ internal static partial class DbLights
                 Array.Resize(ref _cache.StaticOutAmb, cap);
                 Array.Resize(ref _cache.StaticOutStatic, cap);
                 Array.Resize(ref _cache.StaticOutSetIdx, cap);
+                Array.Resize(ref _cache.StaticOutCarried, cap);
             }
             if (sa > 0)
             {
@@ -501,6 +513,7 @@ internal static partial class DbLights
                 Array.Copy(FrameInputs.AreaLightAmbient, _cache.StaticOutAmb, sa);
                 Array.Copy(FrameInputs.AreaLightStatic, _cache.StaticOutStatic, sa);
                 Array.Copy(FrameInputs.AreaLightSetIndex, _cache.StaticOutSetIdx, sa);
+                Array.Copy(FrameInputs.AreaLightCarried, _cache.StaticOutCarried, sa);
             }
             if (sl > _cache.StaticOutLocalId.Length)
             {
@@ -580,6 +593,7 @@ internal static partial class DbLights
             || _cache.RadiusMult != radiusMult
             || _cache.FlickerVar != Lighting.Flicker.V
             || _cache.LightRev != DbInputs.LightRev
+            || _cache.ShadowKnobs != ShadowKnobs()
             || _cache.LightCount != DbInputs.LightCount
             || _cache.LitHigh != SceneDb.Lights.High
             || _cache.LitLive != SceneDb.Lights.Live
@@ -676,7 +690,7 @@ internal static partial class DbLights
             if ((uint)e.LocalIdx < (uint)localCount && FrameInputs.LocalLightId[e.LocalIdx] == e.Id)
             {
                 FrameInputs.LocalLightColor[e.LocalIdx] = rgb;
-                FrameInputs.LocalLightRange[e.LocalIdx] = adjR;
+                FrameInputs.LocalLightRange[e.LocalIdx] = adjR + e.LiftReach;
             }
         }
         return true;
@@ -700,6 +714,7 @@ internal static partial class DbLights
         Mix(ref h, (uint)BitConverter.SingleToInt32Bits(_cache.RadiusMult));
         Mix(ref h, (uint)BitConverter.SingleToInt32Bits(Lighting.Flicker.V));
         Mix(ref h, DbInputs.LightRev);
+        Mix(ref h, ShadowKnobs());
         if (t.HaveArea)
         {
             // CX-188: the palette PAIR used to be mixed and the day/night switch with it. The fold already
@@ -756,6 +771,8 @@ internal static partial class DbLights
         Mix(ref h, (uint)BitConverter.SingleToInt32Bits(l.Colour.Z));
         Mix(ref h, (uint)BitConverter.SingleToInt32Bits(l.Radius));
         Mix(ref h, (uint)BitConverter.SingleToInt32Bits(l.Multiplier));
+        Mix(ref h, (uint)BitConverter.SingleToInt32Bits(l.ShadowLift));
+        Mix(ref h, SceneDb.Objects.Valid(l.Obj) ? SceneDb.ObjSeamFlags[l.Obj.Index] & (uint)(SeamFlag.LightShadowsSet | SeamFlag.LightShadows) : 0u);
         Mix(ref h, (l.Enabled ? 1u : 0u) | (l.Static ? 2u : 0u));
     }
 
@@ -820,7 +837,10 @@ internal static partial class DbLights
         bool subtracts = Subtracts(rgb);
         int setIndex = -1;
         bool isStatic = !subtracts && LightmapBake.RecordDb(l.Id, pos, adjR, rgb, ambient, l.Static, out setIndex);
-        bool casts = l.Lit >= 0 ? SceneDb.LitShadow[l.Lit] : l.Def is { Shadow: true };
+        bool casts = l.Lit >= 0 ? SceneDb.LitShadow[l.Lit] : ObjectLightCasts(in l);
+        // two questions of the same attachment chain: does a creature bear it (light.carrycap, light.carrywrap, shadow.carried),
+        // and does anything that moves hold it, a door or an effect too (the near plane of its moving casters' page)
+        bool borne = Carried(l.Obj);
         bool carried = casts && !ambient && DbInputs.Carried(in l);
         if (recordStatic)
         {
@@ -833,21 +853,24 @@ internal static partial class DbLights
                 BaseMul = inten,
                 Keep = keep,
                 Phase = phase,
-                Flags = (byte)((ambient ? 1 : 0) | (l.Static ? 2 : 0) | (casts ? 4 : 0) | (flickered ? 8 : 0) | (blinded ? 16 : 0) | (tile ? 32 : 0) | (carried ? 64 : 0)),
+                Lift = l.ShadowLift,
+                Flags = (byte)((ambient ? 1 : 0) | (l.Static ? 2 : 0) | (casts ? 4 : 0) | (flickered ? 8 : 0) | (blinded ? 16 : 0) | (tile ? 32 : 0)
+                               | (carried ? 64 : 0) | (borne ? 128 : 0)),
             });
         }
         if (blinded) return;
         int areaIdx = FrameInputs.LightCount;
-        FrameInputs.RecordAreaLight(l.Id, pos, adjR, rgb, ambient, isStatic, setIndex);
+        FrameInputs.RecordAreaLight(l.Id, pos, adjR, rgb, ambient, isStatic, setIndex, carried: borne);
         _admitted++;
         if (isStatic) _static++;
         // A local (shadow-casting) light is a non-ambient one that asked to cast: a static placeable's says so in
         // its Lit record, an object light through its LightDef. A tile's own light is ambient, so never casts.
         int localIdx = -1;
-        if (!ambient && casts && !subtracts)
+        float liftReach = 0f;
+        if (CastsCube(ambient, casts, subtracts, borne))
         {
             localIdx = FrameInputs.LocalLightCount;
-            FrameInputs.RecordLocalLight(l.Id, pos, adjR, rgb, carried);
+            liftReach = RecordCaster(l.Id, pos, adjR, rgb, l.ShadowLift, carried);
         }
         if (flickered)
         {
@@ -863,8 +886,58 @@ internal static partial class DbLights
                 BaseMul = inten,
                 Keep = keep,
                 Phase = phase,
+                LiftReach = liftReach,
             };
         }
+    }
+
+    /// <summary>Does an admitted light get a cube? A non-ambient caster that adds light, and under <c>shadow.carried</c>
+    /// off never one a creature carries.</summary>
+    private static bool CastsCube(bool ambient, bool casts, bool subtracts, bool carried)
+        => !ambient && casts && !subtracts && (Shadows.Carried.V || !carried);
+
+    /// <summary>Record one caster's cube: cast from the light's shadow origin (lifted under <c>shadow.stocklight</c>) and
+    /// reaching every point the light lights, since the receiver reads past the far plane as lit and a shorter cube ends
+    /// the shadow on a square; <paramref name="carried"/> picks its near plane. Returns the reach the lift added.</summary>
+    private static float RecordCaster(IntPtr id, Vector3 pos, float adjR, Vector3 rgb, float shadowLift, bool carried)
+    {
+        float extra = 0f;
+        if (Shadows.StockLight.V) { pos.Z += shadowLift; extra = MathF.Abs(shadowLift); }
+        FrameInputs.RecordLocalLight(id, pos, adjR + extra, rgb, carried);
+        return extra;
+    }
+
+    /// <summary>The shadow knobs a rig was built under: they decide which lights cast and where a cube sits, so a flip
+    /// rebuilds the cached static rig as well as the dynamic part.</summary>
+    private static uint ShadowKnobs() => (Shadows.Carried.V ? 1u : 0u) | (Shadows.StockLight.V ? 2u : 0u);
+
+    /// <summary>Does an object light cast? Its node's own <c>shadow</c>, or under <c>shadow.stocklight</c> the live flag
+    /// <c>SetShadows</c> set on its object for a node marked isdynamic or affectdynamic (how a light effect's progfx.2da row
+    /// asks to cast). Either one casts, so no light casts less than its model says. Off = the node's flag alone.</summary>
+    private static bool ObjectLightCasts(in DbLight l)
+    {
+        if (l.Def == null) return false;
+        bool dyn = l.Def.Dynamic || l.Def.AffectDynamic;
+        uint f = dyn && SceneDb.Objects.Valid(l.Obj) ? SceneDb.ObjSeamFlags[l.Obj.Index] : 0u;
+        return LightCastsAt(l.Def.Shadow, dyn, (f & (uint)SeamFlag.LightShadowsSet) != 0, (f & (uint)SeamFlag.LightShadows) != 0,
+                            Shadows.StockLight.V);
+    }
+
+    /// <summary><see cref="ObjectLightCasts"/>'s rule: the node's flag, or the live one where <c>SetShadows</c> ran
+    /// (<paramref name="liveSet"/>) on a dynamic node under <paramref name="stock"/>. The live flag adds a caster, never takes one.</summary>
+    internal static bool LightCastsAt(bool nodeShadow, bool dynamicNode, bool liveSet, bool live, bool stock)
+        => nodeShadow || (stock && dynamicNode && liveSet && live);
+
+    /// <summary>Is a light on <paramref name="o"/> carried by a creature: the object, or one it rides up its attachment
+    /// chain (a held torch, a light effect, a light spell on its bearer), is a creature? Eight hops, as the caster walk.</summary>
+    internal static bool Carried(DbId o)
+    {
+        for (int hop = 0; hop < 8 && SceneDb.Objects.Valid(o); hop++)
+        {
+            if ((SceneDb.ObjFlags[o.Index] & ObjFlag.Creature) != 0) return true;
+            o = SceneDb.ObjAttachTo[o.Index];
+        }
+        return false;
     }
 
     /// <summary>A light with a negative channel subtracts (the Darkness spell's). Delegated to NaN-safe Rust.</summary>

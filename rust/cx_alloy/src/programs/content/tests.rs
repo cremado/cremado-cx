@@ -4,6 +4,7 @@
 use alloc::string::ToString;
 use alloc::vec;
 
+use cx_core::alloy::shader::source::get;
 use cx_vk::error::Refusal as Refused;
 use cx_vk::types::ShaderKind;
 
@@ -200,4 +201,64 @@ fn each_block_layout_has_a_program_of_its_own() {
         assert!(matches!(poll(Some(&dev), p, Variant::Forward, "", d, true), Polled::Ready(h) if graphics::free(&dev, h)));
     }
     release(p);
+}
+
+const STOCK_V: &[u8] = b"#define SHADER_TYPE 1\n#include \"inc_standard\"\nvoid main()\n{\n    ApplyStandardShader();\n}\n";
+const OWN_F: &[u8] = b"#define SHADER_TYPE 2\n#include \"inc_standard\"\nuniform float fGain;\nvoid main()\n{\n    \
+                       FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n    FragmentColor.rgb *= fGain;\n    \
+                       ApplyStandardShader();\n    gl_FragColor = FragmentColor;\n}\n";
+const SKY_F: &[u8] = b"uniform float fSkyGain;\nvoid main() { gl_FragColor = vec4(fSkyGain); }\n";
+
+/// A player's own copy of library `name`, which no compiler here takes.
+fn broken(name: &str) -> &'static [u8] {
+    (get(&format!("{name}.glsl"), &mut Mute) + "float BROKEN;\n").into_bytes().leak()
+}
+
+fn picky() -> Picky {
+    Picky { refuse: vec!["BROKEN"], ..Picky::default() }
+}
+
+/// A library is in every pair, so a player's own that does not compile would cost him all of them. Oracle: the word it
+/// carries, which the pair read again does not.
+#[test]
+fn a_pair_an_override_broke_is_read_again_without_it() {
+    let _g = chain::tests::alone();
+    fresh();
+    chain::tests::host(&[("v", STOCK_V), ("f", OWN_F), ("cx_fog", broken("cx_fog"))]);
+    let n = Names { vs: "v", fs: "f", native: (false, false) };
+    let (dev, with) = (FakeDevice::new(912), picky());
+    let (p, Ok(_)) = read(7, n, true) else { panic!("its halves are there") };
+    assert_eq!((ask(&dev, p, Variant::Forward), settle(&with)), (Polled::Waiting, 1));
+    let why = "AlloyRenderer: the Vulkan content 7 Forward program did not compile -- no BROKEN";
+    assert_eq!(ask(&dev, p, Variant::Forward), refused(why, false));
+    let (own, pair) = read_shipped(p, 7, n, true).expect("an override is in its text");
+    assert!(own != p && !pair.fs.contains("BROKEN") && pair.fragment.is_some());
+    release(p);
+    assert_eq!((ask(&dev, own, Variant::Forward), settle(&with)), (Polled::Waiting, 1));
+    assert!(matches!(ask(&dev, own, Variant::Forward), Polled::Ready(h) if graphics::free(&dev, h)));
+    // what does not build from here on has its own halves to blame
+    assert!(read_shipped(own, 7, n, true).is_none() && read_shipped(p, 7, n, true).is_none());
+    release(own);
+}
+
+/// Nothing else draws a hosted sky, so one an override broke is built around the shipped stages and the loss is counted.
+#[test]
+fn a_sky_an_override_broke_is_built_again_without_it() {
+    let _g = chain::tests::alone();
+    chain::tests::host(&[("sf", SKY_F), ("cx_fogmix", broken("cx_fogmix"))]);
+    chain::tests::said();
+    let n = Names { vs: "", fs: "sf", native: (false, false) };
+    let (dev, with) = (FakeDevice::new(913), picky());
+    let (got, params) = sky(&dev, n, false, "", DEV, &with).expect("the stage is there");
+    assert!(got.made && params.len() == 1);
+    assert_eq!(got.lost, ["sky /sf"]);
+    assert_eq!(*with.asked.borrow(), ["vk sky /sf vs", "vk sky /sf fs", "vk sky /sf vs", "vk sky /sf fs"]);
+    let said = chain::tests::said();
+    assert!(said.iter().any(|l| l.contains("did not build with an override of CX's own shaders in it")), "{said:?}");
+    assert!(graphics::free(&dev, got.handle));
+    // its own stage at fault: there is nothing to go back to, and nothing is counted
+    chain::tests::host(&[("sf", b"void main() { float BROKEN = 1.0; gl_FragColor = vec4(BROKEN); }\n")]);
+    let (got, _) = sky(&dev, n, false, "", DEV, &picky()).expect("the stage is there");
+    assert!(!got.made && got.lost.is_empty());
+    assert_eq!(dev.live("shader"), 0);
 }

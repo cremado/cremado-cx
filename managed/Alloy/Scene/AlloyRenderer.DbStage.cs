@@ -90,6 +90,34 @@ public sealed unsafe partial class AlloyRenderer
             TexRegistry.AddDependent(new TexId(d.TexVal[k]), d.Part[k]);
     }
 
+    /// <summary>Is <paramref name="diffuse"/>, on a part of <paramref name="recipe"/> with nothing drawable yet, still on its
+    /// way? Then the part sits out rather than draw the white texel (<see cref="DiffuseWaits"/>). Any thread.</summary>
+    internal static bool DiffuseOnItsWay(int recipe, TexId diffuse)
+    {
+        string material = DrawRecipe.Mesh(recipe) is { } m ? MtrDef.NameOf(m) : "";
+        TexState state = TexRegistry.StateOf(diffuse);
+        bool waits = DiffuseWaits(diffuse.IsNull, state, material);
+        // a material no read is coming for (its queue was full when it was asked) is asked here, so every wait ends
+        if (waits && state == TexState.Failed && !OverrideReset.Asking(material)) OverrideReset.Missing(material);
+        return waits;
+    }
+
+    /// <summary>A recorded table of upstream's is held to (<see cref="UpstreamRulesForCheck"/>): a part draws the white texel while its picture
+    /// is on its way, and nobody is told apart for fading as a whole or for being a creature's (<see cref="FoliageOitEligible"/>).</summary>
+    private sealed class RecordedState { public bool On; }
+    private static readonly RecordedState _recorded = new();
+
+    /// <summary>What the stage and the fold are told of our own choosing.</summary>
+    private static StageTable.Rule StageRules
+        => (Shadows.FadeCast.V ? StageTable.Rule.FadeCasts : 0) | (_recorded.On ? StageTable.Rule.NoneFaded : 0);
+
+    /// <summary>The sit-out verdict on its terms: a diffuse is named (<paramref name="none"/> false) and either still loading, or
+    /// failed under a material name whose <c>.mtr</c> has not answered or is to be asked again. No diffuse, or a failed one with
+    /// nothing left to ask, draws the engine's white: <c>AurTextureGetTID</c> answers 0 for its null texture too.</summary>
+    internal static bool DiffuseWaits(bool none, TexState state, string material)
+        => !none && (state == TexState.Loading
+                     || state == TexState.Failed && material.Length > 0 && (MtrDef.Pending(material) || OverrideReset.Asking(material)));
+
     /// <summary>The part's eight material handles onto its record, the only way a lit stage reaches its textures: an
     /// empty diffuse draws the white stand-in. <paramref name="slots"/> loses each map with no handle, which draws
     /// unbound. <paramref name="moved"/> says that the record has to be sent. False when a worker met what only the main thread may do: register an arrival on overflow, or mint the stand-in.</summary>
@@ -148,7 +176,7 @@ public sealed unsafe partial class AlloyRenderer
         if (registerDeps) _stageDep.RegMask[i] = regMask;
         // only a moved handle dirties the table, and its slot goes on the list: a static part is on no other
         if (moved) _texHDirty = true;
-        if (main)   // diagnostics: shared statics, main only
+        if (main && !_oCastOnly[i])   // diagnostics of what draws: shared statics, main only
         {
             TileTexProbe(part, recipe, hh[0]);
             DbBlackProbe(part, recipe, hh[0]);
@@ -273,6 +301,10 @@ public sealed unsafe partial class AlloyRenderer
             // (OwnedTextures.WhiteTid): handle 0 and GL name 0 sample transparent/opaque BLACK, which hid a door's sam.
             if (tid == 0)
             {
+                // P60c: never white while a real texture is coming -- the load in flight, or a name a material may still
+                // turn into another texture. The part sits out its frames and is asked again every frame until it draws. No
+                // diffuse, or a failed one nothing can change, keeps the engine's own white. A hidden caster is not seen, and casts solid.
+                if (!_recorded.On && !_oCastOnly[i] && DiffuseOnItsWay(recipe, diffuse)) { c = snap; Inc(ref Counters._skipTex); return Skipped; }
                 if (!main && OwnedTextures.WhiteName == 0) { c = snap; return Deferred; }
                 tid = main ? OwnedTextures.WhiteTid() : OwnedTextures.WhiteName;
             }
@@ -290,7 +322,7 @@ public sealed unsafe partial class AlloyRenderer
                 TexRegistry.TryDrawable(DbTexOf(part, recipe, s + 1), out uint mapName, out _);
                 _recTidS[i * MapSlots + s] = (int)mapName;
             }
-            // cleared only here, after all three things a retire invalidates: the handle row, the tid, the map tids
+            // cleared only here and in NameCasterTextures, after all three things a retire invalidates: the handle row, the tid, the map tids
             _gate[i].TexStale = false;
             // The memo's own invalidation edges, both named on _recTexStamp: a registry write (TableSerial) and
             // this part's override column (DbTexDirty, from the Dirty.Texture fold). A resolve that did not
@@ -348,12 +380,170 @@ public sealed unsafe partial class AlloyRenderer
         // The OBJECT flag stays: AurDisableShadowing is an explicit per-object opt-out, not a statement
         // about which shadow system is running.
         if (posed && _oCls[i] == (byte)AlloyClass.Blended && CasterContentFeature(i, blended: true) != 0) facts |= StageTable.Fact.Casts;
+        // shadow.meshflags and weather.coverall's views, the same as the fold asks them, so a part off the frustum and one in view cast alike
+        facts |= ShadowFacts(i, part, recipe, out float lane, out byte castView, ref c);
+        SetCastView(i, castView);
         todo = new()
         {
             Rank = k, Facts = facts | look.Of(cls, lit, feat), Feat = ShaderFeatures.WithPose(feat, posed),
-            Slack = posed && (DrawRecipe.Flags(recipe) & RecipeFlag.Dangly) != 0 ? DbAnim.DanglyCasterSlack(part) : 0f,
+            Slack = posed && (DrawRecipe.Flags(recipe) & RecipeFlag.Dangly) != 0 ? DbAnim.DanglyCasterSlack(part) : 0f, Lane = lane,
         };
         return Staged;
+    }
+
+    /// <summary>What the casters take of slot <paramref name="i"/>'s part by the fork's shadow rules, for the pass and for the fold ahead of it:
+    /// whether its model's flags and the views let it cast (<see cref="ViewsAdmit"/>), whether it is there to cast alone, whether it is a
+    /// head (P60, <see cref="HeadSkinEmi"/>), the lane that closes its record (<paramref name="lane"/>, <see cref="OccLane"/>) and the
+    /// views it leaves out (<paramref name="view"/>, <see cref="_castView"/>).</summary>
+    private static StageTable.Fact ShadowFacts(int i, int part, int recipe, out float lane, out byte view, ref StageCounters c)
+    {
+        RecipeFlag rf = DrawRecipe.Flags(recipe);
+        int o = SceneDb.PartObj[part].Index;
+        bool creature = CreatureObj(i) >= 0;
+        bool head = creature && DrawRecipe.HeadName(SceneDb.PartModel[part]?.Name);
+        lane = OccLane(creature, head && (rf & RecipeFlag.NoShadow) != 0, creature && !head && HeadHook(SceneDb.ObjAttachNode[o]),
+                       Shadows.HeadSelf.V, Shadows.HatSelf.V);
+        view = 0;
+        StageTable.Fact facts = head ? StageTable.Fact.Head : 0;
+        if ((rf & RecipeFlag.CastOnly) != 0) facts |= StageTable.Fact.CastOnly;
+        if ((SceneDb.ObjFlags[o] & (ObjFlag.NoShadow | ObjFlag.Sky)) == 0 && !ViewsAdmit(i, part, recipe, creature, out view, ref c))
+            facts |= StageTable.Fact.Mute;
+        return facts;
+    }
+
+    /// <summary>Does slot <paramref name="i"/>'s part cast by its model's own shadow flags (<see cref="MeshMayCast"/>), or for the cover alone
+    /// (<c>weather.coverall</c>)? A tile is its model's classification OR the placement <c>TileBuild</c> flagged: a sub-model or a loosely
+    /// classified tile MDL is still tile ground. A part only one of the two rules admits leaves out the other's <paramref name="view"/>
+    /// (<see cref="CastAdmits"/>); a creature's or a skinned part is never listed for the cover alone.</summary>
+    private static bool ViewsAdmit(int i, int part, int recipe, bool creature, out byte view, ref StageCounters c)
+    {
+        bool tile = DrawRecipe.TileModel(SceneDb.PartModel[part]) || (SceneDb.ObjFlags[SceneDb.PartObj[part].Index] & ObjFlag.Tile) != 0;
+        bool meshCasts = MeshMayCast(i, recipe, DbTexOf(part, recipe, 0), part, tile, creature, ref c);
+        return CastAdmits(true, meshCasts, (DrawRecipe.Flags(recipe) & RecipeFlag.CastOnly) != 0,
+                          !meshCasts && (_oBone[i] >= 0 || creature), Weather.CoverAll.V, out view);
+    }
+
+    /// <summary>The model's own shadow flags under <c>shadow.meshflags</c> (<see cref="MeshRule"/>). Past off, a hidden
+    /// <c>render 0</c> mesh casts (not on a tile); past hidden, a mesh marked <c>shadow 0</c> casts nothing on a creature's head
+    /// that keeps a caster (heads, <see cref="DrawRecipe.HeadModel"/>) or anywhere (all), where a tile part follows it only when
+    /// its diffuse is known to make it a card (<see cref="TileCard"/>): tile ground carries the flag for the stock shadow volumes.</summary>
+    private static bool MeshMayCast(int i, int recipe, TexId diffuse, int part, bool tile, bool creature, ref StageCounters c)
+    {
+        _castGuess[i] = false;
+        RecipeFlag rf = DrawRecipe.Flags(recipe);
+        int mode = Shadows.MeshFlags.V;
+        bool shadow0 = (rf & RecipeFlag.NoShadow) != 0;
+        // the head test reads the model's name and nodes: asked only where its answer is the one that counts
+        bool head = mode == Shadows.MeshFlagsHeads && shadow0 && !tile && creature && DrawRecipe.HeadModel(SceneDb.PartModel[part]);
+        int rule = MeshRule(mode, (rf & RecipeFlag.CastOnly) != 0, shadow0, tile, head);
+        if (rule >= 0) return rule != 0;
+        TexCoverage cov = TexRegistry.Coverage(diffuse);
+        float holes = TexRegistry.Holes(diffuse);
+        // still loading: cast until it lands, then re-stage seen or not (DbCastGuessesLanded); a worker writes only
+        // its own slot, so the open flag reaches _castGuesses through the counters' fold
+        if ((cov == TexCoverage.Unknown || holes < 0f) && TexRegistry.StateOf(diffuse) == TexState.Loading)
+        {
+            _castGuess[i] = true;
+            c.CastGuessed = true;
+            return true;
+        }
+        return !TileCard(_oCls[i], cov, holes, (_oSlots[i] & EnvSlot) != 0);
+    }
+
+    // P60 (Issues Log #454): a head shades none of itself. The mark rides emi.w: the slot mask has no bit left.
+    /// <summary>A lit record's <c>emi.w</c> class as Rust writes it (<c>stage/write.rs</c>, <c>write_stable</c>): 1 a tile,
+    /// <see cref="HeadSkinEmi"/> a creature's part-based head part (its skin and the meshes it marks shadow 0 alike,
+    /// <paramref name="head"/>), -1 any other creature part or an effect, 0 an object. Set whatever <c>shadow.headskin</c> reads.</summary>
+    internal static float EmiClass(bool tile, bool creature, bool fx, bool head)
+        => tile ? 1f : creature && head ? HeadSkinEmi : fx || creature ? -1f : 0f;
+
+    // P16 (Issues Log #416): what hangs on a creature's head casts from beyond its wearer's face.
+    /// <summary>A record's occ.w (<c>shadow.headself</c>, <c>shadow.hatself</c>), which the layered caster stages push by and the lit stage
+    /// reads nonzero as "on a creature": <paramref name="headPush"/> for a creature head's <c>shadow 0</c> mesh, <paramref name="hatPush"/>
+    /// for a part worn on a creature's head that is no head itself (<see cref="HeadHook"/>), <see cref="CreatureLane"/> for any
+    /// other creature part, and 0 off a creature. A push of 0 falls through to the lane.</summary>
+    internal static float OccLane(bool creature, bool headShadow0, bool worn, float headPush, float hatPush)
+        => !creature ? 0f : headShadow0 && headPush > 0f ? headPush : worn && hatPush > 0f ? hatPush : CreatureLane;
+
+    /// <summary>Is <paramref name="node"/> one of a creature's head hooks (<c>head_g</c>, <c>head</c>, a head effect hook)? A hat
+    /// or helmet hangs there; so does the part-based head itself, which <see cref="ShadowFacts"/> tells apart by its resref.</summary>
+    internal static bool HeadHook(string? node) => node != null && node.StartsWith("head", StringComparison.OrdinalIgnoreCase);
+
+    // P15 (Issues Log #416): the creature marker in occ.w.
+    /// <summary>The occ.w a creature part carries when it takes no head push: negative, so no layered caster pushes it, and
+    /// nonzero, so the lit stage gives its own surface the moving-caster layer's fitted sun bias (<c>shadow.biasfit</c>).</summary>
+    internal const float CreatureLane = -1f;
+
+    /// <summary><c>shadow.meshflags</c> where no texture decides: 1 casts, 0 does not, -1 = the tile part's diffuse decides
+    /// (all only). <paramref name="head"/> is a creature's part-based head that keeps a caster; off is v0.14.0's every drawn
+    /// part, hidden adds the hidden casters and drops nothing.</summary>
+    internal static int MeshRule(int mode, bool castOnly, bool shadow0, bool tile, bool head)
+        => mode == Shadows.MeshFlagsOff || (tile && castOnly) ? (castOnly ? 0 : 1)
+         : !shadow0 || mode == Shadows.MeshFlagsHidden ? 1
+         : mode == Shadows.MeshFlagsHeads ? (head && !tile ? 0 : 1)
+         : tile ? -1 : 0;
+
+    /// <summary>Does a tile part's diffuse make it a card or foliage, which follows its <c>shadow 0</c>, rather than ground?
+    /// Drawn see-through, its alpha coverage (not an env map's reflectivity), and at least <see cref="TileCardHoles"/> of
+    /// its texels cut. An answer still unknown (coverage, or the hole share of a format the scan skips) is ground.</summary>
+    internal static bool TileCard(byte cls, TexCoverage cov, float holes, bool envMapped)
+        => cls != (byte)AlloyClass.Opaque && (cov is TexCoverage.Cutout or TexCoverage.Blended) && !envMapped
+           && holes >= TileCardHoles;
+
+    /// <summary>The share of texels the 0.2 cutout drops from which a tile part reads as a card, not ground with stray
+    /// alpha. Not <c>shadow.maskholes</c>: that gate picks mask or slab for casting and keeps leaf cards solid.</summary>
+    internal const float TileCardHoles = 0.05f;
+
+    /// <summary>The slot's part is there for its shadow alone (<see cref="RecipeFlag.CastOnly"/>). The fold writes its record and says whether it
+    /// casts; a pass routes it only while that record does not stand (<c>route.rs</c>, <c>only_casts</c>), and draws it never.</summary>
+    internal static readonly bool[] _oCastOnly = StageTable.Pinned<bool>(MaxOwned);
+
+    /// <summary>Per slot: <see cref="MeshMayCast"/> let a tile part cast on a diffuse still loading, so the slot has to
+    /// re-stage once it lands, seen or not; an off-screen card would otherwise keep casting into the maps and the bake.</summary>
+    private static readonly bool[] _castGuess = new bool[MaxOwned];
+    private sealed class CastGuessState { public int Pending; public int Serial = -1; }
+    private static readonly CastGuessState _castGuesses = new();
+
+    /// <summary>Some tile part still casts on a guess: the lightmap bake waits, so a page is never cached on one.</summary>
+    internal static bool CastGuessesOpen => System.Threading.Volatile.Read(ref _castGuesses.Pending) != 0;
+
+    /// <summary>How many slots cast on a guess right now, for the bake's log lines. Cold: a walk of the slot table.</summary>
+    internal static int CastGuessCount()
+    {
+        int n = 0;
+        for (int i = 0; i < _ownCount; i++) if (_castGuess[i]) n++;
+        return n;
+    }
+
+    /// <summary>A stage said that some tile part casts on a guess (<see cref="StageCounters.CastGuessed"/>).</summary>
+    private static void NoteCastGuess() => System.Threading.Volatile.Write(ref _castGuesses.Pending, 1);
+
+    /// <summary>Re-stage every slot whose cast admission was a guess on a texture that has since landed or failed,
+    /// through the gate a retired texture name takes (<see cref="NoteTexStalePending"/>), so off-screen parts go too. From the
+    /// feed beside the reclassify, once per texture-table edge while any guess is open.</summary>
+    internal static void DbCastGuessesLanded()
+    {
+        CastGuessState s = _castGuesses;
+        int serial = TexRegistry.TableSerial;
+        if (System.Threading.Volatile.Read(ref s.Pending) == 0 || serial == s.Serial) return;
+        s.Serial = serial;
+        System.Threading.Interlocked.Exchange(ref s.Pending, 0);
+        bool marked = false;
+        for (int i = 0; i < _ownCount; i++)
+        {
+            if (!_castGuess[i]) continue;
+            int part = _oDbPart[i], recipe = _oDbRecipe[i];
+            if (part >= 0 && recipe >= 0 && TexRegistry.StateOf(DbTexOf(part, recipe, 0)) == TexState.Loading)
+            {
+                NoteCastGuess();
+                continue;
+            }
+            _castGuess[i] = false;
+            // the mark and the memo together, as a retired name's: one without the other never clears
+            _gate[i].TexStale = true; _recTexStamp[i] = 0;
+            marked = true;
+        }
+        if (marked) NoteTexStalePending();
     }
 
     /// <summary>What the content programs say of a class, light and feature, kept for the next part with the same: a share meets few.</summary>
@@ -372,7 +562,8 @@ public sealed unsafe partial class AlloyRenderer
                                     Issue.HostedBody(lit, feat) || Issue.ForwardOnlyHost(lit, feat) || blendedHost,
                                     _blendDepth && _prepassFeat && !ownDepth);
             return _facts = (moves ? StageTable.Fact.Deforms : 0) | (joins ? StageTable.Fact.Joins : 0)
-                          | (ContentPrograms.Cuts(feat) ? StageTable.Fact.Cuts : 0);
+                          | (ContentPrograms.Cuts(feat) ? StageTable.Fact.Cuts : 0)
+                          | (ContentPrograms.DropsFade(feat) ? StageTable.Fact.Unfaded : 0);
         }
     }
 

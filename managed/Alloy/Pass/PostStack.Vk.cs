@@ -28,7 +28,7 @@ internal static unsafe partial class PostStack
     }
 
     /// <summary>The stack on one device, replaced whole with the device: the stages, the ping-pong pair, the velocity
-    /// target, the TAA history and FSR's output.</summary>
+    /// target, the TAA history and the upscalers' outputs.</summary>
     private sealed class StackVkState
     {
         public VkBackend? Dev;
@@ -47,11 +47,19 @@ internal static unsafe partial class PostStack
         /// <summary>Cached stock-override flags for folding gamma/vibrance into the resolve without per-frame allocations.</summary>
         public bool FoldChecked, FoldChainUp, GammaStock, VibFsStock, VibStock;
         public ImageId A, B, Hist0, Hist1;
+        /// <summary>NVIDIA DLSS's display-size output, and the 1x1 exposure it reads when it does not measure its own.</summary>
+        public ImageId DlssOut, DlssExposure;
+        public int DlssW, DlssH;
+        /// <summary>The gain <see cref="DlssExposure"/> holds (NaN: none landed) and the image's move-back count last seen.</summary>
+        public float DlssExposureSet = float.NaN;
+        public int DlssExposureMoves;
+        /// <summary>DLSS rebuilt this frame: its output's alpha is not FSR's 1, so the resolve writes 1 itself.</summary>
+        public bool DlssDrew;
         /// <summary>The history images' move-back count the resolve last saw: a move starts their contents over.</summary>
         public int HistMoves;
         public int W, H, HistW, HistH, Cur;
         public bool HistValid, Up;
-        /// <summary>The last FSR dispatch started its history over.</summary>
+        /// <summary>The last upscale, FSR's or DLSS's, started its history over.</summary>
         public bool FsrReset;
         /// <summary>This frame's bare sky already carries the volumetric fog, laid ahead of the blended passes.</summary>
         public bool SkyFogged;
@@ -165,9 +173,10 @@ internal static unsafe partial class PostStack
         int dw = display[2], dh = display[3];
         int* full = stackalloc int[4] { 0, 0, dw, dh };
         int depthW = viewport[2], depthH = viewport[3];
-        bool fsr = FsrVk(vk, s, cl, ref hdr, depth, vp, vpClean, ref viewport, full, near, far, fovY, log);
+        // FSR 3.1, or NVIDIA DLSS in its place: either rebuilds the frame at the display size, and every later step reads it alike
+        bool upscaled = UpscaleVk(vk, s, cl, ref hdr, depth, vp, vpClean, ref viewport, full, near, far, fovY, log);
         bool dofRan = DofVk(vk, cl, ref hdr, depth, viewport, dw, dh, depthW, depthH, near, far, fovY,
-                            fsr ? PostChain.JitterUv : default, log, out DofCmd dofCmd);
+                            upscaled ? PostChain.JitterUv : default, log, out DofCmd dofCmd);
         if (!s.FoldChecked || s.FoldChainUp != ShaderResource.ChainUp)
         {
             s.FoldChecked = true;
@@ -183,7 +192,8 @@ internal static unsafe partial class PostStack
         float resolveGamma = EngineGamma, resolveVibrance = 0f;
         if (StagesDraw)
         {
-            bool resolveStock = PostChainVk.ResolveStock;
+            // post.fold off, or a viz view (which the stages still draw over): gamma and vibrance keep their own passes
+            bool resolveStock = PostChainVk.ResolveStock && Post.Fold.V && Post.Viz.V == 0;
             for (int i = 0; i < _stages.Length; i++)
             {
                 Stage st = _stages[i];
@@ -246,24 +256,24 @@ internal static unsafe partial class PostStack
         // the precipitation the scene held back: onto the upscaled frame, into the overlay the taa stage composites after its
         // resolve, or onto the scene's own frame when neither resolve ran after all
         ImageId wx = default;
-        if (taa && Weather.DrawsWhere(fsr, taa) == Weather.Site.AfterTaa)
+        if (taa && Weather.DrawsWhere(upscaled, taa) == Weather.Site.AfterTaa)
         {
             if (s.Stages[TaaAt].WxOn) wx = AlloyRenderer.VkWeatherOverlay(vk, dw, dh, log);
             else AlloyRenderer.VkWeatherNoOverlay(log);
         }
-        bool over = !wx.IsNull, wide = fsr || over;
+        bool over = !wx.IsNull, wide = upscaled || over;
         if (!AlloyRenderer.VkWeatherLate(vk, cl, over ? wx : hdr, over, wide ? dw : viewport[2], wide ? dh : viewport[3], near, far, log))
             return false;
-        ImageId vel = taa || fsr ? VkVelocity : default;
+        ImageId vel = taa || upscaled ? VkVelocity : default;
         ImageId layer = AlloyRenderer.VkGlowLayer;
-        ImageId held = (fsr || taa) && !layer.IsNull
-            ? AlloyRenderer.VkGlowResolve(vk, cl, layer, depth, depthW, depthH, *vpClean, fsr ? s.FsrReset : !s.HistValid)
+        ImageId held = (upscaled || taa) && !layer.IsNull
+            ? AlloyRenderer.VkGlowResolve(vk, cl, layer, depth, depthW, depthH, *vpClean, upscaled ? s.FsrReset : !s.HistValid)
             : default;
         PostChainVk.GlowInput glow = !held.IsNull ? PostChainVk.GlowInput.Resolved(held)
                                    : taa ? PostChainVk.GlowInput.Resolved(layer) : PostChainVk.GlowInput.Shifted(layer);
         bool skyNeed = (AlloyRenderer.SkyInvVp != default && Post.SkyRaw.V)
                        || (AlloyRenderer.SkyInvVp == default && !s.SkyFogged && FogVolume.Built);
-        bool skyCover = fsr && !FrameInputs.Interior && skyNeed;
+        bool skyCover = upscaled && !FrameInputs.Interior && skyNeed;
         if (!skyCover) s.CoverValid = false;
         PostChainVk.SkyInput sky = (skyCover ? FsrSkyVk(vk, cl, depth, VkVelocity, depthW, depthH, dw, dh, s.FsrReset, log)
                                              : new PostChainVk.SkyInput(depth)) with { Fogged = s.SkyFogged };
@@ -271,19 +281,19 @@ internal static unsafe partial class PostStack
             sky = DofSkyVk(vk, cl, depth, sky, in dofCmd, viewport[2], viewport[3], log);
         if (live == 0)
         {
-            if (fsr) MotionVectors.RollHistory();
+            if (upscaled) MotionVectors.RollHistory();
             return PostChainVk.Record(vk, cl, hdr, sky, glow, vk.Screen(), true, viewport, display, vel, log,
-                                      gamma: resolveGamma, vibrance: resolveVibrance, upscaled: fsr);
+                                      gamma: resolveGamma, vibrance: resolveVibrance, upscaled: upscaled, alphaOne: s.DlssDrew);
         }
         int* pair = stackalloc int[4] { 0, 0, s.W, s.H };
         // the pair is exactly s.W x s.H and the resolve draws all of it, so nothing of the clear would survive
         if (!PostChainVk.Record(vk, cl, hdr, sky, glow, s.A, false, viewport, pair, vel, log, LoadOp.DontCare,
-                                gamma: resolveGamma, vibrance: resolveVibrance, upscaled: fsr)) return false;
+                                gamma: resolveGamma, vibrance: resolveVibrance, upscaled: upscaled, alphaOne: s.DlssDrew)) return false;
         if (PostChainVk.ResolveSat)
         {
             // the stages would draw what the pair held before this frame
             s.HistValid = false;
-            if (taa || fsr) MotionVectors.RollHistory();
+            if (taa || upscaled) MotionVectors.RollHistory();
             return true;
         }
         ImageId read = s.A, write = s.B;
@@ -294,7 +304,7 @@ internal static unsafe partial class PostStack
             (float depthA, float depthB) = WorldDepth.Decode(near, far);
             sharpDepthLin = new Vector2(depthB, depthA);
         }
-        float sharpAa = SharpAaOn(fsr, taa, (live & (1 << AaAt)) != 0) ? 1f : 0f;
+        float sharpAa = SharpAaOn(upscaled, taa, (live & (1 << AaAt)) != 0) ? 1f : 0f;
         for (int i = 0; i < _stages.Length; i++)
         {
             if ((live & 1 << i) == 0) continue;
@@ -361,7 +371,7 @@ internal static unsafe partial class PostStack
                 return false;
             }
         }
-        if (taa || fsr) MotionVectors.RollHistory();
+        if (taa || upscaled) MotionVectors.RollHistory();
         _runs++;
         return true;
     }
@@ -371,7 +381,7 @@ internal static unsafe partial class PostStack
     private static bool TaaWaits(VkBackend vk, CommandList cl, StackVkState s, ExtenderLog log)
     {
         // nobody asks for the stage now; the next frame that does finds out anew
-        if (Post.Aa.V != Post.AaFsr || Fsr.On) return false;
+        if (!Fsr.Picked || Fsr.On) return false;
         int stage = SlotReady(vk, cl, s, (byte)TaaAt, s.TaaInto, log);
         int accum = AuxReady(vk, s, RustHost.PostAuxTaa, log)
             ? RustHost.cxrs_alloy_post_aux_ready(vk.Handle, RustHost.PostAuxTaa, (byte)Format.Rgba16F) : RustHost.SkipStands;
@@ -706,6 +716,79 @@ internal static unsafe partial class PostStack
         return MotionVectors.Record(vk, cl, viewport, vp, vpClean, depth, log);
     }
 
+    /// <summary>The temporal upscaler this frame: NVIDIA DLSS when it is on, otherwise FSR 3.1. True when either rebuilt
+    /// <paramref name="hdr"/> at the display size; everything after reads the one image and viewport either way. The one
+    /// unasked for a while lets its context and its images go, so both sit in memory only through a quick A/B.</summary>
+    private static bool UpscaleVk(VkBackend vk, StackVkState s, CommandList cl, ref ImageId hdr, ImageId depth, Matrix4x4* vp,
+                                  Matrix4x4* vpClean, ref int* viewport, int* full, float near, float far, float fovY, ExtenderLog log)
+    {
+        bool dlss = Dlss.On;
+        if (vk.DlssIdle(dlss)) { vk.Destroy(s.DlssOut); s.DlssOut = default; s.DlssW = s.DlssH = 0; }
+        s.DlssDrew = dlss && DlssVk(vk, s, cl, ref hdr, depth, vp, vpClean, ref viewport, full, fovY, log);
+        // a frame DLSS does not draw counts as FSR's: a flip to DLSS keeps FSR through the A/B window
+        if (vk.FsrIdle(!s.DlssDrew)) Fsr.Release(vk);
+        return dlss ? s.DlssDrew : FsrVk(vk, s, cl, ref hdr, depth, vp, vpClean, ref viewport, full, near, far, fovY, log);
+    }
+
+    /// <summary>NVIDIA DLSS on this frame's full-window perspective view, in FSR's place: the velocity, then the evaluate into a
+    /// display-size image that becomes <paramref name="hdr"/>, <paramref name="viewport"/> the whole display; any other view
+    /// draws un-upscaled, as under FSR. A refusal hands DLSS's frames to FSR from the next frame (for good only when NGX or the
+    /// velocity pass is off); this frame resolves as it stands. True when DLSS drew.</summary>
+    private static bool DlssVk(VkBackend vk, StackVkState s, CommandList cl, ref ImageId hdr, ImageId depth, Matrix4x4* vp,
+                               Matrix4x4* vpClean, ref int* viewport, int* full, float fovY, ExtenderLog log)
+    {
+        int rw = viewport[2], rh = viewport[3], dw = full[2], dh = full[3];
+        if (fovY <= 0f || vk.FrameSize != (dw, dh) || Dlss.Known.Dw != dw || Dlss.Known.Dh != dh) return false;
+        if (Dlss.Ready(vk, rw, rh, dw, dh) is string why)
+        {
+            if (why != VkBackend.Settling) Dlss.Refuse(why, log, lasting: vk.DlssRefusal != null);
+            return false;
+        }
+        if (s.DlssOut.IsNull || s.DlssW != dw || s.DlssH != dh)
+        {
+            vk.Destroy(s.DlssOut);
+            s.DlssOut = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.Rgba16F, dw, dh, 1, 1, 1, 1,
+                                                     ImageUse.Sampled | ImageUse.Storage | ImageUse.ColorTarget | ImageUse.CopyDst, "vk dlss output"));
+            s.DlssW = dw; s.DlssH = dh;
+            if (s.DlssOut.IsNull) { Dlss.Refuse($"its {dw}x{dh} output image was refused (logged above)", log, lasting: false); return false; }
+        }
+        if (!Post.DlssAutoExp.V && !DlssExposureReady(vk, s, log)) return false;
+        if (!MotionVectors.Record(vk, cl, viewport, vp, vpClean, depth, log, dlss: true))
+        {
+            // the pass that never built is for good; an image or a block refused waits for a setting change
+            Dlss.Refuse("the velocity pass did not draw (logged above)", log, lasting: MotionVectors.FailedOn(vk));
+            return false;
+        }
+        Dlss.Note(rw, rh, dw, dh, log);
+        Dlss.NoteCamera(AlloyRenderer.EyePos, *vpClean);
+        s.FsrReset = Dlss.TakeReset();
+        cl.BeginLabel("dlss"u8);
+        cl.Dlss(Dlss.Command(hdr, depth, VkVelocity, s.DlssExposure, s.DlssOut, rw, rh, PostChain.JitterX, PostChain.JitterY, Fsr.FrameMs(), s.FsrReset));
+        cl.EndLabel();
+        hdr = s.DlssOut;
+        viewport = full;
+        return true;
+    }
+
+    /// <summary>The exposure DLSS reads with <c>post.dlssautoexp</c> off: <c>post.exposure</c>'s gain in one texel, written when it
+    /// changes or when the image came back from an eviction empty. False while it holds none: refused, or the write waits.</summary>
+    private static bool DlssExposureReady(VkBackend vk, StackVkState s, ExtenderLog log)
+    {
+        if (s.DlssExposure.IsNull)
+        {
+            s.DlssExposure = vk.CreateImage(new ImageDesc(ImageKind.Tex2D, Format.R32F, 1, 1, 1, 1, 1, 1,
+                                                          ImageUse.Sampled | ImageUse.CopyDst, "vk dlss exposure"));
+            if (s.DlssExposure.IsNull) { Dlss.Refuse("its exposure image was refused (logged above)", log, lasting: false); return false; }
+            s.DlssExposureSet = float.NaN;
+        }
+        if (vk.MovedBack(ref s.DlssExposureMoves, s.DlssExposure)) s.DlssExposureSet = float.NaN;
+        float exposure = Post.Exposure.V;
+        if (exposure != s.DlssExposureSet && vk.Upload(s.DlssExposure, 0, 0, MemoryMarshal.AsBytes(new ReadOnlySpan<float>(in exposure))))
+            s.DlssExposureSet = exposure;
+        // an exposure that never landed would seed the history with whatever the image held; the write is tried again next frame
+        return !float.IsNaN(s.DlssExposureSet);
+    }
+
     /// <summary>FSR 3.1 on this frame's full-window perspective view: the velocity, then the upscale into a display-size
     /// image that becomes <paramref name="hdr"/>, with <paramref name="viewport"/> the whole display, so the resolve and
     /// the stack run at the display size. A refusal stands FSR down for the session. True when FSR drew.</summary>
@@ -729,9 +812,9 @@ internal static unsafe partial class PostStack
         return true;
     }
 
-    /// <summary>What the resolve tells sky from scene by on a frame FSR drew: <paramref name="depth"/>, this frame's
+    /// <summary>What the resolve tells sky from scene by on a frame FSR or DLSS drew: <paramref name="depth"/>, this frame's
     /// <paramref name="rw"/> x <paramref name="rh"/> world depth under <see cref="PostChain.JitterX"/>, laid as a coverage on the
-    /// <paramref name="dw"/> x <paramref name="dh"/> colour FSR rebuilt, which the resolve then draws whole. The depth when refused (logged).</summary>
+    /// <paramref name="dw"/> x <paramref name="dh"/> colour the upscaler rebuilt, which the resolve then draws whole. The depth when refused (logged).</summary>
     internal static PostChainVk.SkyInput FsrSkyVk(VkBackend vk, CommandList cl, ImageId depth, ImageId vel, int rw, int rh,
                                                   int dw, int dh, bool reset, ExtenderLog log)
     {

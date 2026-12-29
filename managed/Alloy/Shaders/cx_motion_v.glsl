@@ -12,6 +12,12 @@ uniform ivec2 uDangly;   // CX-26: a dangly part's snapshot -- x its first float
 invariant gl_Position;
 out vec4 vCur;
 out vec4 vPrev;
+#ifdef CX_MOTION_FEAT
+// post.dlssfxmv: what cx_motionfeat_f reads a part's coverage by, as cx_ownlit_v hands it to the depth stage
+layout(location = 1) in vec2 aUV;
+out vec2 vUV;
+flat out int vDraw;
+#endif
 
 // CxSkinMat over last frame's palette (CX-26).
 mat4 CxPrevSkinMat(int bb)
@@ -47,4 +53,8 @@ void main()
         }
         vPrev = uPrevVP * d.prev * vec4(p, 1.0);
     }
+#ifdef CX_MOTION_FEAT
+    vDraw = CxSlot(uDrawBase + gl_DrawID);
+    vUV = vec2(d.rot.x * aUV.x - d.rot.y * aUV.y, d.rot.y * aUV.x + d.rot.x * aUV.y);
+#endif
 }

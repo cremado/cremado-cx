@@ -29,6 +29,10 @@ internal static class ChatKnobs
     internal static readonly CX.Ui.WindowPlacement VoicePlacement;
     internal static readonly Knob<float> VoiceX, VoiceY, VoiceBottom, VoiceW;
     internal static readonly Knob<bool> VoicePlaced;
+    /// <summary>The players whose speech the chatbox hides, one <see cref="IgnoreList"/> item each.</summary>
+    internal static readonly Knob<TextList> Ignore;
+    /// <summary>Whether a line chat does not show leaves a note in its place (<see cref="IgnoreNoteGate"/>).</summary>
+    internal static readonly Knob<bool> IgnoreNote;
     internal static readonly KnobBag Windows;
 
     static ChatKnobs()
@@ -116,6 +120,14 @@ internal static class ChatKnobs
         VoicePlacement = new CX.Ui.WindowPlacement(G, prefix: "voice", hasW: true, defaultW: 0f, minW: 0f);
         VoiceX = VoicePlacement.X; VoiceY = VoicePlacement.Y; VoiceW = VoicePlacement.W!; VoicePlaced = VoicePlacement.Placed;
         VoiceBottom = G.Slider("voicebottom", "voicebottom", 0f, CX.Ui.WindowPlacement.RectMax, 1f, 0f, tier: Tier.Hidden);
+
+        G.Section("Ignored players");
+        Ignore = G.List("ignore", "Ignored players", hint: "Add one: a character or account name",
+                        help: "Hides their talk, shouts, whispers, party chat and tells, and the speech over their head. Right-click a portrait in chat and pick Ignore to add someone; press × to see them again. DM messages always show.");
+        Ignore.ShowIf = () => Enabled.Boot;   // the list works through the CX chatbox only
+        IgnoreNote = G.Toggle("ignorenote", "Note when they speak", true,
+                              help: "Where an ignored player's line would have been, chat says \"An ignored player said something.\" with the channel's tag, at most once every 20 seconds for each player and channel. Right-click that line to read what they said, and again to hide it. Off, they are silent.");
+        IgnoreNote.ShowIf = () => Enabled.Boot;
 
         Windows = G.Bag("w");
     }

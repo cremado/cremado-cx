@@ -16,7 +16,7 @@ internal static class Lightmap
     internal static readonly KnobGroup G;
     internal static readonly Knob<int> Density, Disk, Vram, Window, Near, Tiers, HoldSeconds;
     internal static readonly Knob<float> Gi;
-    internal static readonly Knob<bool> Movers, MoverTaps;
+    internal static readonly Knob<bool> Movers, MoverTaps, ScratchKeep;
 
     static Lightmap()
     {
@@ -51,6 +51,12 @@ internal static class Lightmap
         // 2048: a smaller budget prunes the live files of the area being walked
         Disk = G.Slider("disk", "Chart cache size", 64, 8192, 64, 2048, "MiB", tier: Tier.ChatOnly,
                         help: "Disk the chart and bake caches may hold; the oldest files go first. One area's lightmap is roughly 500 MiB.");
+        // P57 (DESIGN_hitch F1): read by LightmapBake.VkRun on every bake frame
+        ScratchKeep = G.Toggle("scratchkeep", "Keep the bake's scratch", true, Tier.ChatOnly,
+                               help: "Keep the lightmap bake's working memory (about half a GiB of video memory) once it is made, "
+                                   + "instead of letting it go a few seconds after the last bake, so walking into new rects does not "
+                                   + "make and free it again and again, a hitch each time. The video memory ladder still frees it when "
+                                   + "the card runs short. Off lets it go after the idle seconds, as before. No pixel changes.");
     }
 }
 

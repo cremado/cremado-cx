@@ -62,10 +62,10 @@ internal static unsafe class PostChain
     private const uint GammaParam = 0;
 
     /// <summary>The RENDER scale -- the owned 3D frame's size as a fraction of the display target's, per axis.
-    /// <c>post.scale</c> under FSR, whose choice alone shows the slider and has a temporal upscaler to answer for it; 1
-    /// under SMAA and Off. The engine's 2D UI never sees it. The knob's range is <see cref="MinScale"/>..<see cref="MaxScale"/>
-    /// because a 0x0 target is a refusal, not a look.</summary>
-    private static float _scale => Post.Aa.V == Post.AaFsr ? Post.Scale.V : 1f;
+    /// <c>post.scale</c> while FSR is the upscaler picked (DLSS refused included); 1 under SMAA and Off, and under DLSS, whose
+    /// size is NGX's (<see cref="RenderExtent"/>). The engine's 2D UI never sees it. The knob's range is
+    /// <see cref="MinScale"/>..<see cref="MaxScale"/> because a 0x0 target is a refusal, not a look.</summary>
+    private static float _scale => Fsr.Picked ? Post.Scale.V : 1f;
     internal const float MinScale = 0.25f, MaxScale = 2f;
 
 
@@ -87,10 +87,15 @@ internal static unsafe class PostChain
     internal static string Describe() =>
         $"hdr {(_on ? "on" : "off")}  bloom {Post.Bloom.V:F3}{(StockConfig.HdrBloom ? "" : " (OFF: stock HDR/Bloom option)")}  threshold {Post.Threshold.V:F2}  knee {Post.Knee.V:F2}  " +
         $"exposure {Post.Exposure.V:F2}  tonemap {Post.Tonemap.Format()}  acesmix {Post.AcesMix.V:F2}  tmknee {Post.TmKnee.V:F2}  " +
-        $"dither {Post.Dither.V:F2}  scale {_scale:F2} (lod bias {LodBias:F2})  aa {Post.Aa.V}{(Post.Aa.V == Post.AaFsr && !Fsr.On ? " (FSR off: " + (Fsr.PanelLine().Length > 0 ? "refused" : "scale above 1") + ")" : "")}  taa {(TaaOn ? "on" : "off")} (taablend {Post.TaaBlend.V:F2}, taasharp {Post.TaaSharp.V:F2}, taau {(Post.Taau.V ? 1 : 0)})  halfres {(Post.HalfRes.V ? "on" : "off")}"
+        $"dither {Post.Dither.V:F2}  scale {ScaleShown:F2} (lod bias {LodBias:F2})  aa {Post.Aa.V}{(Post.Aa.V == Post.AaFsr && !Fsr.On ? " (FSR off: " + (Fsr.PanelLine().Length > 0 ? "refused" : "scale above 1") + ")" : "")}{(Post.Aa.V == Post.AaDlss ? (Dlss.On ? $" ({Dlss.ModeName(Post.DlssMode.V)}, preset {Dlss.PresetName(Post.DlssPreset.V)})" : $" (DLSS off: refused, {(Fsr.On ? "FSR" : "TAA")} draws)") : "")}  taa {(TaaOn ? "on" : "off")} (taablend {Post.TaaBlend.V:F2}, taasharp {Post.TaaSharp.V:F2}, taau {(Post.Taau.V ? 1 : 0)})  halfres {(Post.HalfRes.V ? "on" : "off")}"
         + (Post.Viz.V > 0 ? $"  VIZ {Post.Viz.V}" : "")
         + (Post.ClearViz.V ? "  CLEARVIZ (target cleared magenta)" : "")
         + " | " + PostStack.Describe();
+
+    /// <summary>The <c>post</c> panel's status: DLSS's line while DLSS is picked, then FSR's and frame generation's refusals.</summary>
+    internal static string PanelLine() => Joined(Dlss.PanelLine(), Joined(Fsr.PanelLine(), FrameGen.PanelLine()));
+
+    private static string Joined(string a, string b) => a.Length == 0 ? b : b.Length == 0 ? a : a + " " + b;
 
     /// <summary>The resolve's dither in the unit the shader takes: one LSB of the 8-bit target, or 0.
     /// Whichever stage WRITES that target applies it -- the resolve when the stack is empty, the stack's
@@ -100,10 +105,43 @@ internal static unsafe class PostChain
     /// <summary>A display extent at the render scale, rounded half to even, never below one pixel (Rust's).</summary>
     internal static int RenderSize(int display) => RustHost.cxrs_alloy_post_render_size(display, _scale);
 
-    /// <summary>The texture LOD bias every owned material sample takes: <c>log2(scale)</c>, so a frame
-    /// rendered at fewer pixels picks the mips the DISPLAY footprint would have, clamped at 0 so supersampling
-    /// keeps its detail. FSR takes the same: AMD's further -1 makes distant textures shimmer in motion (Rust's).</summary>
-    internal static float LodBias => RustHost.cxrs_alloy_post_lod_bias(_scale);
+    /// <summary>The render size of a <paramref name="dw"/> x <paramref name="dh"/> view: NGX's optimal size under DLSS
+    /// (<see cref="Dlss.Extent"/>), otherwise each axis at the render scale.</summary>
+    internal static (int W, int H) RenderExtent(int dw, int dh) => Dlss.On ? Dlss.Extent(dw, dh) : (RenderSize(dw), RenderSize(dh));
+
+    /// <summary>The render scale the status line shows: NGX's ratio under DLSS once it answered, else <see cref="_scale"/>.</summary>
+    private static float ScaleShown => Dlss.On && Dlss.Known.Dw > 0 ? (float)Dlss.Known.Rw / Dlss.Known.Dw : _scale;
+
+    /// <summary>The texture LOD bias every owned material sample takes: <c>log2(scale)</c>, so a frame rendered at fewer
+    /// pixels picks the mips the DISPLAY footprint would have, clamped at 0 so supersampling keeps its detail (Rust's). FSR
+    /// takes the same: AMD's further -1 makes distant textures shimmer in motion. DLSS takes <see cref="Dlss.LodBias"/>.</summary>
+    internal static float LodBias => Dlss.On ? Dlss.LodBias(Dlss.Known.Rw, Dlss.Known.Dw) : RustHost.cxrs_alloy_post_lod_bias(_scale);
+
+    /// <summary>post.dlssskypx's default: the display pixels DLSS Balanced's render pixel covers (1 / 0.58), the star size
+    /// picked by eye, kept at every mode.</summary>
+    internal const float SkyPixelDefault = 1.72f;
+
+    /// <summary>What every frame but a DLSS one hands the hosted sky: its pixel is the render pixel, its taps unbiased.</summary>
+    internal static readonly Vector3 SkyPixelNone = new(1f, 1f, 0f);
+
+    /// <summary>The hosted sky's <c>uSkyPx</c> this frame: on a DLSS frame with post.dlssskypx above 0, the sky's pixel in
+    /// render pixels per axis (<see cref="SkyPixelFor"/>) and DLSS's texture bias; on every other frame exactly
+    /// <see cref="SkyPixelNone"/>, and the sky draws the program built without the sky pixel.</summary>
+    internal static Vector3 SkyPixel => Dlss.On ? SkyPixelFor(Post.DlssSkyPx.V, Dlss.Known, LodBias) : SkyPixelNone;
+
+    /// <summary>post.dlssskypx's off value: the plain program with its taps unbiased.</summary>
+    internal const float SkyPixelOff = 0f;
+
+    /// <summary>The sky pixel <paramref name="px"/> (in display pixels, one at least: a finer one counts as one) for a
+    /// frame rendered at <paramref name="k"/>'s size: x and y the render pixels it spans on each axis, <c>px * render /
+    /// display</c>, at most 1 (Quality and DLAA keep their own); z the texture bias <paramref name="lodBias"/>. Exactly
+    /// <see cref="SkyPixelNone"/> at <see cref="SkyPixelOff"/>, before NGX has named the sizes, and where it changes nothing.</summary>
+    internal static Vector3 SkyPixelFor(float px, (int Rw, int Rh, int Dw, int Dh) k, float lodBias)
+    {
+        if (px <= SkyPixelOff || k.Rw <= 0 || k.Rh <= 0 || k.Dw <= 0 || k.Dh <= 0) return SkyPixelNone;
+        px = MathF.Max(px, 1f);
+        return new Vector3(MathF.Min(px * k.Rw / k.Dw, 1f), MathF.Min(px * k.Rh / k.Dh, 1f), lodBias);
+    }
 
     /// <summary>TAA draws and its stage can build: <c>post.aa</c> picks FSR while FSR cannot draw (a render scale
     /// above 1, or a refusal) -- the gate the jitter and the accumulator share.</summary>
@@ -120,9 +158,11 @@ internal static unsafe class PostChain
             => new() { Mode = Post.Tonemap.V, Knee = Post.TmKnee.V, Exposure = Post.Exposure.V, AcesMix = Post.AcesMix.V };
     }
 
-    internal static bool TaaOn => PostStack.StagesDraw && !PostStack.TaaVkFailed && Post.Aa.V == Post.AaFsr && !Fsr.On;
-    /// <summary>The projection jitters this frame: TAA or FSR reconstructs from it.</summary>
-    internal static bool Jittered => TaaOn || Fsr.On;
+    internal static bool TaaOn => PostStack.StagesDraw && !PostStack.TaaVkFailed && Fsr.Picked && !Fsr.On;
+    /// <summary>A temporal upscaler rebuilds this frame at the display size: FSR 3.1 or NVIDIA DLSS.</summary>
+    internal static bool Upscaling => Fsr.On || Dlss.On;
+    /// <summary>The projection jitters this frame: TAA, FSR or DLSS reconstructs from it.</summary>
+    internal static bool Jittered => TaaOn || Upscaling;
     internal static float TaaBlend => Post.TaaBlend.V;
     /// <summary>Temporal upsampling: under a render scale below 1 with TAA on, the accumulator keeps its
     /// history at DISPLAY size and reconstructs from the jittered render-size frames, instead of the resolve
@@ -138,6 +178,7 @@ internal static unsafe class PostChain
     /// <summary>The jitter sequence length this frame takes at a <paramref name="displayW"/>-wide display.</summary>
     internal static int JitterPhases(int displayW)
     {
+        if (Dlss.On) return Dlss.PhaseCount(Dlss.Extent(displayW, Dlss.Known.Dh).W, displayW);
         return Fsr.On ? Fsr.PhaseCount(RenderSize(displayW), displayW) : JitterCount;
     }
     /// <summary>This frame's sub-pixel jitter in NDC for a render target of <paramref name="w"/> x
@@ -271,7 +312,7 @@ internal static unsafe class PostChain
         ExtenderLog? quiet = _log; _log = null;
         var check = new Checker(log);
 
-        float sc = _scale, tb = Post.TaaBlend.V;
+        float sc = Post.Scale.V, tb = Post.TaaBlend.V;
         string aa = Post.Aa.V;
         bool on = _on, armed = Armed;
         int vz = Post.Viz.V, sm = Post.Smaa.V;
@@ -425,6 +466,8 @@ internal static unsafe class PostChain
             _log = quiet;
         }
         log.Info(check.Ok ? "PostChain.SelfCheck: passed" : "PostChain.SelfCheck: FAILED");
-        return check.Ok;
+        // the layers laid over the frame after the upscale or TAA: none may keep the jitter
+        bool layers = PostLayers.SelfCheck(log);
+        return check.Ok && layers;
     }
 }

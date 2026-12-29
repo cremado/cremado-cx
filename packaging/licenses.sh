@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Writes LICENSES.txt ($1) from the repo's LICENSE plus the verbatim notices of every
-# third-party library linked into the shipped binaries.
+# third-party library linked into the shipped binaries. $2, when given, is the DLSS SDK folder of a build that
+# ships cx_dlss.dll and nvngx_dlss.dll: NVIDIA's licence and the runtime's third-party notices are appended
+# (the notices from <sdk folder>.notices.txt beside it, NVIDIA's guide section 9.6 as text).
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
+dlss=${2:-}
 {
   echo "NWNCX:EE -- licenses"
   echo "==============================="
@@ -87,4 +90,14 @@ here=$(cd "$(dirname "$0")/.." && pwd)
   done
   echo; echo "regex-syntax's Unicode tables (https://www.unicode.org/license.txt):"; echo
   cat "$here/third_party/rust-crates/regex-syntax/LICENSE-UNICODE"
+  if [ -n "$dlss" ]; then
+    echo; echo "----- NVIDIA DLSS (cx_dlss.dll links NVIDIA's NGX SDK; nvngx_dlss.dll is NVIDIA's runtime) -----"; echo
+    echo "This build contains NVIDIA DLSS for private use. NVIDIA's code is not MIT licensed: it is used and"
+    echo "redistributed only under the NVIDIA RTX SDKs License below, as part of this application, on systems"
+    echo "with NVIDIA GPUs. NVIDIA and the NVIDIA logo are trademarks and/or registered trademarks of NVIDIA"
+    echo "Corporation in the U.S. and other countries."; echo
+    cat "$dlss/LICENSE.txt"; echo
+    if [ -f "$dlss.notices.txt" ]; then cat "$dlss.notices.txt"
+    else echo "The runtime's third-party notices are section 9.6 of the DLSS Programming Guide in $dlss/doc."; fi
+  fi
 } > "$1"

@@ -5,13 +5,16 @@ using System.Text;
 
 namespace CX.Framework;
 
-[InlineArray(160)]
+/// <summary>Both rows of <c>FrameZones.Zone</c>: 2 x 82, upstream's 80 and our 2. Changes with Rust's <c>ZONE_COUNT</c>
+/// in one commit; <c>cx_host::runtime::frame_zones</c>'s tests read this file and pin both.</summary>
+[InlineArray(164)]
 internal struct FzZoneArray
 {
     private long _e0;
 }
 
-[InlineArray(25)]
+/// <summary><c>FrameZones.Ev</c>: upstream's 25 and our 3. Changes with Rust's <c>EV_COUNT</c> in one commit.</summary>
+[InlineArray(28)]
 internal struct FzEvArray
 {
     private long _e0;
@@ -128,7 +131,10 @@ public static unsafe partial class RustHost
     private static extern float cxrs_fz_get_hitch_ms();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    private static extern byte cxrs_fz_snapshot(FzSnapshotData* @out);
+    private static extern byte cxrs_fz_snapshot(FzSnapshotData* @out, nuint outSize);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nuint cxrs_fz_snapshot_size();
 
     internal static int KnobStoreBind(string key, byte kind, ulong live, ulong boot)
     {
@@ -189,10 +195,18 @@ public static unsafe partial class RustHost
     internal static void FzSetHitchMs(float ms) => cxrs_fz_set_hitch_ms(ms);
     internal static float FzGetHitchMs() => cxrs_fz_get_hitch_ms();
 
+    /// <summary>The period accumulators. Rust refuses (false, all zero here) when its snapshot is not this struct's
+    /// size, so a zone or event count changed on one side only can never copy past the struct.</summary>
     internal static bool FzSnapshot(out FzSnapshotData snap)
     {
         Unsafe.SkipInit(out snap);
+        bool ok;
         fixed (FzSnapshotData* p = &snap)
-            return cxrs_fz_snapshot(p) != 0;
+            ok = cxrs_fz_snapshot(p, (nuint)sizeof(FzSnapshotData)) != 0;
+        if (!ok) snap = default;
+        return ok;
     }
+
+    /// <summary>The snapshot's size on the Rust side and on this one, in bytes: equal unless the two were built apart.</summary>
+    internal static (long Rust, long Managed) FzSnapshotSizes() => ((long)cxrs_fz_snapshot_size(), sizeof(FzSnapshotData));
 }

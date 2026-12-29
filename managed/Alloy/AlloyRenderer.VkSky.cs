@@ -61,11 +61,15 @@ public sealed unsafe partial class AlloyRenderer
         int arena0 = s.ArenaUsed, nb = 0, no = 0, ni = 0;
         var reads = default(RustAlloyReads);
         RustAlloySkyDome[] domes = k.Domes;
+        // post.dlssskypx: the screen's dome on a DLSS frame draws the hosted stage measured in the sky's own pixel; every other
+        // frame, and a probe face (its own native image), draws the program built without it
+        Vector3 skyPx = into.IsNull && !_capturing ? PostChain.SkyPixel : PostChain.SkyPixelNone;
+        bool px = skyPx != PostChain.SkyPixelNone;
         for (int i = 0; i < _skyN; i++)
         {
             ref RustAlloySkyDome d = ref domes[i];
             d = default;
-            VkProg? p = _skProg[i] != 0 ? VkSkyHosted(k, _skProg[i], log)
+            VkProg? p = _skProg[i] != 0 ? VkSkyHosted(k, _skProg[i], px, log)
                                         : s.Progs[(int)ProgId.SkyDome];
             int fmt = _skFmt[i];
             // a dome with no program or a format not on Vulkan goes over with none: Rust counts it out
@@ -80,7 +84,7 @@ public sealed unsafe partial class AlloyRenderer
             d.DrawBase = slot;
             (d.Count, d.FirstIndex, d.BaseVertex) = _dSrc[slot].Whole;
             VkRustRoom(ref k.Blocks, nb + p.BlockBytes);
-            if (!VkSkyFill(p, i, in vp, viewport, k.Blocks.AsSpan(nb, p.BlockBytes)))
+            if (!VkSkyFill(p, i, in vp, viewport, k.Blocks.AsSpan(nb, p.BlockBytes), skyPx))
             {
                 d = default;
                 continue;
@@ -138,14 +142,34 @@ public sealed unsafe partial class AlloyRenderer
         return true;
     }
 
+    /// <summary>The key a hosted stage's DLSS-frame program (post.dlssskypx) is cached under, beside its plain one.</summary>
+    private const string SkyPixelKey = "|skypx";
+
     /// <summary>Hosted sky program <paramref name="prog"/> (a GL name) translated for Vulkan, built the first time a
     /// dome asks; null when <see cref="SkyStage"/> does not hold it or Vulkan refused it -- said once per stage, and that
-    /// dome then sits the frame out exactly as GL's refusal does. A refused native program stands its stage down.</summary>
-    private static VkProg? VkSkyHosted(VkSkyState k, uint prog, ExtenderLog log)
+    /// dome then sits the frame out exactly as GL's refusal does. A refused native program stands its stage down.
+    /// <paramref name="px"/> asks for the DLSS frames' program, the stage in the sky's own pixel (post.dlssskypx).</summary>
+    private static VkProg? VkSkyHosted(VkSkyState k, uint prog, bool px, ExtenderLog log)
     {
         if (!SkyStage.Hosted(prog, out string vs, out string fs, out bool natVs, out bool natFs, out int stageVs, out int stageFs))
             return null;
         string key = $"{(natVs ? StageResources.Prefix : "")}{vs}/{(natFs ? StageResources.Prefix : "")}{fs}";
+        // the DLSS frames' program is a plain (non-native) pair's alone, a native stage sizing itself; one that does not build is
+        // said once and the plain one draws
+        if (px && !natVs && !natFs && _vkSky.Dev is { } pd)
+        {
+            if (!k.Hosted.TryGetValue(key + SkyPixelKey, out VkProg? own))
+            {
+                if (SlotPrograms.Sky(pd, SkyStage.Names(vs, fs, false, false) with { SkyPixel = true }, "") is { } s && (own = VkProgOf(pd, s.Got, lit: false)) != null)
+                    own.SkyParams = s.Params;
+                k.Hosted[key + SkyPixelKey] = own;
+                log.Always(own != null
+                    ? $"AlloyRenderer: the Vulkan sky hosts {key} on DLSS frames measured in its own pixel (post.dlssskypx)"
+                    : $"AlloyRenderer: the Vulkan sky program for {key} in its own pixel did not build (logged above) -- DLSS frames "
+                      + "draw the plain one, its stars sized in render pixels");
+            }
+            if (own != null) return own;
+        }
         if (k.Hosted.TryGetValue(key, out VkProg? hit)) return hit;
         VkProg? p = null;
         int sa = natVs && stageVs >= 0 ? stageVs : (natFs ? stageFs : -1);
@@ -172,8 +196,9 @@ public sealed unsafe partial class AlloyRenderer
     }
 
     /// <summary>Dome <paramref name="i"/>'s terms into <paramref name="into"/>, its program's block: the camera, the dome's own
-    /// tint and textures, its material's parameters and the engine's state. False when Rust refused the fill.</summary>
-    private static bool VkSkyFill(VkProg p, int i, in Matrix4x4 vp, int* viewport, Span<byte> into)
+    /// tint and textures, its material's parameters, the engine's state and, on a DLSS frame, the sky's own pixel
+    /// <paramref name="skyPx"/> (post.dlssskypx; nothing else declares it). False when Rust refused the fill.</summary>
+    private static bool VkSkyFill(VkProg p, int i, in Matrix4x4 vp, int* viewport, Span<byte> into, Vector3 skyPx = default)
     {
         Vector3 tint = _skTint[i];
         var t = new RustAlloySkyTerms
@@ -182,7 +207,7 @@ public sealed unsafe partial class AlloyRenderer
             Vp = vp, ViewInv = Matrix4x4.CreateTranslation(_eyePos),
             Global = new Vector4(tint, _skAlpha[i]), Tint = tint, SkyFog = SceneFog.SkyBand,
             Viz = _capturing ? 0 : _lightViz, Capture = _capturing ? _planar ? 2 : 1 : 0,
-            TexMask = _skTexMask[i], NoiseBound = FrameSnapshot.Noise != 0 ? 1 : 0,
+            TexMask = _skTexMask[i], NoiseBound = FrameSnapshot.Noise != 0 ? 1 : 0, SkyPx = skyPx,
         };
         int count = Math.Min(p.SkyParams.Length, ContentStage.SkyMaxLanes);
         if (count > 0)

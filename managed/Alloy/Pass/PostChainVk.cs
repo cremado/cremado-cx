@@ -105,12 +105,12 @@ internal static unsafe partial class PostChainVk
 
     /// <summary>Bloom, then the resolve of <paramref name="hdr"/> into <paramref name="into"/> at
     /// <paramref name="rect"/>, telling sky from scene by <paramref name="sky"/>, with the additive layer <paramref name="glow"/> on top, dithered only when it is the frame's last write; <c>/post viz 4</c> paints <paramref name="vel"/>
-    /// instead. False (logged) when a program or target was refused: the frame has no other way to the screen.
+    /// instead. False (logged) when a program or target was refused: the frame has no other way to the screen. <paramref name="alphaOne"/>: DLSS rebuilt <paramref name="hdr"/>, colour alone, so the resolve writes the alpha 1 that FSR's output carries.
     /// <paramref name="load"/> is <see cref="LoadOp.DontCare"/> only where <paramref name="rect"/> is the whole of <paramref name="into"/>: a rect inside a larger target needs the clear for its margin.</summary>
     internal static bool Record(VkBackend vk, CommandList cl, ImageId hdr, SkyInput sky, GlowInput glow, ImageId into, bool last,
                                 int* viewport, int* rect, ImageId vel, ExtenderLog log, LoadOp load = LoadOp.Clear,
                                 float gamma = PostStack.EngineGamma, float vibrance = 0f, bool upscaled = false,
-                                LutPass.LutBind? lutOverride = null)
+                                LutPass.LutBind? lutOverride = null, bool alphaOne = false)
     {
         Ensure(vk, log);
         PostVkState s = _s;
@@ -156,7 +156,7 @@ internal static unsafe partial class PostChainVk
             {
                 SkyRaw = Post.SkyRaw.V && hasSky ? 1 : 0,
                 SkyBare = hasSky ? 0 : 1,
-                SkyCover = sky.Cover ? 1 : 0,
+                SkyCover = (sky.Cover ? 1 : 0) | (alphaOne ? 2 : 0),
                 SkyFogged = sky.Fogged ? 1 : 0,
                 Strength = bloom ? Post.Bloom.V : 0f,
                 Mode = grade.Mode, Knee = grade.Knee, Exposure = grade.Exposure, AcesMix = grade.AcesMix,

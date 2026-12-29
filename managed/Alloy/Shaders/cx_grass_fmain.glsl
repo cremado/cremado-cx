@@ -69,7 +69,8 @@ void main()
     // sun-facing side, since a back-facing normal would read as lit and the transmission would glow in shade
     float sh = near ? mix(CxSunShadow(vWorld, faceforward(N, -uAreaDir, N), 1.0, abs(ndlRaw)), vSun, CxGrassRootShade(vDist)) : vSun;
     if (uViz == 3) { frag = vec4(vec3(sh), 1.0); return; }
-    vec3 sunpoint = uAreaDiffuse * ndl * sh
+    float shLit = CxSunFill(sh);   // the night fill's diffuse share; the glint keeps the shadow's own
+    vec3 sunpoint = uAreaDiffuse * ndl * shLit
                   + (uVLit != 0 ? vLight : ((uLit != 0 && near) ? CxClusteredDiffuse(vWorld, N, vDepth) : vec3(0.0)));
     // vanilla's grass (vsgrass.shd's LIGHT_FORCE_INDIRECTIONAL 1) takes NO N.L at all: every light adds
     // LightColor * attenuation (inc_lighting.shd:295-298) over PI, with no specular. The blades here are
@@ -91,6 +92,7 @@ void main()
     float back = pow(clamp(dot(-V, uAreaDir), 0.0, 1.0), 4.0) * uLook.x * (0.35 + 0.65 * vRoot);
     float sheen = pow(clamp(dot(N, normalize(uAreaDir + V)), 0.0, 1.0), 40.0) * uLook.y * vRoot;
     lit += uAreaDiffuse * sh * (albedo * uMatDiffuse * (back * bMul) + sheen * bSpec);
+    lit += uAreaDiffuse * (shLit - sh) * (albedo * uMatDiffuse * (back * bMul));   // the fill on the transmitted light alone; +0 at fill 0
 
     // CX-51: a blade reflects as the ground around it does -- the probe, under the split-sum
     // weight at the roughness the wet splice gives that ground (the generated 0.55, wetted toward 0.35). Without
@@ -103,7 +105,7 @@ void main()
         vec2 gAb = CxEnvBrdf(max(dot(Nv, V), 1e-3), sqrt(gRough));
         float gW = min((CX_DIELECTRIC_F0 * gAb.x + gAb.y) * uProbeGain, 1.0);
         vec3 gEnv = CxProbeFetch(uProbe, vWorld, R, sqrt(gRough) * (uProbeMips - 1.0));
-        float gShade = CxReflShade(uAreaAmbient * skyView + uAreaDiffuse * ndl * sh, uAreaAmbient + uAreaDiffuse);
+        float gShade = CxReflShade(uAreaAmbient * skyView + uAreaDiffuse * ndl * shLit, uAreaAmbient + uAreaDiffuse);
         lit += gEnv * (gW * gShade * rootAo * bSpec);
     }
     if (bHaze > 0.0) lit = CxBorderHaze(lit, bHaze);

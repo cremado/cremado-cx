@@ -36,12 +36,13 @@ uniform float uSlotLight[64];
 
 const float CX_DEBT_SLACK = 1e-3;
 
-/// Mover spheres one tile keeps, as (slot << 8 | sphere). A tile past it drops the rest, and a dropped shadow is
-/// its shadow there: 16x16 pixels of one surface slab rarely see more than a crowd under two lamps.
-const uint CX_DEBT_TILE_CAP = 96u;
+/// Mover spheres one tile keeps, as (slot << 8 | sphere): every sphere of every cube slot (64 of CX_DYN_SPHERES), so
+/// no tile can drop one. At 96, a crowded tile dropped the hits past it in the order its lanes' atomics landed, which
+/// changes from frame to frame, so a mover's shadow blinked out over that one tile.
+const uint CX_DEBT_TILE_CAP = 64u * uint(CX_DYN_SPHERES);
+// The hit names its slot and sphere, read from the pass block and the sphere table as each pixel tests it: every lane of
+// the group reads the same hit, and a per-hit copy of both at this cap (32 KB) would leave the pass a group or two an SM.
 shared uint sHit[CX_DEBT_TILE_CAP];
-shared vec4 sHitLight[CX_DEBT_TILE_CAP];
-shared vec4 sHitSphere[CX_DEBT_TILE_CAP];
 shared uint sN, sMinZ, sMaxZ;
 
 /// This group's world-space bounding sphere: its padded NDC rect over the depth slab its pixels span.
@@ -105,9 +106,9 @@ float CxDebtAt(ivec2 p, float z, float viewDepth)
     uvec2 hits = uvec2(0u);
     for (uint k = 0u; k < held; k++)
     {
-        int slot = int(sHit[k]);
+        int slot = int(sHit[k] >> 8u);
         if ((hits[slot >> 5] & (1u << uint(slot & 31))) != 0u) continue;
-        if (CxSphereRay(sHitLight[k].xyz, sHitSphere[k], worldPos))
+        if (CxSphereRay(uLocalLight[slot].xyz, uDynMovers[slot * CX_DYN_SPHERES + int(sHit[k] & 255u)], worldPos))
             hits[slot >> 5] |= 1u << uint(slot & 31);
     }
     if (hits == uvec2(0u)) return 0.0;
@@ -122,6 +123,10 @@ float CxDebtAt(ivec2 p, float z, float viewDepth)
     float recv = (g.flags & CX_GB_NOSHADOW) != 0u ? 0.0 : 1.0;
     float dfade = (uLocalPcss.w > 0.0 ? 1.0 - smoothstep(uLocalPcss.w * 0.75, uLocalPcss.w, viewDepth) : 1.0) * recv;
     if (dfade <= 0.0) return 0.0;
+    // #487 (shadow.dynsoft): the soft mover read's disc turns by one of four rotations interleaved over 2x2 of this pass's
+    // texels, as the deferred record's do, plus the taa phase; the upsample's bilinear weights blend the four
+    ivec2 hq = (p - uRect.xy) >> 1;
+    cxMoverRot = fract((float((hq.x & 1) + 2 * (hq.y & 1)) + 0.5) * 0.25 + uLocalPcss.y);
 
     vec3 lmSub = vec3(0.0);
     for (int w = 0; w < 2; w++)
@@ -131,7 +136,7 @@ float CxDebtAt(ivec2 p, float z, float viewDepth)
             int li = int(uSlotLight[slot]);
             vec4 cs = uLights[li * 2 + 1];
             vec3 c, L; float att, f2, nr, nl;
-            if (!CxPointLight(uLights[li * 2], cs.rgb, worldPos, g.N, c, L, att, f2, nr, nl) || nl <= 0.0) continue;
+            if (!CxPointLight(uLights[li * 2], cs.rgb, worldPos, g.N, CxLightCarried(int(cs.w)), c, L, att, f2, nr, nl) || nl <= 0.0) continue;
             float lum = dot(CxPointDiffuse(c, att, nr, nl), vec3(0.2126, 0.7152, 0.0722));
             int ch = CxPickChan(CxLightSet(int(cs.w)), g.lmPick);
             if (ch >= 4) continue;
@@ -140,6 +145,8 @@ float CxDebtAt(ivec2 p, float z, float viewDepth)
     // a baked shadow keeps uLocalFloor of its light (cx_bake_f), so a mover's takes back only the rest; the channel
     // shares in y were baked without the floor already
     lmSub.x *= 1.0 - uLocalFloor;
+    // #487c shadow.dynfloor: a moving caster's shadow keeps max(shadow.floor, dynfloor) of its lamp; 0 leaves the debt untouched
+    if (uMoverLift != 0.0) lmSub.xy *= 1.0 - uMoverLift;
     return min(lmSub.x / max(g.lmLum, 1e-5) + lmSub.y, 1.0);
 }
 
@@ -185,12 +192,7 @@ void main()
                 if (ms.w < 0.0) break;   // a slot's spheres run from 0 up, unused ones after
                 if (!CxSphereReaches(l, ms, fcw, fr)) continue;
                 uint at = atomicAdd(sN, 1u);
-                if (at < CX_DEBT_TILE_CAP)
-                {
-                    sHit[at] = uint(s);
-                    sHitLight[at] = vec4(l, 0.0);
-                    sHitSphere[at] = ms;
-                }
+                if (at < CX_DEBT_TILE_CAP) sHit[at] = uint(s) << 8u | uint(q);
             }
         }
     }

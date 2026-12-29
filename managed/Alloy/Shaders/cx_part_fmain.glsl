@@ -5,6 +5,16 @@ vec3 CxPartAlbedo(vec3 texel, int additive)
     return additive != 0 ? texel : CxLinear(texel);
 }
 
+// P17 particles.fogslab: a weather fog card is an alpha-blended sprite whose texture carries a transparent magenta
+// texel at 0,0 -- the signature our content gives Haze's fog-weather cards (tl305_fogcard) and the normal game's
+// fsparticle stage keys its fog slab on.
+bool CxFogCard()
+{
+    if (uFogSlab <= 0.0 || uAdditive != 0 || uAlphaCut >= 0.0) return false;
+    vec4 sig = texelFetch(uTex, ivec2(0), 0);
+    return all(lessThan(abs(sig - vec4(1.0, 0.0, 1.0, 0.0)), vec4(0.02)));
+}
+
 void main()
 {
     fragReact = 0.0;
@@ -43,11 +53,14 @@ void main()
     // Soft particles, exactly where fsparticle puts them: after the discard, before fog. The fade is
     // squared because a linear ramp still shows its own leading edge as a line -- the square is what
     // the stock stage uses and what makes the contact read as a dissolve.
-    if (uSoftOn != 0 && vSoft > 0.0)
+    // P17: a weather fog card stands for uFogSlab metres of fog instead, and fades LINEARLY over the depth
+    // behind it, as fog thickness: one just before a body adds little, one before the far hills all of it.
+    bool fogCard = uSoftOn != 0 && CxFogCard();
+    if (uSoftOn != 0 && (vSoft > 0.0 || fogCard))
     {
         float gap = CxSceneViewZ(gl_FragCoord.xy / vec2(textureSize(uSceneDepth, 0))) - vViewZ;
-        float k = clamp(gap * vSoft, 0.0, 1.0);
-        c.a *= k * k;
+        float k = fogCard ? clamp(gap / uFogSlab, 0.0, 1.0) : clamp(gap * vSoft, 0.0, 1.0);
+        c.a *= fogCard ? k : k * k;
     }
 
     // #148: past 1.0 this leaves display range and lands in #139's headroom, where the bloom

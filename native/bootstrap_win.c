@@ -304,12 +304,18 @@ static int cx_is_client(void)
     return 1;
 }
 
+/// The boot thread's id (0 until cx_boot runs), for the fork's Windows self-check host, which waits on this thread alone.
+/// Without it the host waits on every thread that started inside this image during the load and takes the first to end
+/// for the boot; the NativeAOT runtime's own threads are among them, and one that ends (the #487 builds started one more,
+/// which ended 67 s in) cut the GPU goldens short. The game never reads it.
+__declspec(dllexport) DWORD cx_boot_tid = 0;
+
 static int cx_boot(void)
 {
     if (!cx_is_client()) return 0;
     cx_redirect_openal();
     cx_gate_sdl_init();
-    HANDLE t = CreateThread(0, 0, cx_start, 0, 0, 0);
+    HANDLE t = CreateThread(0, 0, cx_start, 0, 0, &cx_boot_tid);
     if (t) CloseHandle(t);
     return 0;
 }

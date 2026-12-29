@@ -182,6 +182,15 @@ public sealed unsafe partial class InventoryService : IExtenderService
     /// <summary>Knob hooks: a size / pages / search change re-lays out on the next frame.</summary>
     internal static void Relayout() => _layoutDirty = true;
 
+    /// <summary>The CX inventory is open.</summary>
+    internal static bool IsOpen => _inv.Open;
+
+    /// <summary>The backpack may be asked for page by page with no window: neither CX's inventory nor the stock one nor a
+    /// container is open, the worn-slot warm-up, which only runs while CX has the inventory, is done, and no part of a stack
+    /// is being sold, which turns the pages itself.</summary>
+    internal static bool CanPeek => _ready && !_inv.Open && (_inv.WornSent || !InventoryKnobs.Enabled.V)
+                                    && InventoryNative.CanWarmup(InventoryNative.MyPanel()) && RustHost.StoreBulkSellProgress().Active == 0;
+
     /// <summary>True while the inventory window is being dragged, so the alignment grid shows.</summary>
     internal static bool Placing => _inv.Open && _inv.Moving;
     private static readonly Func<bool> PlacingFn = static () => Placing;

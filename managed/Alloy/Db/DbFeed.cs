@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using CX.Framework;
 
 namespace CX.Alloy.Db;
@@ -163,6 +164,7 @@ public static partial class DbFeed
             if (recMoved > 0) AlloyRenderer.DbReclassified(DrawRecipe.LastMovedRecipes);
             if (pltMoved) AlloyRenderer.DbReclassifiedPlt();
         }
+        AlloyRenderer.DbCastGuessesLanded();
         FrameZones.Add(FrameZones.Zone.RecipePump, t);
     }
 
@@ -212,30 +214,53 @@ public static partial class DbFeed
                 break;
             }
         }
-        var byModel = new System.Collections.Generic.Dictionary<string, (int n, int o)>();
-        for (int o = 0; o < SceneDb.MaxObjects; o++)
-        {
-            if (_seatTally[o] == 0) continue;
-            string m = (SceneDb.ObjFlags[o] & ObjFlag.Tile) != 0 ? "(tile)" : SceneDb.ObjSeamModelName[o] ?? "";
-            byModel[m] = byModel.TryGetValue(m, out var v) ? (v.n + 1, o) : (1, o);
-        }
-        var models = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, (int n, int o)>>(byModel);
-        models.Sort((x, y) => y.Value.n.CompareTo(x.Value.n));
-        var sb = new System.Text.StringBuilder($" | seats: {seated} seated, {dead} on DEAD parts, {orphan} orphaned, {holders} objects hold any; by model:");
+        SeatCensusState census = Renderer.AllocPool.V && _census.Refused == null ? _census : new SeatCensusState();
+        List<KeyValuePair<string, (int n, int o)>> models = census.Models;
+        GroupSeatsByModel(census, _seatTally, SceneDb.MaxObjects, SceneDb.ObjFlags.AsSpan(), SceneDb.ObjSeamModelName);
+        System.Text.StringBuilder sb = census.Text.Clear();
+        sb.Append($" | seats: {seated} seated, {dead} on DEAD parts, {orphan} orphaned, {holders} objects hold any; by model:");
         for (int k = 0; k < models.Count && k < 8; k++)
         {
             int o = models[k].Value.o;
             DbId sc = SceneDb.ObjScene[o];
-            sb.Append($" ['{models[k].Key}' x{models[k].Value.n}, e.g. obj {o} flags={SceneDb.ObjFlags[o]} visible={SceneDb.ObjVisible[o]} "
-                    + $"scene={sc.Value} attachTo={SceneDb.ObjAttachTo[o].Value} pos=({SceneDb.ObjPos[o].X:F1},{SceneDb.ObjPos[o].Y:F1},{SceneDb.ObjPos[o].Z:F1})]");
+            sb.Append($" ['{models[k].Key}' x{models[k].Value.n}, e.g. obj {o} flags={SceneDb.ObjFlags[o]} visible={SceneDb.ObjVisible[o]} ")
+              .Append($"scene={sc.Value} attachTo={SceneDb.ObjAttachTo[o].Value} pos=({SceneDb.ObjPos[o].X:F1},{SceneDb.ObjPos[o].Y:F1},{SceneDb.ObjPos[o].Z:F1})]");
         }
         sb.Append("; most:");
         foreach (int o in top)
             if (o >= 0)
-                sb.Append($" [{_seatTally[o]} parts of obj {o} model='{SceneDb.ObjSeamModelName[o]}' flags={SceneDb.ObjFlags[o]} "
-                        + $"range={SceneDb.ObjPartCount[o]} pos=({SceneDb.ObjPos[o].X:F1},{SceneDb.ObjPos[o].Y:F1},{SceneDb.ObjPos[o].Z:F1})]");
+                sb.Append($" [{_seatTally[o]} parts of obj {o} model='{SceneDb.ObjSeamModelName[o]}' flags={SceneDb.ObjFlags[o]} ")
+                  .Append($"range={SceneDb.ObjPartCount[o]} pos=({SceneDb.ObjPos[o].X:F1},{SceneDb.ObjPos[o].Y:F1},{SceneDb.ObjPos[o].Z:F1})]");
         return sb.ToString();
     }
+
+    /// <summary>The census's by-model tables and its text, kept between periods with <c>alloy.allocpool</c> on; off, every
+    /// census takes fresh ones.</summary>
+    private static readonly SeatCensusState _census = new();
+
+    /// <summary>Every census takes fresh tables for the rest of the session, for <paramref name="why"/>.</summary>
+    internal static void RefuseCensusPool(string why) => _census.Refused ??= why;
+
+    /// <summary>The census's grouping: the first <paramref name="objects"/> objects holding seats, by model (a tile as one
+    /// model), each model's object count and last object in first-seen order, then sorted most first by the list's own sort.
+    /// The dictionary and list are emptied, not replaced, so a reused state groups exactly as a fresh one.</summary>
+    internal static void GroupSeatsByModel(SeatCensusState c, int[] tally, int objects, ReadOnlySpan<ObjFlag> flags, string?[] names)
+    {
+        Dictionary<string, (int n, int o)> byModel = c.ByModel;
+        byModel.Clear();
+        for (int o = 0; o < objects; o++)
+        {
+            if (tally[o] == 0) continue;
+            string m = (flags[o] & ObjFlag.Tile) != 0 ? "(tile)" : names[o] ?? "";
+            byModel[m] = byModel.TryGetValue(m, out var v) ? (v.n + 1, o) : (1, o);
+        }
+        c.Models.Clear();
+        c.Models.AddRange(byModel);
+        c.Models.Sort(SeatsMostFirst);
+    }
+
+    /// <summary>Most objects first: the order the census lists models in.</summary>
+    private static readonly Comparison<KeyValuePair<string, (int n, int o)>> SeatsMostFirst = (x, y) => y.Value.n.CompareTo(x.Value.n);
 
     /// <summary>The module edge: every resref-keyed cache lets go of the module that ended, so the next one
     /// (a server's NWSync content after a singleplayer module) reads its own models, textures, materials and
@@ -310,4 +335,15 @@ public static partial class DbFeed
         DbAnim.SessionBegins();
         TexRegistry.SessionBegins();
     }
+}
+
+/// <summary>The seat census's grouping tables and text (<see cref="DbFeed.GroupSeatsByModel"/>), and why their reuse is
+/// refused, if it is.</summary>
+internal sealed class SeatCensusState
+{
+    public readonly Dictionary<string, (int n, int o)> ByModel = new();
+    public readonly List<KeyValuePair<string, (int n, int o)>> Models = new();
+    public readonly System.Text.StringBuilder Text = new();
+    /// <summary>Why every census takes fresh tables for the session (the boot check failed), or null.</summary>
+    public string? Refused;
 }

@@ -322,6 +322,13 @@ internal static partial class ContentStage
         check.Expect(tint.Refused == null && GetsDeferredTwin(tint, litFs)
                      && !tint.RouteNote.Contains("forward only"),
                      $"a stage that rebuilds its shine and sets its alpha after the lighting call routes as '{tint.RouteNote}' ({tint.Refused})");
+        // #484 v2: a stage that writes its alpha outright between the stock opener and the lighting call drops the object's fade, as
+        // the engine runs it (Haze's hair stage); one that hands the material's alpha back behind the light keeps it. The rule has its
+        // cases in cx_core::alloy::core::fade: what is held here is that its answer comes across
+        Result strands = Plain("cx_fixcastpre"), plain = Plain("cx_fixplain");
+        check.Expect(strands.Refused == null && strands.DropsFade && plain.Refused == null && !plain.DropsFade && !tint.DropsFade && !vs.DropsFade,
+                     $"a stage that writes its alpha ahead of the light keeps the fade, or one that carries it drops it ({strands.Refused}{plain.Refused} "
+                     + $"{strands.DropsFade}, {plain.DropsFade}, {tint.DropsFade}, {vs.DropsFade})");
         Result whole = Translate("cx_fixwhole", true, FixtureText, AlloyRenderer.ContentEnvFs, AlloyRenderer.VanillaEnvDefs, "", 8193, 37);
         check.Expect(whole.Refused == null && whole.Post && !whole.Cuts && !whole.SetsAlpha
                      && !whole.Host.Contains("#define CX_CONTENT_OWN_ALPHA 1")

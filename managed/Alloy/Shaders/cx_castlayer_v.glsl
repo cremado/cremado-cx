@@ -16,4 +16,7 @@ void main()
     int bb = CxBoneBase(d);
     if (bb >= 0) gl_Position = uVP * d.model * (CxSkinMat(bb) * vec4(aPos, 1.0));
     else gl_Position = uVP * d.model * vec4(aPos, 1.0);
+    // occ.w: shadow.headself / hatself, a head's shadow 0 mesh or a hat cast from beyond the head (0 = where it is; the creature lane, -1, never pushes)
+    if (d.occ.w > 0.0)
+        gl_Position += CxCastPush(uViewTbl[vi], (d.model * (bb >= 0 ? CxSkinMat(bb) * vec4(aPos, 1.0) : vec4(aPos, 1.0))).xyz, d.occ.w);
 }

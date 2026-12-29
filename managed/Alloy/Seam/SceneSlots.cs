@@ -760,10 +760,10 @@ internal static unsafe class SceneSlots
     }
 #endif
 
-    /// <summary>The light at <paramref name="scene"/>'s focus (<see cref="SceneDb.SceneFocus"/>), excluding lights
-    /// belonging to <paramref name="obj"/> (<c>Scene::GetLightingValueAtFocus</c> @0x562aa0 +
-    /// <c>LightManager::GetEmitterLighting</c> @0x5c1970). <c>CNWCArea::GetIsDark</c> @0x805930 passes the player's
-    /// creature-light gob (or null when inactive) so darkvision does not illuminate itself out of darkness.</summary>
+    /// <summary>The light at <paramref name="scene"/>'s focus (<see cref="SceneDb.SceneFocus"/>) less <paramref name="obj"/>'s own
+    /// lights (<c>Scene::GetLightingValueAtFocus</c> @0x562aa0 + <c>LightManager::GetEmitterLighting</c> @0x5c1970), as
+    /// <see cref="SceneFeed.LightingAt"/> answers it. <c>CNWCArea::GetIsDark</c> @0x805930 passes the player's creature-light
+    /// gob (or null when inactive), so darkvision and the other vision effects switch on the area's own light.</summary>
     private static Vector3 LightingAtFocus(DbId scene, nint obj)
     {
         if (scene.IsNull) return Vector3.Zero;

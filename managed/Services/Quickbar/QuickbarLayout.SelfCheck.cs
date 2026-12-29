@@ -72,6 +72,38 @@ internal sealed partial class QuickbarLayout
         l.Layout(3f, 3, sideBySide: true, maxW: 1912f, maxH: 1072f, cellWidth: 2f);
         check.Expect(l.W <= 1912.01f && l.H <= 1072.01f, $"3x side-by-side 2x-wide fits 1080p cap ({l.W}x{l.H})");
 
+        // The CapsLock set's row under three sets side by side, locked, at Size 1: 3 x 454 + 2 x 8 + 2 x 3 design px is 1384,
+        // so 1730 x 52.5; the row adds 36 + 3, so 48.75, and starts at the middle set: 3 + 454 + 8 = 465, so 581.25 from the left.
+        l.Layout(1f, 3, true, grip: false, caps: true);
+        l.X = 100f; l.Y = 200f;
+        l.SlotRect(36, out x0, out y0, out x1, out y1);
+        check.Expect(l.W == 1730f && l.H == 52.5f && l.FullH == 101.25f && l.Count == 48 && l.AllStrips == 4, $"the CapsLock set's row: {l.W}x{l.H}, {l.FullH} with it, {l.Count} slots");
+        check.Expect(x0 == 681.25f && y0 == 252.5f && y1 == 297.5f, $"its first cell is under the middle set's ({x0},{y0})-({x1},{y1})");
+        l.RowRect(QuickbarLayout.CapsSet, out x0, out y0, out x1, out y1);
+        check.Expect(x0 == 677.5f && y0 == 252.5f && x1 == 1252.5f && y1 == 301.25f, $"its frame ({x0},{y0})-({x1},{y1})");
+        check.Expect(l.RowsRect(out float all0, out float allTop, out float all1, out float allEnd) && (all0, allTop, all1, allEnd) == (x0, y0, x1, y1), "and all that hangs there");
+        check.Expect(l.ButtonOf(36, 0) == 36 && l.ButtonOf(47, 2) == 47 && l.SetOfStrip(3, 1) == 3, "its slots are buttons 36..47 whatever is held");
+        check.Expect(l.ButtonOf(0, 3) == 0 && l.ButtonOf(12, 3) == 12 && l.SetOfStrip(0, 3) == 0, "CapsLock held changes no other strip");
+        check.Expect(l.SlotAt(700f, 270f, 0) == 36 && l.SlotAt(1240f, 270f, 3) == 47 && l.SlotAt(300f, 270f, 0) == -1 && !l.Contains(300f, 270f), "and the pointer finds it there and nothing beside it");
+        // Beside it, under the Ctrl set's last button: its twelfth column starts at 3 + 2 x 462 + 11 x 38 = 1345 design px, 1681.25 from the left.
+        check.Expect(l.CornerCell(out x0, out y0, out x1, out y1) && x0 == 1781.25f && x1 == 1826.25f && y0 == 252.5f && y1 == 297.5f, $"the free place under the last button ({x0},{y0})-({x1},{y1})");
+        check.Expect(!l.Contains(1800f, 270f), "which is no part of the bar");
+        l.Layout(1f, 2, true, grip: false, caps: true);
+        l.RowRect(QuickbarLayout.CapsSet, out _, out _, out float rowEnd, out _);
+        check.Expect(l.CornerCell(out x0, out _, out _, out _) && x0 > rowEnd, $"beside two sets the row leaves it free as well ({x0} past {rowEnd})");
+        foreach ((int strips, bool side, bool caps, bool alt) in new[] { (1, true, true, false), (1, false, true, true), (3, false, true, false), (3, true, false, false), (2, true, true, true), (1, true, false, true) })
+        {
+            l.Layout(1f, strips, side, caps: caps, alt: alt);
+            check.Expect(!l.CornerCell(out _, out _, out _, out _), $"none with {strips} set(s), side by side {side}, CapsLock's row {caps}, Alt's {alt}");
+        }
+        l.Layout(1f, 1, false, caps: true);
+        check.Expect(l.Count == 24 && l.ButtonOf(0, 3) == 0 && l.ButtonOf(0, 2) == 24 && l.ButtonOf(12, 2) == 36, "under one set: Ctrl still turns the one row, CapsLock has its own");
+        l.Layout(1f, 1, false);
+        check.Expect(!l.Caps && !l.Alt && l.Count == 12 && l.FullH == l.H && !l.RowsRect(out _, out _, out _, out _), "off, the row is gone");
+        AltRow(check, l);
+        TurnedRows(check);
+        LooseRows(check);
+
         var keys = new QuickbarKeys();
         static int Fake(string n) => n switch { "F1" => 1001, "F2" => 1002, "F12" => 1012, "1" => 49, "q" => 113, "Keypad +" => 1100, "-" => 45, _ => 0 };
         int bad = keys.Parse(0, "F1 F2 - - - - - - - - - F12", Fake);
@@ -94,6 +126,20 @@ internal sealed partial class QuickbarLayout
         keys.Bind(30, 1001, QuickbarKeys.Shift, "Keypad 1");
         check.Expect(keys.Match(1001, QuickbarKeys.Shift) == 30 && keys.Label(12) == "" && keys.Label(30) == "S-KP1", $"a bind takes the chord off its old button ({keys.Label(30)})");
         check.Expect(keys.Row(2) == "Ctrl+F1 Ctrl+Shift+F2 - - - - Shift+Keypad_1 - - - - -", $"the Ctrl row reads back ({keys.Row(2)})");
+
+        bad = keys.Parse(QuickbarLayout.CapsSet, "Caps+F1 capslock+q Caps+Shift+F2 Caps+", Fake);
+        check.Expect(bad == 1 && keys.Match(1001, QuickbarKeys.Caps) == 36 && keys.Match(113, QuickbarKeys.Caps) == 37 && keys.Match(1002, QuickbarKeys.Caps | QuickbarKeys.Shift) == 38,
+                     $"the CapsLock set's row binds 36..38, and a bare 'Caps+' is refused ({bad})");
+        check.Expect(keys.Match(1001, QuickbarKeys.Caps | QuickbarKeys.Ctrl) == -1 && keys.Match(1001, QuickbarKeys.Ctrl) == 24, "CapsLock is matched exactly too, and Ctrl+F1 stays Ctrl's");
+        check.Expect(keys.Label(36) == "CL-F1" && keys.Label(38) == "CLS-F2" && keys.Row(QuickbarLayout.CapsSet) == "Caps+F1 Caps+q Caps+Shift+F2 - - - - - - - - -",
+                     $"its labels and row ({keys.Label(36)} {keys.Label(38)}; {keys.Row(QuickbarLayout.CapsSet)})");
+
+        bad = keys.Parse(QuickbarLayout.AltSet, "Alt+F1 Ctrl+Alt+F2 Alt+", Fake);
+        check.Expect(bad == 1 && keys.Match(1001, QuickbarKeys.Alt) == 48 && keys.Match(1002, QuickbarKeys.Alt | QuickbarKeys.Ctrl) == 49 && keys.Match(1001, QuickbarKeys.Caps) == 36,
+                     $"the Alt set's row binds 48 and 49, and CapsLock+F1 stays CapsLock's ({bad})");
+        check.Expect(keys.Label(48) == "A-F1" && keys.Row(QuickbarLayout.AltSet) == "Alt+F1 Ctrl+Alt+F2 - - - - - - - - - -", $"its label and row ({keys.Label(48)}; {keys.Row(QuickbarLayout.AltSet)})");
+        check.Expect(keys.WithAlt(1001) && keys.WithAlt(1002) && !keys.WithAlt(1012), "F1 and F2 are bound with Alt, F2 with Ctrl beside it; F12, bound alone, is not");
+        check.Expect(QuickbarLayout.Called(0) == "quickbar slot 1" && QuickbarLayout.Called(35) == "quickbar slot 36" && QuickbarLayout.Called(36) == "CapsLock set slot 1" && QuickbarLayout.Called(59) == "Alt bar slot 12", "what a line of text calls them");
 
         check.Expect(keys.Parse(0, "Keypad_+ Minus", Fake) == 0 && keys.Match(1100, 0) == 0 && keys.Match(45, 0) == 1, "Keypad_+ keeps its plus, Minus is the - key");
         check.Expect(keys.Row(0) == "Keypad_+ Minus - - - - - - - - - -", $"and both read back ({keys.Row(0)})");
@@ -230,5 +276,74 @@ internal sealed partial class QuickbarLayout
         check.Expect(bx == 450f && by == 64f, $"bind banner below near top edge ({bx},{by})");
 
         log.Info(check.Ok ? "QuickbarLayout.SelfCheck: passed" : "QuickbarLayout.SelfCheck: FAILED");
+    }
+
+    /// <summary>The Alt set's row beside the CapsLock set's, on the bar worked out above: 1730 x 52.5 at (100, 200), the plain set's first
+    /// cell at 3 design px, so 103.75, and the frames' height 48.75.</summary>
+    private static void AltRow(Checker check, QuickbarLayout l)
+    {
+        l.Layout(1f, 3, true, grip: false, caps: true, alt: true);
+        l.X = 100f; l.Y = 200f;
+        l.SlotRect(48, out float x0, out float y0, out _, out float y1);
+        check.Expect(x0 == 103.75f && y0 == 252.5f && y1 == 297.5f && l.Count == 60 && l.AllStrips == 5 && l.FullH == 101.25f, $"the Alt set's row, on a line with the other: its first cell ({x0},{y0}..{y1}), {l.Count} slots, {l.FullH} high");
+        l.SlotRect(36, out x0, out y0, out _, out _);
+        check.Expect(x0 == 681.25f && y0 == 252.5f, $"CapsLock's stays under the middle set ({x0},{y0})");
+        check.Expect((l.SetOfStrip(3, 0), l.SetOfStrip(4, 2), l.StripOf(QuickbarLayout.CapsSet), l.StripOf(QuickbarLayout.AltSet)) == (3, 4, 3, 4)
+                     && l.ButtonOf(36, 1) == 36 && l.ButtonOf(48, 1) == 48 && l.ButtonOf(59, 4) == 59 && l.ButtonOf(0, 4) == 0, "its slots are buttons 48..59, whatever is held, and Alt held changes no other strip");
+        check.Expect(l.SlotAt(110f, 270f, 0) == 48 && l.SlotAt(676f, 270f, 0) == 59 && l.SlotAt(678f, 270f, 0) == 36 && l.SlotAt(1500f, 270f, 0) == -1, "the pointer finds it there, with no gap before CapsLock's, and the world under the last set");
+        check.Expect(l.RowsRect(out x0, out y0, out float x1, out y1) && (x0, y0, x1, y1) == (100f, 252.5f, 1252.5f, 301.25f), $"one frame holds both ({x0},{y0})-({x1},{y1})");
+        check.Expect(l.CornerCell(out x0, out _, out x1, out _) && x0 == 1781.25f && x1 == 1826.25f, "and the place under the last button stays free");
+
+        l.Layout(1f, 3, true, grip: false, alt: true);
+        l.X = 100f; l.Y = 200f;
+        check.Expect(l.AllStrips == 4 && l.SetOfStrip(3, 0) == 4 && l.StripOf(QuickbarLayout.AltSet) == 3 && l.ButtonOf(36, 0) == 48 && l.SlotAt(110f, 270f, 0) == 48 && l.SlotAt(700f, 270f, 0) == -1,
+                     "alone it is the strip after the bar's, its slots still buttons 48..59");
+        check.Expect(l.RowsRect(out x0, out _, out x1, out _) && x0 == 100f && x1 == 675f && l.CornerCell(out _, out _, out _, out _), $"its frame ends with it ({x0}..{x1})");
+
+        l.Layout(1f, 1, false, grip: false, caps: true, alt: true);
+        l.X = 100f; l.Y = 200f;
+        l.SlotRect(12, out x0, out y0, out _, out _);
+        l.SlotRect(24, out float ax, out float ay, out _, out _);
+        check.Expect(x0 == ax && y0 == 252.5f && ay == 301.25f && l.FullH == 150f && l.ButtonOf(12, 0) == 36 && l.ButtonOf(24, 0) == 48, $"under one set one below the other, CapsLock's first ({y0}, {ay}; {l.FullH} high)");
+        check.Expect(l.RowsRect(out x0, out y0, out x1, out y1) && (x0, y0, x1, y1) == (100f, 252.5f, 675f, 350f), $"in one frame ({x0},{y0})-({x1},{y1})");
+    }
+
+    /// <summary>On a vertical bar at (100, 200), locked, at Size 1, the rows are columns at its right: a run of twelve is 460 design px, so 575,
+    /// and a column 36 + 3, so 48.75; three sets end to end are 1384, so 1730, the middle one's first cell at 465, so 581.25.</summary>
+    private static void TurnedRows(Checker check)
+    {
+        var l = new QuickbarLayout();
+        l.Layout(1f, 1, false, grip: false, vertical: true, caps: true, alt: true);
+        l.X = 100f; l.Y = 200f;
+        check.Expect(l.W == 52.5f && l.H == 575f && l.FullW == 150f && l.FullH == 575f && l.Count == 36, $"one set down: {l.W}x{l.H}, {l.FullW}x{l.FullH} with the columns, {l.Count} slots");
+        l.SlotRect(12, out float x0, out float y0, out _, out _);
+        l.SlotRect(24, out float ax, out float ay, out _, out _);
+        check.Expect(x0 == 152.5f && ax == 201.25f && y0 == 203.75f && ay == 203.75f, $"CapsLock's column first ({x0},{y0}), then the Alt set's ({ax},{ay})");
+        check.Expect(l.SlotAt(160f, 230f, 0) == 36 && l.SlotAt(210f, 770f, 2) == 59 && l.SlotAt(120f, 230f, 3) == 0 && l.SlotAt(251f, 230f, 0) == -1, "the pointer finds them there, whatever is held");
+        check.Expect(l.RowsRect(out x0, out y0, out float x1, out float y1) && (x0, y0, x1, y1) == (152.5f, 200f, 250f, 775f) && !l.CornerCell(out _, out _, out _, out _), $"one frame holds both ({x0},{y0})-({x1},{y1}), and there is no free corner");
+
+        l.Layout(1f, 3, true, grip: false, vertical: true, caps: true, alt: true);
+        l.SlotRect(36, out x0, out y0, out _, out _);
+        l.SlotRect(48, out ax, out ay, out _, out _);
+        check.Expect(l.W == 52.5f && l.H == 1730f && l.FullW == 101.25f && l.FullH == 1730f, $"three sets down: {l.W}x{l.H}, {l.FullW}x{l.FullH} with the columns");
+        check.Expect(x0 == 152.5f && y0 == 781.25f && ax == 152.5f && ay == 203.75f && !l.CornerCell(out _, out _, out _, out _), $"on one line, CapsLock's beside the middle set ({x0},{y0}), the Alt set's beside the plain one ({ax},{ay})");
+        l.Layout(3f, 3, true, grip: false, maxW: 200f, maxH: 1072f, cellWidth: 2f, vertical: true, caps: true, alt: true);
+        check.Expect(l.FullW <= 200.01f && l.FullH <= 1072.01f, $"and the caps count them ({l.FullW}x{l.FullH})");
+    }
+
+    /// <summary>Loose bars, the plain one at (100, 300) with both rows under it, from y 352.5 and 401.25 to 450; Shift's at (100, 200).</summary>
+    private static void LooseRows(Checker check)
+    {
+        var l = new QuickbarLayout();
+        l.Layout(1f, 1, false, caps: true, alt: true);
+        RustQuickbarLayoutState plain = l.ToRust(); plain.X = 100f; plain.Y = 300f;
+        l.Layout(1f, 1, false);
+        RustQuickbarLayoutState shift = l.ToRust(); shift.X = 100f; shift.Y = 200f;
+        System.ReadOnlySpan<RustQuickbarLayoutState> bars = stackalloc[] { plain, shift, shift };
+        System.ReadOnlySpan<int> order = stackalloc[] { 0, 1, 2 };
+        check.Expect(RustHost.QuickbarLooseSlotAt(bars, order, 2, 120f, 360f, 0) == 36 && RustHost.QuickbarLooseSlotAt(bars, order, 2, 120f, 410f, 2) == 48
+                     && RustHost.QuickbarLooseSlotAt(bars, order, 2, 120f, 320f, 2) == 24 && RustHost.QuickbarLooseSlotAt(bars, order, 2, 120f, 220f, 0) == 12, "the plain bar's rows are its own, and hold what they hold whatever is held");
+        check.Expect(RustHost.QuickbarLooseHitBar(bars, order, 2, 120f, 440f) == 0 && RustHost.QuickbarLooseHitBar(bars, order, 2, 120f, 455f) == -1
+                     && RustHost.QuickbarLooseOverlapsRect(bars, 2, 200f, 430f, 210f, 440f) && !RustHost.QuickbarLooseOverlapsRect(bars, 2, 200f, 455f, 210f, 460f), "and end with them");
     }
 }

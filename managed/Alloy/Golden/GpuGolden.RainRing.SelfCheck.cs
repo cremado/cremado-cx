@@ -16,7 +16,7 @@ internal static partial class GpuGolden
         string ring = Function(src, "vec3 CxSplashRingLight(");
         check.Expect(ring.Length > 0, "cx_splash_f declares CxSplashRingLight");
         if (ring.Length == 0) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 1)
                                            + Declaration(src, "CX_SPLASH_RING_REFLECT") + ring + """
                                            void main() { uOut[0] = CxSplashRingLight(vec3(uIn[0])).g; }
                                            """, "golden rain ring");

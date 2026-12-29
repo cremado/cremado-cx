@@ -21,7 +21,7 @@ internal static partial class GpuGolden
         check.Expect(shade.Length > 0 && nov.Length > 0 && local.Contains("CxReflLocal"), "refl shade: cx_ssr declares CxReflShade, CxReflNoV and CxReflLocal");
         if (shade.Length == 0 || nov.Length == 0 || !local.Contains("CxReflLocal")) return;
 
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + shade + nov + local + CaseBlocks(9, 3) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + shade + nov + local + CaseBlocks(9, 3) + """
             void main()
             {
                 int i = int(gl_WorkGroupID.x) * CX_GOLD_IN, o = int(gl_WorkGroupID.x) * CX_GOLD_OUT;

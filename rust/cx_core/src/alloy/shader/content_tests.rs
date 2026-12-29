@@ -58,3 +58,31 @@ fn a_read_that_asks_first_or_cuts_nothing_is_left_as_written() {
         assert!(!h.host.contains("CxCutMap") && h.host.contains("texture2D(texUnit"), "{body}\n{}", h.host);
     }
 }
+
+/// The fact is read off the branch CX compiles: a stage may keep the fade for the stock client alone, or for CX alone.
+#[test]
+fn a_half_that_writes_its_alpha_ahead_of_the_light_drops_the_fade() {
+    let drops = |on: &str| {
+        let stage = format!(
+            "#include \"inc_standard\"\nvoid main()\n{{\n    FragmentColor = vec4(1.0);\n    SetupStandardShaderInputs();\n{on}\n    \
+             FragmentColor.a = 0.5; // the stage's own\n#endif\n    ApplyStandardShader();\n}}\n"
+        );
+        let s = Stage {
+            resref: "hair",
+            fragment: true,
+            env: "#define CX_ALLOY 1\n",
+            defs: "",
+            ahead: "",
+            build: BuildVersion::default(),
+            vertex: None,
+            partner: "",
+            sky: false,
+            model_view: false,
+        };
+        let h = translate(&s, &mut |name| (name == "hair").then(|| stage.to_string()), &mut Lines::new());
+        assert_eq!(h.refused, None, "{on}");
+        h.drops_fade
+    };
+    assert!(drops("#ifdef CX_ALLOY") && drops("#if 1"));
+    assert!(!drops("#ifndef CX_ALLOY"));
+}

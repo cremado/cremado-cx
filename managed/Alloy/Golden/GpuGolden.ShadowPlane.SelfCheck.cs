@@ -22,16 +22,16 @@ internal static partial class GpuGolden
                    + Declaration(cube, "const float CX_LOCAL_DYN_NEAR") + Declaration(cube, "const float CX_LOCAL_DISC_MIN")
                    + Declaration(cube, "const float CX_LOCAL_DISC_WORLD_MAX") + Declaration(cube, "const int CX_LOCAL_SEARCH")
                    + Declaration(cube, "const int CX_LOCAL_FAST_TAPS") + Declaration(cube, "const int CX_VOGEL_MAX") + Declaration(cube, "const vec2 CX_GOLDEN")
-                   + Declaration(cube, "vec3 cxShadowNg")
+                   + Declaration(cube, "vec3 cxShadowNg") + Declaration(cube, "const float CX_LOCAL_DYN_DISC_MIN")
                    + Function(cube, "int CxSearchTaps(") + Function(cube, "vec2 CxVogelTurn(") + Function(cube, "mat2 CxSpin(")
                    + Function(cube, "float CxCubeDist(") + Function(cube, "float CxDynNear(") + Function(cube, "vec3 CxShadowPlaneN(") + Function(cube, "float CxTapDist(")
                    + Function(cube, "float CxFaceSide(") + Function(cube, "float CxLocalSide(")
-                   + Function(cube, "float CxPenumbra(") + Function(cube, "float CxLocalShadowQ(")
+                   + Function(cube, "float CxPenumbra(") + Function(cube, "float CxLocalDynSoft(") + Function(cube, "float CxLocalShadowQ(")
                    + Function(cube, "float CxLocalShadowFast(")
                    + Declaration(sun, "const int CX_SUN_SEARCH") + Declaration(sun, "const float CX_SUN_DISC_MIN")
                    + Declaration(sun, "const float CX_SUN_NORMAL_OFFSET") + Declaration(sun, "const float CX_SUN_SLOPE_OFFSET")
-                   + "int cxSunState = 0;\nvec3 cxSunNg = vec3(0.0);\n"
-                   + Function(sun, "vec3 CxSunNdc(") + Function(sun, "float CxSunTaps(") + Function(sun, "vec2 CxSunPlane(")
+                   + "int cxSunState = 0;\nvec3 cxSunNg = vec3(0.0);\nfloat cxSunOnCreature = 0.0;\n"
+                   + Function(sun, "vec3 CxSunNdc(") + Function(sun, "float CxSunRefDyn(") + Function(sun, "float CxSunTaps(") + Function(sun, "vec2 CxSunPlane(")
                    + Function(sun, "float CxSunPenumbra(") + Function(sun, "float CxSunDisc(") + Function(sun, "float CxSunRadius(")
                    + Function(sun, "float CxSunCarry(") + Function(sun, "float CxSunFilter(")
                    + Declaration(sun, "const float CX_SUN_BORDER") + Declaration(sun, "const float CX_SUN_FADE_LO")
@@ -62,6 +62,7 @@ internal static partial class GpuGolden
             const uvec2 uSunShadowRaw = uvec2(0u), uSunDynShadowRaw = uvec2(1u);
             const int uLocalCubes = 1;
             const float uLocalSoftWorld = 0.0, uLocalMedia = 0.0, uSunMedia = 0.0, uSearchTaps = 0.0;
+            const float uMoverSoft = 0.0, uSunKeep = 0.0, uSunDynBias = 0.0;
             const vec3 uLocalPlane = vec3(0.05, 1.0 / 512.0, 0.0);
             const vec4 uLocalLight[1] = vec4[1](vec4(0.0, 0.0, 0.5, 12.0));
             const vec4 uLocalDynNear[1] = vec4[1](vec4(0.0));

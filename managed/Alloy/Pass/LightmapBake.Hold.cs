@@ -256,6 +256,7 @@ internal static unsafe partial class LightmapBake
                  + $"{_landed} rects landed ({_landedHits} cached) / {_pending} pending, pages {Layers}, set {(_closed ? $"closed at walk {_walks}" : "OPEN")} "
                  + $"SetHash {SetHash:x16}, "
                  + $"charts {MeshChart.Done}/{MeshChart.Offered}, {_sharedEnrols} enrols shared a standing rect; census at the close static={_closeStatic} dynamic={_closeDynamic}, now static {CensusStatic} dynamic {CensusDynamic}"
+                 + $"; texture wait: {TexWaitClause()}{(_held.TexTripped ? ", past its ceiling" : "")}"
                  + stages + AreaStats() + $", texFast {TexRegistry.FastInFlight}");
         // CX-54 step 0: the key sample is chosen over the whole area, so it is emitted here, not on the first rect.
         FlushKeySample();

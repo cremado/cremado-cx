@@ -13,6 +13,9 @@ vec2 cxPixel;
 #define CX_PIXEL cxPixel
 #define CX_CLUSTER_XY ((cxPixel - uTile.xy) / uTile.zw)
 #define CX_CLUSTER_FRAG
+// shadow.headskin (#454): a head pixel looks its sun up from that far toward the sun, as the lit stage does inline
+#define CX_HEADSKIN 1
+uniform float uHeadSkin;
 
 #include "cx_pass.glsl"
 #include "cx_ssr.glsl"
@@ -58,15 +61,21 @@ void main()
     if (!(sunGate > 0.0)) return;
 
     cxShadowNg = CxPlaneNormal(CxDefFace(uGbDepth, p, ndcZ, worldPos), g.N);
+    // the two marks the lit stage sets off the record before its own sun lookup: a head part (shadow.headskin) and any
+    // creature part, whose moving-caster layer reads the fitted bias (P15, cx_sunshadow's CxSunRefDyn)
+    cxHeadSkin = uDraw[g.slot].emi.w < -1.5 ? uHeadSkin : 0.0;
+    cxSunOnCreature = uDraw[g.slot].occ.w != 0.0 ? 1.0 : 0.0;
     float sunVis = (g.flags & CX_GB_NOSHADOW) != 0u ? 1.0 : CxSunShadow(worldPos, g.N, sunGate, sunRaw);
-    if (!(sunVis > 0.0)) return;
+    // shadow.nightfill: a moon shadow gives back its share of the diffuse alone, so a pixel wholly in one still adds that
+    float sunFill = CxSunFill(sunVis);
+    if (!(sunFill > 0.0)) return;
 
     CxGbufFade(texelFetch(uGb2, p, 0).r, g);
     cxSurfFade = g.surfFade;
     float sunFade = CxSurfFade(uAreaDir);
 
-    vec3 sun = uAreaDiffuse * (sunNdl * sunVis * sunFade);
-    vec3 sunSss = uAreaDiffuse * (sunVis * max(sunDot + uSss.x, 0.0) * uSss.y);
+    vec3 sun = uAreaDiffuse * (sunNdl * sunFill * sunFade);
+    vec3 sunSss = uAreaDiffuse * (sunFill * max(sunDot + uSss.x, 0.0) * uSss.y);
     vec3 sunSpecIn = uAreaDiffuse * (CxWrap(sunDot, 0.0) * sunVis * sunFade);
 
     vec3 sunSpec = vec3(0.0);

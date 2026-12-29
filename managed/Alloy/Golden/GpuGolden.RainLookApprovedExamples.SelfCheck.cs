@@ -21,17 +21,20 @@ internal static partial class GpuGolden
         string shade = Function(lib, "vec4 CxWxShade("), lamp = Function(lib, "vec3 CxWxLamp(");
         string point = Function(lf, "bool CxPointLight("), cut = Function(lf, "float CxReachCut(");
         string wrap = Function(lf, "float CxWrap("), linear = RustHost.ShdTokens(Function(lf, "vec3 CxLightLinear("));
-        bool have = shade.Length > 0 && lamp.Length > 0 && point.Length > 0 && cut.Length > 0 && wrap.Length > 0 && linear.Length > 0;
-        check.Expect(have, "rain look: cx_wx_shade declares CxWxShade and CxWxLamp, cx_lightfrag CxPointLight and CxLightLinear");
+        string ceil = Function(lf, "float CxCarryCeil(");
+        bool have = shade.Length > 0 && lamp.Length > 0 && point.Length > 0 && cut.Length > 0 && wrap.Length > 0 && linear.Length > 0
+                    && ceil.Length > 0;
+        check.Expect(have, "rain look: cx_wx_shade declares CxWxShade and CxWxLamp, cx_lightfrag CxPointLight, CxCarryCeil and CxLightLinear");
         if (!have) return;
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 12) + """
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + CaseBlocks(1, 12) + """
             const vec3 uFalloff = vec3(1.0, 0.0, 1.0);
             const vec2 uAtten = vec2(0.0);
             const vec2 uHot = vec2(0.0);
+            const vec2 uCarry = vec2(0.0);
             const float uReach = 0.0, uLightFloor = 0.0, uWrap = 0.0, uWrapN = 0.0, uDayDim = 1.0, cxLod = 1.0;
             float CxSurfFade(vec3 L) { return 1.0; }
             bool cxFragNormal = false;
-            """ + Declaration(lf, "CX_SOFTEN") + linear + cut + wrap + point + shade + lamp + """
+            """ + Declaration(lf, "CX_SOFTEN") + linear + cut + wrap + ceil + point + shade + lamp + """
             void main()
             {
                 int kind = int(uIn[gl_WorkGroupID.x * uint(CX_GOLD_IN)]);
@@ -39,8 +42,8 @@ internal static partial class GpuGolden
                 vec4 day = CxWxShade(kind, 1.0, vec3(0.0), vec3(0.1, 0.3, 0.8));
                 vec4 night = CxWxShade(kind, 1.0, vec3(0.001), vec3(0.003, 0.004, 0.005));
                 vec4 lamp = vec4(0.0, 0.0, 0.0, 5.0);
-                vec3 near = CxWxLamp(lamp, vec3(1.0, 0.8, 0.6), vec3(2.0, 0.0, 0.0));
-                vec3 far = CxWxLamp(lamp, vec3(1.0, 0.8, 0.6), vec3(8.0, 0.0, 0.0));
+                vec3 near = CxWxLamp(lamp, vec3(1.0, 0.8, 0.6), vec3(2.0, 0.0, 0.0), false);
+                vec3 far = CxWxLamp(lamp, vec3(1.0, 0.8, 0.6), vec3(8.0, 0.0, 0.0), false);
                 uOut[o] = day.r; uOut[o + 1u] = day.b; uOut[o + 2u] = day.a;
                 uOut[o + 3u] = max(night.r, max(night.g, night.b)); uOut[o + 4u] = night.a;
                 uOut[o + 5u] = dot(near, vec3(1.0)); uOut[o + 6u] = dot(far, vec3(1.0));

@@ -49,7 +49,10 @@ internal struct RustP17DanglyStateHeader
     public Vector3 PrevPos;
     public Quaternion PrevRot;
     public Matrix4x4 PrevWorld, InvWorld, WorldRot, WorldRotT;
-    public byte Seeded, HasWorld, _p0, _p1;
+    public byte Seeded, HasWorld;
+    /// <summary>In: the part is new to its bone cell, so even a settled step writes its bones.</summary>
+    public byte Fresh;
+    public byte _p0;
 }
 
 [StructLayout(LayoutKind.Sequential)]

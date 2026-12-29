@@ -83,7 +83,7 @@ internal static partial class GpuGolden
 
     private static void UnseenSilhouetteApprovedSelfCheck(VkBackend vk, Checker check, ExtenderLog log)
     {
-        PipelineId pipe = vk.CreateCompute(Version + "layout(local_size_x = 1) in;\n" + Unseen.LookText(null)
+        PipelineId pipe = GoldCompute(vk, Version + "layout(local_size_x = 1) in;\n" + Unseen.LookText(null)
             + CaseBlocks(4, 3) + SlotCase, "golden silhouette");
         // red armour under a torch as a silhouette, the same armour seen, and a silhouette's blade far brighter than white
         float[] cases =

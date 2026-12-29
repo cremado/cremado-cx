@@ -110,7 +110,7 @@ public sealed unsafe partial class AlloyRenderer
             View = new()
             {
                 Seats = DbSetGen, Tenancy = _enrollGen, Player = _playerLod.PlayerRoot, Scale = _lodScale, Px1 = Lod.Px1.V, Px2 = Lod.Px2.V, Bias = Lod.Bias.V,
-                CharPx1 = Lod.CharPx1.V, CharPx2 = Lod.CharPx2.V, Switches = Bit(Lod.Chars.V, 0) | Bit(Lod.PlayerFull.V, 1),
+                CharPx1 = Lod.CharPx1.V, CharPx2 = Lod.CharPx2.V, Switches = Bit(Lod.CharsDraw, 0) | Bit(Lod.PlayerFull.V, 1),
             },
         };
     }
@@ -119,6 +119,8 @@ public sealed unsafe partial class AlloyRenderer
     /// its kind, and have the batches made of both. Returns their number.</summary>
     private static int BuildBatches(bool lightingOn)
     {
+        // #477: the washes' lift levels follow the static set, and a part whose level moved is staged again below
+        WashLiftsTick();
         PassState state = _passState;
         if (state.Frame != _frameSeq) (state.Frame, state.InFrame) = (_frameSeq, 0);
         else state.InFrame++;
@@ -337,11 +339,13 @@ public sealed unsafe partial class AlloyRenderer
     /// <summary>The creature object slot <paramref name="i"/> is a part of (its <see cref="SceneDb"/> index), or
     /// -1 when it is no creature's: what lets every part of one body be treated as one caster.</summary>
     internal static int SlotCreatureObj(int i) => (uint)i < (uint)_oGob.Length ? CreatureObj(i) : -1;
-    private static int CreatureObj(int i)
+    private static int CreatureObj(int i) => CreatureOf(SceneDb.PartObj[_oDbPart[i]]);
+
+    /// <summary><see cref="CreatureObj"/> of an object: the creature <paramref name="o"/> is or hangs on, or -1.</summary>
+    private static int CreatureOf(DbId o)
     {
         // Up the ATTACHMENT chain: a creature's body parts, its hat and its held weapon are each their own object
         // and only the one the game called SetExternalDataType on carries the kind. Eight hops.
-        DbId o = SceneDb.PartObj[_oDbPart[i]];
         for (int hop = 0; hop < 8 && SceneDb.Objects.Valid(o); hop++)
         {
             if ((SceneDb.ObjFlags[o.Index] & ObjFlag.Creature) != 0) return o.Index;
@@ -470,7 +474,7 @@ public sealed unsafe partial class AlloyRenderer
 
     /// <summary>One row per ROUTED rank, so the ownership table's size is the bound (a pass with no visible set
     /// walks the whole order). ~80 bytes x <see cref="MaxOwned"/> = 13 MB, which is a quarter of what the record
-    /// block beside it already holds (<c>_dData</c> is 72 floats per slot, 47 MB) and is the same trade every
+    /// block beside it already holds (<c>_dData</c> is 76 floats per slot, 50 MB) and is the same trade every
     /// other per-slot column here makes: the walk must not allocate, so its worst case is resident.</summary>
     private static readonly BatchRow[] _bRow = StageTable.Pinned<BatchRow>(MaxOwned);
     /// <summary>By rank, what the row is cut into batches on.</summary>
@@ -496,7 +500,8 @@ public sealed unsafe partial class AlloyRenderer
     {
         public long OwnDissolve, NrmDeclared, NrmBound, RecStable, RecWritten, RecSettled;
         public long DisAsked, DisNoFeat, DisNoLit;
-        public bool CastChanged;
+        /// <summary>A cast admission flipped; a tile part was admitted on a texture still loading (<see cref="MeshMayCast"/>).</summary>
+        public bool CastChanged, CastGuessed;
     }
     private static readonly StageCounters[] _stageCounters = new StageCounters[StagePool.MaxChunks];
     private static void FoldCounters(ref StageCounters c)
@@ -506,6 +511,7 @@ public sealed unsafe partial class AlloyRenderer
         _disAsked += c.DisAsked;
         _disNoFeat += c.DisNoFeat; _disNoLit += c.DisNoLit;
         if (c.CastChanged) CasterGen++;
+        if (c.CastGuessed) NoteCastGuess();
         c = default;
     }
     private static void Inc(ref long x) => System.Threading.Interlocked.Increment(ref x);
@@ -581,14 +587,14 @@ public sealed unsafe partial class AlloyRenderer
             PoseNow = PoseTable.NowAt, PoseBefore = PoseTable.BeforeAt, Poses = Math.Min(_boneSlots, PoseTable.Slots), DanglyFrame = _dpSeq,
             PartClock = SceneDb.Parts.MarkClock, ObjClock = SceneDb.Objects.MarkClock,
             UnseenOpacity = Unseen.Dress.Opacity, UnseenGlow = Unseen.Dress.Glow, OutlineOnly = Renderer.Highlight.V == Renderer.HighlightOutlineOnly,
-            Leaves = Lod.Leaves.V, Track = StaleAuditOn,
+            Leaves = Lod.Leaves.V, Track = StaleAuditOn, Rules = StageRules,
             Routed = routed, Slots = MaxOwned, Objects = SceneDb.MaxObjects, Epoch = _recEpoch, Frame = _frameSeq,
             TexSerial = _stageTexSerial, LodEpoch = MeshArena.LodEpoch,
             AnyWet = FluidWater.HasAnyWet, AnyBob = FluidWater.HasAnyBob, Lighting = lightingOn,
             Lod = new()
             {
                 Eye = _eyePos, Scale = _lodScale, Px1 = Lod.Px1.V, Px2 = Lod.Px2.V, CharPx1 = Lod.CharPx1.V, CharPx2 = Lod.CharPx2.V,
-                Bias = Lod.Bias.V, Player = _playerLod.PlayerRoot, On = MeshLod.On, Chars = Lod.Chars.V, PlayerFull = Lod.PlayerFull.V,
+                Bias = Lod.Bias.V, Player = _playerLod.PlayerRoot, On = MeshLod.On, Chars = Lod.CharsDraw, PlayerFull = Lod.PlayerFull.V,
             },
         };
     }
@@ -650,6 +656,7 @@ public sealed unsafe partial class AlloyRenderer
         CastModel = StageTable.Place(_recCastModel), CastMovedAt = StageTable.Place(_recMovedAt),
         CastOk = StageTable.Place(_castOk), CastFaded = StageTable.Place(_castFaded), Fading = StageTable.Place(_oFading),
         CastKey = StageTable.Place(_sphDirty.CastKey), MovedAt = StageTable.Place(_mvMovedAt), DanglyAt = StageTable.Place(_oDpAt),
+        WashLift = StageTable.Place(_oWashLift), CastOnly = StageTable.Place(_oCastOnly),
     };
 
     /// <summary>Stage the sky's draws behind the batch records, in the engine's own order -- current sky, then

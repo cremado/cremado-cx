@@ -727,6 +727,36 @@ pub extern "C" fn cxrs_inv_send_select_panel(page: i32) {
     inventory::send_select_panel(page);
 }
 
+/// Have the server send what is in `bag`, one the player carries, with no window for it; 0: no more.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_peek(bag: u32) {
+    inventory::peek(bag);
+}
+
+/// Another container has taken the peeked one's place: nothing is to be told the server.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_peek_over() {
+    inventory::peek_over();
+}
+
+/// The bag that is peeked into, 0 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_peeked() -> u32 {
+    inventory::peeked()
+}
+
+/// Bumped by every item that comes of a bag peeked into.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_peek_seq() -> i32 {
+    inventory::peek_seq()
+}
+
+/// The server has taken item `oid` from the player: until it comes again it is not in the backpack.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_forget(oid: u32) {
+    inventory::forget(oid);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn cxrs_inv_send_equip(oid: u32, mask: u32) {
     inventory::send_equip(oid, mask);
@@ -799,6 +829,33 @@ pub unsafe extern "C" fn cxrs_inv_quick_button_at(
         unsafe { *out_slot = slot };
     }
     btn
+}
+
+/// The player's own item ids CX has seen, at most `cap` into `out`; returns how many.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cxrs_inv_own_items(out: *mut u32, cap: i32) -> i32 {
+    if out.is_null() || cap <= 0 {
+        return 0;
+    }
+    inventory::own_items(unsafe { core::slice::from_raw_parts_mut(out, cap as usize) }) as i32
+}
+
+/// Where item `oid` is with regard to the open container: 0 not on the page it shows, 1 on it in a bag of the player's, 2 on it elsewhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_in_open_container(oid: u32) -> i32 {
+    inventory::in_open_container(oid)
+}
+
+/// The backpack page item `oid` lies on, or lay: 0 off the screen, 1 on it with the item, 2 on it without.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_page_of(oid: u32) -> i32 {
+    inventory::page_of(oid)
+}
+
+/// The backpack add counter as item `oid` last arrived there, if it still is there as far as the client knows; else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn cxrs_inv_in_backpack(oid: u32) -> i32 {
+    inventory::in_backpack(oid)
 }
 
 #[unsafe(no_mangle)]
@@ -1020,6 +1077,17 @@ mod tests {
             cxrs_inv_pick_world(0, 0, ptr::null_mut());
             assert_eq!(cxrs_inv_drop_verb(1, 0, ptr::null()), 0);
             assert_eq!(cxrs_inv_quick_button_at(0, 0, ptr::null_mut()), 0);
+            assert_eq!(cxrs_inv_own_items(ptr::null_mut(), 8), 0);
+            let mut ids = [7u32; 4];
+            assert_eq!(cxrs_inv_own_items(ids.as_mut_ptr(), 4), 0, "no player: no items, and nothing written");
+            assert_eq!(ids, [7; 4]);
+            assert_eq!(cxrs_inv_in_open_container(0x8000_0011), 0, "no container is open");
+            assert_eq!(cxrs_inv_in_backpack(0x8000_0011), 0, "no backpack");
+            assert_eq!(cxrs_inv_page_of(0x8000_0011), 0, "and no page of it on the screen");
+            cxrs_inv_peek_over();
+            assert_eq!(cxrs_inv_peeked(), 0, "no bag is peeked into");
+            assert_eq!(cxrs_inv_peek_seq(), 0, "and nothing came of one");
+            cxrs_inv_forget(0x8000_0011);
             assert_eq!(cxrs_inv_gui_object_at(0, 0, ptr::null_mut()), 0);
             assert_eq!(cxrs_inv_portrait_target(0, 1), INVALID_OID);
             cxrs_inv_store_drag(ptr::null_mut());

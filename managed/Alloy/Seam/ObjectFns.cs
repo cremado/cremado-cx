@@ -295,6 +295,9 @@ public sealed unsafe class ObjectFns : ISeamProvider
         if (shell == 0) return;
         new Gob(shell).SeamShadows = on != 0 ? (short)1 : (short)0;
         ObjectSlots.Flag(obj, SeamFlag.Shadows, on != 0);
+        // what stock writes on the object's dynamic light nodes, which the light rig reads as their live flag
+        ObjectSlots.Flag(obj, SeamFlag.LightShadowsSet, true);
+        ObjectSlots.Flag(obj, SeamFlag.LightShadows, on != 0);
         SceneDb.Touch(obj, Dirty.Visible);
     }
 

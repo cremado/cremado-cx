@@ -461,10 +461,12 @@ internal static unsafe class CameraSlots
         if (!DbCamera.PickSegment(cam, px, py, vx, vy, vw, vh, in up, out Vector3 from, out Vector3 to))
         {
             Pick(cam, scene, px, py, from, to, HitKind.None, null, default);
+            ClickLog.Answer(cam, scene, px, py, HitKind.None, default, -1, 0);
             return 0;
         }
-        HitKind kind = SeamHit.Cast(scene, from, to, at, info, out DbId hit);
+        HitKind kind = SeamHit.Cast(scene, from, to, at, info, out DbId hit, out int part);
         Pick(cam, scene, px, py, from, to, kind, at, hit);
+        ClickLog.Answer(cam, scene, px, py, kind, hit, part, info);
         return (int)kind;
     }
 

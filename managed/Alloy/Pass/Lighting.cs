@@ -11,10 +11,11 @@ internal static class Lighting
     internal static readonly KnobGroup G;
     internal static readonly Knob<float> Gain, Ambient, Sun, Sky, Overbright, Sss, Wrap, WrapNdl, Hot, HotSize, Radius, Falloff,
                                          ProbeGain, BinReach, AmbientDir, FarDist,
-                                         Daylight, DayLow, DayHigh, Flicker, FlickerSpeed, SsrRough, Relevance, Floor, FullModel;
+                                         Daylight, DayLow, DayHigh, Flicker, FlickerSpeed, SsrRough, Relevance, Floor, FullModel, CarryCap;
     internal static readonly Knob<int> Fadeout, ProbeSize, BinCap, SsrDetail, SsrPlanarRes;
     internal static readonly Knob<bool> Probe, ReachFade, HiddenLights, Brdf, Grazing, SpecAa, Ssr, SsrPlanar,
-                                        Deferred, DeferredTiles, DeferredWave, LightRec, TileVolume, BlendVolume, OitFoliage;
+                                        Deferred, DeferredTiles, DeferredWave, LightRec, TileVolume, BlendVolume, OitFoliage, DarkTest, CarryWrap,
+                                        BinCapAuto;
 
     static Lighting()
     {
@@ -70,6 +71,16 @@ internal static class Lighting
                            help: "Sun brightness (linear) at which lamps are dimmed the full Daylight amount.").AllowServer();
         Wrap = G.Slider("wrap", "Sphere-light wrap", 0f, 4f, 0.05f, 1f, tier: Tier.ChatOnly,
                         help: "Near lights soften the shadow line on low-poly models; 0 = point lights.").AllowServer();
+        // Both read by AlloyLights.FillDraw into the pass block's uCarry; every carried light's record holds the carried
+        // bit (DbLights.Carried), so the ceiling applies whichever way the wrap is set.
+        CarryWrap = G.Toggle("carrywrap", "Sphere-light wrap on carried lights", false, Tier.ChatOnly,
+                             help: "On, a light a creature carries (a torch, a light effect or spell) wraps like any near light and "
+                                 + "lights the far side of the body carrying it too. Off, it lights only the side that faces it, as "
+                                 + "the stock game does; the diffuse wrap and soft skin lighting still apply.");
+        CarryCap = G.Slider("carrycap", "Carried-light ceiling", 0f, 10f, 0.1f, 1.5f, tier: Tier.ChatOnly,
+                            help: "How bright a light a creature carries (a torch, a light effect or spell) can make what is nearest it, "
+                                + "as a multiple of the light's own colour. Its carrier and anything at arm's length ease toward this "
+                                + "instead of burning to white; farther out the light is unchanged. 0 is no ceiling, as the stock game draws it.");
         WrapNdl = G.Slider("wrapndl", "Diffuse wrap", 0f, 2f, 0.05f, 0f, tier: Tier.ChatOnly,
                            help: "Distance-independent softening of every terminator.").AllowServer();
         Hot = G.Slider("hot", "Near-field core", 0f, 2f, 0.05f, 0f, tier: Tier.ChatOnly,
@@ -82,6 +93,14 @@ internal static class Lighting
                            help: "1 = stock falloff exactly.").AllowServer();
         Fadeout = G.Slider("fadeout", "Departed-light fade", 0, 120, 1, SceneInputs.FadeFramesBoot, "frames", Tier.ChatOnly,
                            help: "Frames a light takes to fade after it leaves.").AllowServer();
+        // CNWCArea::GetIsDark's answer (SceneFeed.LightingAt): on adds stock's two rules (FocusLighting), off is the plain sum
+        // over the drawn light rig.
+        DarkTest = G.Toggle("darktest", "Darkness test as stock", true, Tier.ChatOnly,
+                            help: "The test the game runs to decide whether the area is dark, which turns darkvision and the other "
+                                + "vision effects on and off. On, it measures at the player as the stock game does: each lamp only "
+                                + "within its own radius and only if the game's light walk takes it, the area's ambient and sun or "
+                                + "moon, and not the player's own light. Off counts every lamp at its drawn reach, which is wider, "
+                                + "so near a lamp the area can read as lit and darkvision stays off.");
         // CX-188 (ADR 0029): deferred point lights are THE path now -- on, the opaque and cutout passes write the
         // G-buffer and one compute pass lights them; off is the old forward loop inside the lit stage, kept as a
         // cfg key because it is the one lever that moves the whole point-light cost between two shapes.
@@ -140,6 +159,12 @@ internal static class Lighting
         BinCap = G.Slider("bincap", "Lights per cluster", 0, AlloyLights.SortCap, 1, 0, tier: Tier.ChatOnly,
                           help: "0 keeps every light and lets the faint-light cutoff thin them per pixel. A cap keeps the N strongest per screen cluster: cheaper, but it draws the cluster grid where more lights overlap.")
                   .Ladder(Quality.Lighting, 16, 24, 0, 0).AllowServer();
+        // ours: v0.19.0 steps an uncapped area down by itself, with no way back to every light, and a harbour of a hundred
+        // lamps goes over it. On is that step (AlloyLights.AutoBinCap)
+        BinCapAuto = G.Toggle("bincapauto", "Fewer lights per cluster in a crowd", false, Tier.ChatOnly,
+                              help: $"Only with light.bincap at 0. On, an area with {AlloyLights.AdaptiveBinCapEnterLo} lights or more keeps the {AlloyLights.AdaptiveBinCapLo} strongest "
+                                  + $"per screen cluster, one with {AlloyLights.AdaptiveBinCapEnterHi} or more the {AlloyLights.AdaptiveBinCapHi} strongest, until it is down to {AlloyLights.AdaptiveBinCapExitLo} again: "
+                                  + "cheaper, and the weaker lamps go dark there. Off, 0 keeps every light, however many the area has.");
         Relevance = G.Slider("relevance", "Faint-light cutoff", 0f, 0.1f, 0.005f, 0.01f, tier: Tier.ChatOnly,
                              help: "A light dimmer than this share of the brightest light at a pixel fades out and is skipped. Decided per pixel, so it never draws a grid. 0 = every light.")
                      .Ladder(Quality.Lighting, 0.03f, 0.02f, 0.01f, 0.005f).AllowServer();

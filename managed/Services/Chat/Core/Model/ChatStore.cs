@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using CX.Framework;
 
 namespace CX.Services.Chat.Core;
@@ -27,10 +28,14 @@ public sealed class ChatStore
     private Kept[] _tells = new Kept[FirstTellRoom];
     private volatile int _version;
     private readonly List<Action<ChatLine>> _observers = new();
+    /// <summary>Whose speech every view leaves out; null when nobody is ignored.</summary>
+    private volatile IgnoreList? _ignore;
+    /// <summary>Bumped by every <see cref="SetIgnore"/>, on whichever thread set the list; part of <see cref="Version"/>.</summary>
+    private int _ignoreEpoch;
 
-    /// <summary>Monotonic content version, bumped on every <see cref="Append"/> and <see cref="Clear"/>.
-    /// The layout cache keys on this to detect stale wrap results.</summary>
-    public int Version => _version;
+    /// <summary>Monotonic content version, bumped on every <see cref="Append"/>, <see cref="Clear"/> and
+    /// <see cref="SetIgnore"/>. The layout cache keys on this to detect stale wrap results.</summary>
+    public int Version => _version + Volatile.Read(ref _ignoreEpoch);
 
     /// <summary>Register an ingest observer, invoked (in add order) for every <see cref="Append"/>.</summary>
     public void AddObserver(Action<ChatLine> observer) => _observers.Add(observer);
@@ -75,6 +80,73 @@ public sealed class ChatStore
     /// <summary>Number of lines currently retained, tells included.</summary>
     public int Count => (int)_state.Size + (int)_state.TellCount;
 
+    /// <summary>Leave <paramref name="list"/>'s players out of every view from now on. Lines already kept stay, so a
+    /// shorter list shows them again; the version moves so every cached layout re-wraps.</summary>
+    public void SetIgnore(IgnoreList? list)
+    {
+        _ignore = list is { Any: true } ? list : null;
+        Interlocked.Increment(ref _ignoreEpoch);
+    }
+
+    /// <summary>Whether the views leave <paramref name="line"/> out (<see cref="SetIgnore"/>).</summary>
+    public bool Hides(ChatLine line) => _ignore is { } ignore && ignore.Hides(line);
+
+    /// <summary>The notes whose lines stand in their place now (<see cref="Toggle"/>); swapped whole.</summary>
+    // Fork, down to Clear
+    private volatile HeldLines[] _open = Array.Empty<HeldLines>();
+
+    /// <summary>Room for a view of everything: the lines kept, and those the open notes put in.</summary>
+    public int Room
+    {
+        get
+        {
+            int n = Count;
+            foreach (HeldLines h in _open) n += h.Count;
+            return n;
+        }
+    }
+
+    /// <summary>Put the lines a note stands for in its place, or the note back. The version moves so every cached layout re-wraps.</summary>
+    public void Toggle(HeldLines held)
+    {
+        HeldLines[] open = _open;
+        held.Shown = Array.IndexOf(open, held) < 0;
+        _open = held.Shown ? [.. open, held] : Array.FindAll(open, h => !ReferenceEquals(h, held));
+        Interlocked.Increment(ref _ignoreEpoch);
+    }
+
+    /// <summary>An open note holds a line more: the version moves so every cached layout re-wraps.</summary>
+    public void Grown() => Interlocked.Increment(ref _ignoreEpoch);
+
+    /// <summary>The note <paramref name="line"/> is, or that it stands in the place of; null for any other line.</summary>
+    public HeldLines? NoteOf(ChatLine line)
+    {
+        if (line.Held != null) return line.Held;
+        foreach (HeldLines h in _open)
+            foreach (HeldLines.Entry e in h.Lines)
+                if (ReferenceEquals(e.Line, line)) return InPlace(e) ? h : null;
+        return null;
+    }
+
+    /// <summary>Whether a held line shows in its note's place: not one the ignore hides no more, which is back at its own.</summary>
+    private bool InPlace(in HeldLines.Entry e) => !e.Stored || Hides(e.Line);
+
+    /// <summary>Put the lines of an open note into a view, newest first, in the note's place. False when none of them stands there, so the
+    /// note does.</summary>
+    private bool PutHeld(HeldLines held, ChatLine[] dest, int skip, ref int n, ref int skipped)
+    {
+        bool any = false;
+        HeldLines.Entry[] lines = held.Lines;
+        for (int i = lines.Length - 1; i >= 0; i--)
+        {
+            if (!InPlace(lines[i])) continue;
+            any = true;
+            if (skipped < skip) skipped++;
+            else if (n < dest.Length) dest[n++] = lines[i].Line;
+        }
+        return any;
+    }
+
     /// <summary>Drop all retained lines (a session boundary). Zero-alloc; drops the ChatLine refs so
     /// the GC can reclaim the prior session's lines.</summary>
     public void Clear()
@@ -82,6 +154,7 @@ public sealed class ChatStore
         Array.Clear(_ring, 0, _ring.Length);
         RustHost.ChatStoreClear(ref _state);
         Array.Clear(_tells, 0, _tells.Length);  // only lets the GC take the last session's tells
+        _open = Array.Empty<HeldLines>();
         _version = _state.Version;
     }
 
@@ -129,6 +202,7 @@ public sealed class ChatStore
         long written = snap.Written;
         bool hasPid = playerId.HasValue;
         uint filterPid = playerId ?? 0u;
+        IgnoreList? ignore = _ignore;
         while (n < dest.Length)
         {
             long mark = t >= 0 ? tells[t].Mark : 0L;
@@ -141,7 +215,9 @@ public sealed class ChatStore
 
             if (!MatchesLine(channelMask, hasPid, filterPid, hasPin, tellPinName, line))
                 continue;
+            if (ignore != null && ignore.Hides(line)) continue;
             if (filters != null && !filters.Passes(channelMask, line)) continue;
+            if (line.Held is { Shown: true } held && PutHeld(held, dest, skip, ref n, ref skipped)) continue;   // fork
 
             if (skipped < skip) { skipped++; continue; }
             dest[n++] = line;

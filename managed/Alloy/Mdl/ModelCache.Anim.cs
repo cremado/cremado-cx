@@ -150,6 +150,9 @@ public static partial class ModelCache
         /// have (which the engine marks by writing -1 into <c>MdlNode+0x34</c>).</summary>
         public readonly int[] Node;
         public readonly int Bound, Unbound;
+        /// <summary>The animation runtime's inverse of <see cref="Node"/> (model node to animation node, or -1), built on
+        /// its first use and kept with the binding; null until then.</summary>
+        internal int[]? NodeInverse;
 
         internal AnimBinding(ModelDef model, AnimDef anim, int[] node, int bound)
         {

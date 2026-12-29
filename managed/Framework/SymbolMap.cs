@@ -377,6 +377,9 @@ internal static unsafe class SymbolMap
     public const string SetHitcheckIgnoreList = "_ZN21CClientExoAppInternal21SetHitcheckIgnoreListEP4ListIP10CAurObjectE";
     [Fn("int()")]
     public const string SdlGetModState  = "SDL_GetModState";                            // live Ctrl/Shift/Alt state at capture
+    /// <summary><c>SDL_SetHint(name, value)</c>: set one of SDL's switches, which it reads as it needs them; non-zero when it took it.</summary>
+    [Fn("int(byte* name, byte* value)")]
+    public const string SdlSetHint = "SDL_SetHint";
     /// <summary><c>SDL_GetKeyboardFocus()</c>: the window holding keyboard focus, null while the game is in the
     /// background. What chat reads to notify only when nobody is looking.</summary>
     [Fn("IntPtr()")]
@@ -2662,6 +2665,11 @@ internal static unsafe class SymbolMap
     /// Windows inlines <see cref="InvSetInventoryVisible"/> into it, so none of them reaches that hook there.</summary>
     [Fn("void(CPanelInventory this)")]
     public const string InvToggleDisplay = "_ZN15CPanelInventory13ToggleDisplayEv";
+    /// <summary><c>CPanelInventory::ClearInventory()</c> @0x68d690 (Windows rva 0x855ab0) -- takes every item off the panel: the
+    /// fourteen worn boxes, the backpack grid and the container grid. <c>CGuiInGame::HandleInventoryClose</c> (@0x671ca0 / rva
+    /// 0x6f83a0) calls it at each close and nothing does at an open, so whoever fills the closed panel has to.</summary>
+    [Fn("void(CPanelInventory this)")]
+    public const string InvClearInventory = "_ZN15CPanelInventory14ClearInventoryEv";
     /// <summary><c>CGuiInGame::HandleInvButton()</c> @0x66fea0 (Windows rva 0x6f8310) -- the inventory key, from
     /// <c>HandleInputEvent</c> alone: a container open sends <c>UseObject</c>, else it calls <see cref="InvToggleDisplay"/>,
     /// whose other callers (store setup, level-up, possessing a familiar) are not the key.</summary>
@@ -2789,6 +2797,51 @@ internal static unsafe class SymbolMap
     /// <summary><c>CGuiQuickButton::HandleLeftButton()</c> @0x6ae7b0 (Windows rva 0x85c8f0, <c>ClickButton</c>'s one call): the button's action.</summary>
     [Fn("void(IntPtr button)")]
     public const string QuickButtonHandleLeftButton = "_ZN15CGuiQuickButton16HandleLeftButtonEv";
+    /// <summary><c>CPanelQuickBar::CPanelQuickBar()</c> @0x6abc20 (Windows rva 0x8584a0; one caller on each build,
+    /// <c>CGuiInGame::Initialize</c>): builds a panel and its 36 buttons in the <see cref="EngineLayout.SizeOfQuickbarPanel"/>
+    /// bytes it is handed. It puts nothing on screen and in no list: <c>CGuiPanel::Activate</c> does that.</summary>
+    [Fn("IntPtr(IntPtr panel)")]
+    public const string QuickbarCtor = "_ZN14CPanelQuickBarC1Ev";
+    /// <summary><c>CPanelQuickBar</c>'s deleting destructor (Linux D0 @0x6739a0; Windows rva 0x858bf0, slot 0 of the vftable
+    /// 0xe52900, <c>(this, flags)</c>, whose bit 0 frees the memory as D0 always does). Only ever called through the vtable.</summary>
+    [Fn("IntPtr(IntPtr panel, int flags)")]
+    public const string QuickbarDelete = "_ZN14CPanelQuickBarD0Ev";
+    /// <summary><c>CPanelQuickBar::SetButton_Command(uchar slot, CExoString const&amp; label, CExoString const&amp; command)</c>
+    /// @0x6ab6e0 (Windows rva 0x869610): a text macro. It keeps its own copies, 200 characters of each at most.</summary>
+    [Fn("void(IntPtr panel, byte slot, IntPtr label, IntPtr command)")]
+    public const string QuickbarSetCommand = "_ZN14CPanelQuickBar17SetButton_CommandEhRK10CExoStringS2_";
+    /// <summary>The bar's refreshes, each walking all 36 buttons of the panel it is handed: the equipped outline, one item's use
+    /// count, then feats, modes, polymorph, spells, spell-like abilities, spontaneous casting, summon / possess, emotes,
+    /// associates and attack. The game's message handlers call them on its one bar; both builds pair by caller and by the
+    /// order the DM message handler (Linux @0x76d930, Windows rva 0x797ae0) runs nine of them in.</summary>
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateItems = "_ZN14CPanelQuickBar17UpdateItemButtonsEv";
+    /// <summary><c>CPanelQuickBar::RemoveItem(CNWCItem*)</c> @0x6ab450 (Windows rva 0x85ff40; one caller on each build, the
+    /// server's destroy-item message): empties every button of the panel that holds the item, just before it is freed.</summary>
+    [Fn("void(IntPtr panel, IntPtr item)")]
+    public const string QuickbarRemoveItem = "_ZN14CPanelQuickBar10RemoveItemEP8CNWCItem";
+    [Fn("void(IntPtr panel, uint item)")]
+    public const string QuickbarUpdateItemCount = "_ZN14CPanelQuickBar22UpdateItemUseCountTextEj";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateFeats = "_ZN14CPanelQuickBar17UpdateFeatButtonsEv";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateModes = "_ZN14CPanelQuickBar17UpdateModeButtonsEv";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdatePolymorph = "_ZN14CPanelQuickBar22UpdatePolymorphButtonsEv";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateSpells = "_ZN14CPanelQuickBar18UpdateSpellButtonsEv";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateSla = "_ZN14CPanelQuickBar29UpdateSpellLikeAbilityButtonsEv";
+    [Fn("void(IntPtr panel, byte multiclass)")]
+    public const string QuickbarUpdateSpontaneous = "_ZN14CPanelQuickBar33UpdateSpontaneouslyCastingEnabledEh";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateSummon = "_ZN14CPanelQuickBar26UpdateSummonPossessButtonsEv";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateEmotes = "_ZN14CPanelQuickBar18UpdateEmoteButtonsEv";
+    [Fn("void(IntPtr panel, uint creature, int gone)")]
+    public const string QuickbarUpdateAssociates = "_ZN14CPanelQuickBar22UpdateAssociateButtonsEji";
+    [Fn("void(IntPtr panel)")]
+    public const string QuickbarUpdateAttacks = "_ZN14CPanelQuickBar19UpdateAttackButtonsEv";
     /// <summary><c>CGuiDragSource::HandleMouseMoveCaptured(int,int)</c> @0x596040 (Windows rva 0x1eea60): compared, not called --
     /// every drag source's vtable carries it unchanged, so it tells a captured drag source from any other captor.</summary>
     public const string DragSourceMoveCaptured = "_ZN14CGuiDragSource23HandleMouseMoveCapturedEii";
@@ -3471,6 +3524,7 @@ internal static unsafe class SymbolMap
         [FeedbackHitCheckNonHostile] = At(), // action camera: the other picker, same caller cluster
         [SetHitcheckIgnoreList] = At(),      // called from FeedbackHitCheckHostile right before raycast (0x458 ignore list)
         [SdlGetModState]  = Nm("SDL_GetModState"),
+        [SdlSetHint]      = Nm("SDL_SetHint"),
         [SdlGetKeyboardFocus] = Nm("SDL_GetKeyboardFocus"),
         [SdlShowSimpleMessageBox] = Nm("SDL_ShowSimpleMessageBox"),
         // head tracking: the three Gob/Part/LookAtAnimation symbols are shared-engine exports; only the
@@ -4125,6 +4179,7 @@ internal static unsafe class SymbolMap
         //     Only CNWBaseItemArray is shared engine and therefore a name export.
         [InvSetInventoryVisible] = At(),   // container flag +0x2f64, shown oid +0x2f68 (Linux +0x319c / +0x31a0)
         [InvToggleDisplay]       = At(),   // HandleInvButton's tail jump at rva 0x6f838f; panel state +0xb0, no call to 0x857cd0
+        [InvClearInventory]      = At(),   // body read: 14 boxes from +0x528, stride 0x190, then the grids at +0x1b08 and +0x24b0; both close handlers call it
         [InvHandleInvButton]     = At(),   // body read: panel-disabled check (panel 4), container flag +0x2f64, UseObject 0x7c07c0 or jmp 0x858050
         [InvCloseForLevelup]     = At(),   // body read: panels +0x48 / +0x50, popup +0xa0, call 0x858050 each, spell book +0x98
         [SendPossessFamiliar]    = At(),   // body read: GetInventoryPanel, state +0xb0 == 1 then call 0x858050, send 6 / 0x13
@@ -4171,6 +4226,22 @@ internal static unsafe class SymbolMap
         [QuickButtonSetSla] = At(),
         [QuickButtonSetCommand] = At(),   // called by CPanelQuickBar::SetButton_Command (rva 0x869610, jump table case 0x12)
         [QuickButtonHandleLeftButton] = At(),   // ClickButton's callee on the active set's slot
+        [QuickbarCtor] = At(),   // "PNL_QUICK_BAR", then the 36 buttons at +0xf0 and "Slot%02d"
+        [QuickbarDelete] = At(),   // vftable 0xe52900 slot 0: destroys the 36 buttons, frees 0x6520 bytes when bit 0 is set
+        [QuickbarSetCommand] = At(),   // the server handler's one two-string setter; 200 characters of each
+        [QuickbarRemoveItem] = At(),   // 36 x (type 1 and the item's id at +0x50), then the send; from 0x7a0500
+        [QuickbarUpdateItems] = At(),   // the DM message handler's run of nine, in the Linux order: feats, summon,
+        [QuickbarUpdateItemCount] = At(),   // spells, attack, polymorph, modes, items, emotes, spell-like
+        [QuickbarUpdateFeats] = At(),
+        [QuickbarUpdateModes] = At(),
+        [QuickbarUpdatePolymorph] = At(),
+        [QuickbarUpdateSpells] = At(),
+        [QuickbarUpdateSla] = At(),
+        [QuickbarUpdateSpontaneous] = At(),
+        [QuickbarUpdateSummon] = At(),
+        [QuickbarUpdateEmotes] = At(),
+        [QuickbarUpdateAssociates] = At(),   // the party bar's member removal, tail-called twice
+        [QuickbarUpdateAttacks] = At(),
         [DragSourceMoveCaptured] = At(),   // the CGuiDragSource vftable's slot 0x88
         [ItemPlayDropSound]      = At(),   // the same handler's next call
         [InvboxAddItem]          = At(),   // page +0x1d0, rows +0x194 on the Windows CGuiMultiInvbox

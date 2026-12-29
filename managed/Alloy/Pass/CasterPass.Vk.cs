@@ -91,9 +91,10 @@ public sealed unsafe partial class CasterPass
         public int CoverReadSize, CoverReadWindow, CoverReadGen;
         public Matrix4x4 CoverReadVp, CoverPendingVp;
         public bool CoverWriting;
-        /// <summary>A still caster reached the cover view since its last bake, and the frame that bake ran.</summary>
+        /// <summary>A still caster reached the cover view since its last bake, the frame that bake ran, and the frame from
+        /// which a <c>weather.coverall</c> change owes it one more (0 = none owed).</summary>
         public bool CoverArrived;
-        public int CoverBakedAt;
+        public int CoverBakedAt, CoverRekeyAt;
         /// <summary>The cover layer was freshly baked this frame and awaits its static water roof stamp.</summary>
         public bool CoverWaterPending;
         /// <summary>The lightmap bake's scratch cubes: the count and face size it last asked for, and what the array was made at.</summary>
@@ -105,6 +106,8 @@ public sealed unsafe partial class CasterPass
         public readonly Dictionary<(int Feat, int Dither), PreparedContent> PreparedContent = new();
         public readonly Dictionary<(int Feat, int Fmt, bool Clamp), CasterLink> Links = new();
         public readonly HashSet<int> PendingContent = new();
+        /// <summary>When the frame's bake last looked for a content caster whose wait had run out.</summary>
+        public long WaitsSeen;
         /// <summary>Depth pipelines batches sat out for that the device tries again: <c>RustAlloyCasterOut.Waits</c>, the
         /// clamped ones <see cref="ClampedWaits"/> bits up.</summary>
         public int DepthWaits;
@@ -133,6 +136,9 @@ public sealed unsafe partial class CasterPass
         public bool DownSaid;
         /// <summary>The arrays' move-back count the last bake saw: a move starts their contents over, so it rebakes.</summary>
         public int Moves;
+        /// <summary>Sun cascade 0's held zoom rung, 0 = the fixed fit (<see cref="ShadowMath.ZoomFitStep"/>); a new device
+        /// starts it over, which only re-derives it the next frame.</summary>
+        public int ZoomStep;
     }
 
     private static CasterVkState _vk = new();
@@ -369,6 +375,8 @@ public sealed unsafe partial class CasterPass
             for (int i = 0; i < nd; i++) s.PendingContent.Remove(done[i]);
             if (nd > 0) _invalidate = true;
         }
+        // a caster that has waited too long for its twin casts plain: the layers kept without it bake anew
+        if (AlloyRenderer.VkPairWaitRanOut(ref s.WaitsSeen) && s.PendingContent.Count + s.Links.Count != 0) _invalidate = true;
         // the bounds FIRST: sizing them here keeps every dispatch below naming a live id
         AlloyRenderer.VkRecordCasterBounds(vk, s.Cmds);
         long n = CasterGatherVk.BoundsStanding ? 0L : CasterGatherVk.NoteNoBounds();
@@ -665,7 +673,7 @@ public sealed unsafe partial class CasterPass
             fixed (CasterViewRec* vs = _viewStage)
                 ok = CasterGatherVk.DispatchLayer(vk, cl, vs, vn, sets == 1 << CasterGather.SetDynamic, chunk);
             if (!ok || !VkRecordChunk(vk, cl, img, size, vn, sets, clamp, CasterGatherVk.LayerCommands, CasterGatherVk.LayerCounts,
-                                       CasterGatherVk.Views))
+                                       CasterGatherVk.Views, waits: map is not (CasterMap.Bake or CasterMap.Sky)))
                 return false;
             _vk.Chunks++;
         }
@@ -745,8 +753,10 @@ public sealed unsafe partial class CasterPass
     /// its own set where it answered. The shim resolves which twins answered (their pipelines are its own, linked off
     /// the frame thread) and hands the rest over in one call, the gather's <paramref name="commands"/>, <paramref name="counts"/>
     /// and <paramref name="views"/> drawn from. False when Rust refused the recording (said by it).</summary>
+    // waits: a map the frame shades by, where a part whose twin is on its way casts nothing. The lightmap bake keeps what its cubes
+    // made on disk, and the sky view holds the roofs that stop the rain: there the plain stage stands in, as upstream has it.
     private static bool VkRecordChunk(VkBackend vk, CommandList cl, ImageId img, int size, int vn, int sets, bool clamp,
-                                      BufferId commands, BufferId counts, BufferId views)
+                                      BufferId commands, BufferId counts, BufferId views, bool waits = false)
     {
         CasterVkState s = _vk;
         int n = _gGroups;
@@ -765,14 +775,18 @@ public sealed unsafe partial class CasterPass
                 Fmt = hasFmt ? (sbyte)fmt : (sbyte)-1, Stage = (byte)stage, Cut = (byte)cut,
             };
             // a twin is asked for only where it would draw, so an idle batch starts no link
-            if (IsContentStage(stage) && hasFmt && !BatchIdle(g, sets)
-                && s.PreparedContent.TryGetValue((_gContent[g], ContentDitherFor(cut)), out PreparedContent pc) && pc.Bind >= 0
-                && VkTryDrawCaster(_gContent[g], in pc, fmt, clamp, out PipelineId twin))
+            if (!IsContentStage(stage) || !hasFmt || BatchIdle(g, sets)) continue;
+            bool prepared = s.PreparedContent.TryGetValue((_gContent[g], ContentDitherFor(cut)), out PreparedContent pc) && pc.Bind >= 0;
+            if (prepared && VkTryDrawCaster(_gContent[g], in pc, fmt, clamp, out PipelineId twin))
             {
                 b.Twin = 1;
                 b.Pipe = twin;
                 b.Bind = pc.Bind;
             }
+            // alloy.asyncpairs: while its twin is on its way it casts nothing, as it draws nothing. A blended batch with no twin
+            // sits out, so it goes as one; a refused twin leaves the plain stage below
+            else if (waits && (prepared || s.PendingContent.Contains(_gContent[g])) && AlloyRenderer.VkCasterSitsOut(_gContent[g], fmt, clamp))
+                b.Stage = StageContentBlend;
         }
         var f = new RustAlloyCasterFrame
         {
@@ -815,11 +829,13 @@ public sealed unsafe partial class CasterPass
 
     /// <summary>Under the loading hold: each depth program's unclamped pipeline, a lamp cube's, for every arena format
     /// holding a mesh, so a caster first seen past the hold builds none. The sun's maps bake under the hold and build
-    /// their own clamped ones. False once the prewarm's budget since <paramref name="since"/> is spent.</summary>
+    /// their own clamped ones; behind the engine's load screen with no hold up nothing bakes yet, so those are built here
+    /// too. False once the prewarm's budget since <paramref name="since"/> is spent.</summary>
     internal static bool VkPrewarm(VkBackend vk, long since)
     {
         var s = _vk;
         if (s.Dev != vk || s.Failed) return true;
+        int clamps = vk.UnderHold ? 1 : 2;
         foreach (VkCastProg? p in (ReadOnlySpan<VkCastProg?>)[s.Plain, s.Mask])
         {
             if (p == null) continue;
@@ -828,8 +844,11 @@ public sealed unsafe partial class CasterPass
             for (int f = 0; f < MeshArena.Formats; f++)
             {
                 if (MeshArena.VkVbo((MeshArena.Fmt)f).IsNull || s.Layouts[f].IsNull) continue;
-                RustHost.cxrs_alloy_caster_pipeline(vk.Handle, h, s.Layouts[f].Value, f, 0);
-                if (AlloyRenderer.VkPrewarmSpent(since)) return false;
+                for (int c = 0; c < clamps; c++)
+                {
+                    RustHost.cxrs_alloy_caster_pipeline(vk.Handle, h, s.Layouts[f].Value, f, (byte)c);
+                    if (AlloyRenderer.VkPrewarmSpent(since)) return false;
+                }
             }
         }
         return true;
@@ -963,10 +982,11 @@ public sealed unsafe partial class CasterPass
     /// <summary>The lightmap bake's scratch cubes on Vulkan, as the last flush left them; null before the first.</summary>
     internal static ImageId VkBakeCubes => _vk.Bake;
 
-    /// <summary>The lightmap bake is idle: its cube array goes back, and the next queued cube remakes it.</summary>
+    /// <summary>The lightmap bake is idle: its cube array goes back once this frame's submit has passed (retired: the flush
+    /// may have drawn into it this frame, P57c), and the next queued cube remakes it.</summary>
     internal static void VkDropBakeCubes()
     {
-        _vk.Dev?.Destroy(_vk.Bake);
+        _vk.Dev?.Retire(_vk.Bake);
         _vk.Bake = default; _vk.BakeSize = 0; _vk.BakeCubes = 0;
     }
 
@@ -983,7 +1003,7 @@ public sealed unsafe partial class CasterPass
         {
             Matrix4x4 vp = ShadowMath.PointLightFaceViewProj(pos, f, near, far);
             if (!RenderView(CasterMap.Bake, size, slot * CubeFaces + f, &vp, ShadowMath.CubeFaceForward(f), pos, far, 0f, true,
-                            CasterGather.SetStatic, false, false)) return false;
+                            CasterGather.SetStatic, false, false, near)) return false;
         }
         return true;
     }
