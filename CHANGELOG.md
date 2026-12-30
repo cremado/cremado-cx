@@ -4,6 +4,21 @@ Newest first. A version is named after the official CX it is built on and Cremad
 `0.19.0-cremado.2` is the second version on the official 0.19.0. What the official CX changed itself is in
 [its own release notes](https://github.com/nwncxee/cx/releases).
 
+## 0.19.0-cremado.3
+
+The sixth set of hotkeys is on Ctrl and CapsLock, and the shadow of what you hold keeps up with you.
+
+**Changed**
+
+- Quickbar: the sixth set of twelve buttons is fired with Ctrl and CapsLock held together, not with Ctrl and Shift any more.
+  What is on it stays. The setting is called "Ctrl+Caps bar" now, and its keys can be changed in the quickbar settings.
+
+**Fixed**
+
+- The shadow of something you hold or wear no longer trails behind it and catches up with a jump as you walk. It happened
+  with models that have a hidden part for their shadow, such as an umbrella.
+- The installer no longer stops when Steam still lists a library on a drive that is not there.
+
 ## 0.19.0-cremado.2
 
 A sixth set of hotkeys. NVIDIA DLSS is in the download, for RTX cards: choose it in the settings under Anti-aliasing.
