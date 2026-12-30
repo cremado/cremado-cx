@@ -491,7 +491,7 @@ impl<'a> Walk<'a> {
 
     /// Is slot `i` there for its shadow alone, with a record that stands? A pass has nothing to do with it then: the fold writes its record,
     /// C# puts its textures there with it, and it says whether it casts. One that was given other bones since is staged once more, as
-    /// whoever is in view is.
+    /// whoever is in view is, and so is one that is elsewhere by now ([`Self::stays`]).
     #[inline]
     unsafe fn only_casts(&self, i: usize) -> bool {
         // SAFETY: as [`Self::wanted`].
@@ -506,6 +506,22 @@ impl<'a> Walk<'a> {
                 && g.rec_enroll.load(Relaxed) == g.enroll.load(Relaxed)
                 && g.tex_stale.load(Relaxed) == 0
                 && (*self.p.record.add(i)).feat[1] == reads
+                && self.stays(i)
+        }
+    }
+
+    /// Is the part in slot `i` where its record has it? The fold is told of what rides somebody, a thing in a hand or on a head, only when
+    /// that has gone 20 cm or turned 15 degrees (`DbXform.ChildXformDrift`). In between its shadow would stand still and then catch up with
+    /// a jump, beside that of the parts that are drawn, which every pass stages where they are.
+    #[inline]
+    unsafe fn stays(&self, i: usize) -> bool {
+        // SAFETY: as [`Self::wanted`]; a part is compared with how many there are before its place is read.
+        unsafe {
+            let db = &self.s.db;
+            let Some(part) = usize::try_from((*self.seats.part.add(i)).load(Relaxed)).ok().filter(|&p| p < db.part_count) else {
+                return true;
+            };
+            *db.part_world.add(part) == (*self.p.record.add(i)).model
         }
     }
 

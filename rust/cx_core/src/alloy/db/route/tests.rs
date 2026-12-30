@@ -677,13 +677,14 @@ fn who_waits_and_who_moves_are_drawn_as_the_order_has_them() {
     same_as_whole(&mut w, &taken, ONCE & !PREPARE | AREA | KEPT_BLENDED | NAMED | NAMED_BLENDED, "by name");
 }
 
-/// A closed copy that a model keeps for its shadow: a pass writes its record when there is none that stands, or when it reads other bones,
-/// and has nothing more to do with it. An area is taken down whole beside it, and nobody waits.
+/// A closed copy that a model keeps for its shadow: a pass writes its record when there is none that stands, or when it reads other bones
+/// or has the part elsewhere, and has nothing more to do with it. An area is taken down whole beside it, and nobody waits.
 #[test]
 fn who_is_there_for_a_shadow_is_routed_for_its_record_alone() {
     let mut w = World::new();
     let (seen, shade) = (w.sit(1, 0, 10.0), w.sit(2, 0, 10.0));
     (w.cast_only[shade], w.seated.at.feat[shade][1], w.record[shade].feat[1]) = (1, -1.0, -1.0);
+    w.record[shade].model = at(10.0);
     let of = |w: &mut World| w.whole().solid[0].clone();
     assert_eq!(of(&mut w), [seen as i32]);
     w.gate(shade).rec_gen.store(0, Relaxed);
@@ -695,6 +696,17 @@ fn who_is_there_for_a_shadow_is_routed_for_its_record_alone() {
     assert_eq!(of(&mut w), [seen as i32]);
     w.seated.at.bone[shade] = -1;
     w.record[shade].feat[1] = -1.0;
+    // What rides somebody goes with him and leaves no mark before 20 cm: its shadow would stand still, beside that of the copy that is drawn.
+    w.world[2] = at(10.05);
+    assert_eq!(of(&mut w).len(), 2, "it went elsewhere");
+    let (taken, n) = w.take(ONCE | AREA | FREE);
+    assert_eq!((taken.still[0].clone(), taken.solid[0].clone(), n.waiting_count), (vec![seen as i32], vec![shade as i32], 0));
+    w.record[shade].model = at(10.05);
+    assert_eq!(of(&mut w), [seen as i32]);
+    // out of view it waits for the fold, as what is drawn does
+    (w.world[2], w.sphere[shade]) = (at(-900.0), [-900.0, 0.0, 0.0, 1.0]);
+    assert_eq!(of(&mut w), [seen as i32]);
+    (w.world[2], w.sphere[shade]) = (at(10.05), [10.05, 0.0, 0.0, 1.0]);
     let (taken, n) = w.take(ONCE | AREA | FREE);
     assert_eq!((taken.still[0].clone(), taken.solid[0].len(), n.waiting_count), (vec![seen as i32], 0, 0));
     w.gate(shade).rec_gen.store(0, Relaxed);
