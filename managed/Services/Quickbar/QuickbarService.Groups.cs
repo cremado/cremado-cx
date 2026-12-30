@@ -6,7 +6,7 @@ namespace CX.Services.Quickbar;
 
 // Slot colour groups on the CX bar: every three buttons of a set framed in one of four colours, the same four in
 // every set, so a key is found by where it sits; a black break in each gap between two sets shown at once; and the
-// sets the keys do not fire now dimmed (Shift's, Ctrl's, CapsLock's, Alt's and Ctrl+Shift's until that key is held). All off by default;
+// sets the keys do not fire now dimmed (Shift's, Ctrl's, CapsLock's, Alt's and Ctrl+Caps's until that key is held). All off by default;
 // off draws nothing.
 public sealed unsafe partial class QuickbarService
 {
@@ -213,7 +213,7 @@ public sealed unsafe partial class QuickbarService
     }
 
     /// <summary>A black wash of <paramref name="alpha"/> over every set the keys do not fire now (<paramref name="held"/>:
-    /// 0 none, 1 Shift, 2 Ctrl, 3 CapsLock, 4 Alt, 5 Ctrl and Shift), so the held sets dim until their key is held; last in the over batch, so icons
+    /// 0 none, 1 Shift, 2 Ctrl, 3 CapsLock, 4 Alt, 5 Ctrl and CapsLock), so the held sets dim until their key is held; last in the over batch, so icons
     /// and labels dim with it. Nothing when off or one set shows; <paramref name="loose"/> as for <see cref="StripInUse"/>.</summary>
     internal static void DrawHeldDim(VertexBatch over, bool on, QuickbarLayout l, int held, float alpha, int loose = -1)
     {

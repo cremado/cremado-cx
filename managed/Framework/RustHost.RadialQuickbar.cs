@@ -17,7 +17,7 @@ internal struct RustQuickbarLayoutState
     public int Strips;
     public byte SideBySide;
     public byte Vertical;
-    /// <summary>The extra sets whose rows hang on the bar, a bit each: 1 the CapsLock set, 2 the Alt set, 4 the Ctrl+Shift set.</summary>
+    /// <summary>The extra sets whose rows hang on the bar, a bit each: 1 the CapsLock set, 2 the Alt set, 4 the Ctrl+Caps set.</summary>
     public byte Extra;
     private byte _p1;
 }

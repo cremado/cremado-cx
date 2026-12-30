@@ -7,7 +7,7 @@ namespace CX.Services.Quickbar;
 
 /// <summary>
 /// The engine panel of CX's own sets: a <c>CPanelQuickBar</c> built in game beside the game's one and destroyed just before it.
-/// Its thirty-six buttons are the CapsLock set, the Alt set and the Ctrl+Shift set, twelve each, so all a button does (use, cast, its
+/// Its thirty-six buttons are the CapsLock set, the Alt set and the Ctrl+Caps set, twelve each, so all a button does (use, cast, its
 /// right-click menu, a drop, its count and greying) stays the engine's. It is never activated, so the game neither draws it nor lists it, and the server hears
 /// nothing of it: <c>SendButtonUpdateToServer</c> looks a button up among the game panel's 36 and returns when it is none of
 /// them. What the game's message handlers refresh on their panel is refreshed here right after, by the same function.
@@ -73,7 +73,7 @@ internal static unsafe class ExtraPanel
         _s.RemoveItem = hooks.InstallQuickbarRemoveItem(&OnRemoveItem);
         if (_s.Delete == null || _s.RemoveItem == null)
         {
-            log.Always("QuickbarService: the CapsLock set, the Alt bar and the Ctrl+Shift bar stand down -- a hook was refused (see the hook: lines above)");
+            log.Always("QuickbarService: the CapsLock set, the Alt bar and the Ctrl+Caps bar stand down -- a hook was refused (see the hook: lines above)");
             return false;
         }
         // A refresh whose hook is refused leaves only its own kind of button stale on the sets.
@@ -127,7 +127,7 @@ internal static unsafe class ExtraPanel
         if (!want || main == IntPtr.Zero || who.Length == 0 || PlayerIdentity.Creature() == IntPtr.Zero) return;
         if (_s.Guard.Tripped)
         {
-            if (!_s.Said) Notice.Show(_s.Log, "The CapsLock set, the Alt bar and the Ctrl+Shift bar are off: last time, the game closed while they were being made. To try again, turn one of them off and on in the CX settings menu, under Quickbar.");
+            if (!_s.Said) Notice.Show(_s.Log, "The CapsLock set, the Alt bar and the Ctrl+Caps bar are off: last time, the game closed while they were being made. To try again, turn one of them off and on in the CX settings menu, under Quickbar.");
             _s.Said = true;
             return;
         }

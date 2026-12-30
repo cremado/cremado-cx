@@ -9,7 +9,7 @@ namespace CX.Services.Quickbar;
 
 // The square compass (quickbar.compassbox): the rows of CX's own sets lift the bar over the corner the game's compass turns in, and
 // leave the place under the bar's last button free. CX draws a compass of its own there, a box the size of a button, and the
-// game's hangs off the screen meanwhile; when the Ctrl+Shift set's row takes that place, the box stands over the button instead.
+// game's hangs off the screen meanwhile; when the Ctrl+Caps set's row takes that place, the box stands over the button instead.
 // It is up only while the game has a compass: one the server takes away takes this with it.
 // Without such a row, or with no free place beside it, the game's compass stands where it always did.
 public sealed unsafe partial class QuickbarService
@@ -53,7 +53,7 @@ public sealed unsafe partial class QuickbarService
     private static bool CompassPlace(out float x0, out float y0, out float x1, out float y1)
     {
         x0 = y0 = x1 = y1 = 0f;
-        if (!QuickbarKnobs.CompassBox.V || !QuickbarKnobs.Compass.V || !CxShowing || !CapsShown && !AltShown && !CtrlShiftShown || _cx.LooseMode || _cx.Layout.W <= 0f
+        if (!QuickbarKnobs.CompassBox.V || !QuickbarKnobs.Compass.V || !CxShowing || !CapsShown && !AltShown && !CtrlCapsShown || _cx.LooseMode || _cx.Layout.W <= 0f
             || !_cx.Layout.CornerCell(out x0, out y0, out x1, out y1) && !_cx.Layout.OverCell(out x0, out y0, out x1, out y1)) return false;
         AsButton(QuickbarKnobs.Groups.V, _cx.Layout.S, ref x0, ref y0, ref x1, ref y1);
         return true;

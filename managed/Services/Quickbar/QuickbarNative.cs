@@ -175,7 +175,7 @@ internal static unsafe partial class QuickbarNative
         return !intern.IsNull && !intern.InGameGui.IsNull && intern.InGameGui.Dialog != IntPtr.Zero;
     }
 
-    /// <summary>Button <paramref name="b"/> (set × 12 + column, the CapsLock set's 36..47, the Alt set's 48..59, the Ctrl+Shift set's 60..71), or zero.</summary>
+    /// <summary>Button <paramref name="b"/> (set × 12 + column, the CapsLock set's 36..47, the Alt set's 48..59, the Ctrl+Caps set's 60..71), or zero.</summary>
     public static IntPtr Button(int b) => Button(Panel(), b);
 
     /// <summary>Button <paramref name="b"/>, <paramref name="panel"/> being the game's own panel, already walked to.</summary>
@@ -521,7 +521,7 @@ internal static unsafe partial class QuickbarNative
         return true;
     }
 
-    /// <summary>Set button <paramref name="i"/> of CX's own sets (0..11 CapsLock's, 12..23 Alt's, 24..35 Ctrl+Shift's), the game's own send gate shut
+    /// <summary>Set button <paramref name="i"/> of CX's own sets (0..11 CapsLock's, 12..23 Alt's, 24..35 Ctrl+Caps's), the game's own send gate shut
     /// meanwhile: nothing of them is ever the server's.</summary>
     internal static void PutExtra(int i, in Content c, in Macro m)
     {

@@ -10,7 +10,7 @@ namespace CX.Services.Quickbar;
 internal static class QuickbarKnobs
 {
     internal static readonly KnobGroup G;
-    internal static readonly Knob<bool> Enabled, Bars, Hidden, Compass, Replace, Labels, Locked, LockSlots, AboveNui, Groups, SetBreak, HeldSet, Caps, Alt, CtrlShift, RingSlot,
+    internal static readonly Knob<bool> Enabled, Bars, Hidden, Compass, Replace, Labels, Locked, LockSlots, AboveNui, Groups, SetBreak, HeldSet, Caps, Alt, CtrlCaps, RingSlot,
         CompassBox, CompassShare;
     /// <summary>The square compass's typeface.</summary>
     internal static readonly Knob<string> CompassTypeface;
@@ -23,9 +23,9 @@ internal static class QuickbarKnobs
     /// <summary>Per-row orientations (Plain, Shift, Ctrl) used when <see cref="Arrange"/> is <see cref="Loose"/>.</summary>
     internal static readonly Knob<string>[] LooseOrients;
     internal static readonly Knob<float> Size, CellWidth, Opacity, GapX, GapY, Dim;
-    /// <summary>The key rows of the plain, Shift, Ctrl, CapsLock, Alt and Ctrl+Shift sets.</summary>
+    /// <summary>The key rows of the plain, Shift, Ctrl, CapsLock, Alt and Ctrl+Caps sets.</summary>
     internal static readonly Knob<string>[] Keys;
-    /// <summary>What the CapsLock, Alt and Ctrl+Shift sets hold (<see cref="ExtraSet"/>), per character.</summary>
+    /// <summary>What the CapsLock, Alt and Ctrl+Caps sets hold (<see cref="ExtraSet"/>), per character.</summary>
     internal static readonly KnobBag[] Saved;
     /// <summary>The ring slots chosen (<see cref="RingChoice"/>), per character.</summary>
     internal static readonly KnobBag Fingers;
@@ -47,7 +47,7 @@ internal static class QuickbarKnobs
         "Ctrl+F1 Ctrl+F2 Ctrl+F3 Ctrl+F4 Ctrl+F5 Ctrl+F6 Ctrl+F7 Ctrl+F8 Ctrl+F9 Ctrl+F10 Ctrl+F11 Ctrl+F12",
         "Caps+F1 Caps+F2 Caps+F3 Caps+F4 Caps+F5 Caps+F6 Caps+F7 Caps+F8 Caps+F9 Caps+F10 Caps+F11 Caps+F12",
         "Alt+F1 Alt+F2 Alt+F3 Alt+F4 Alt+F5 Alt+F6 Alt+F7 Alt+F8 Alt+F9 Alt+F10 Alt+F11 Alt+F12",
-        "Ctrl+Shift+F1 Ctrl+Shift+F2 Ctrl+Shift+F3 Ctrl+Shift+F4 Ctrl+Shift+F5 Ctrl+Shift+F6 Ctrl+Shift+F7 Ctrl+Shift+F8 Ctrl+Shift+F9 Ctrl+Shift+F10 Ctrl+Shift+F11 Ctrl+Shift+F12",
+        "Caps+Ctrl+F1 Caps+Ctrl+F2 Caps+Ctrl+F3 Caps+Ctrl+F4 Caps+Ctrl+F5 Caps+Ctrl+F6 Caps+Ctrl+F7 Caps+Ctrl+F8 Caps+Ctrl+F9 Caps+Ctrl+F10 Caps+Ctrl+F11 Caps+Ctrl+F12",
     };
 
     static QuickbarKnobs()
@@ -67,9 +67,10 @@ internal static class QuickbarKnobs
                         help: "A fourth set of twelve buttons, in its own row under the middle of the bar. Hold CapsLock to fire it, as you hold Shift or Ctrl; a quick tap still switches capitals. The game's server knows only three sets, so CX keeps this one on this computer, for each character.");
         Alt = G.Toggle("alt", "Alt bar", false, changed: QuickbarService.OwnSetsChanged,
                        help: "Twelve more buttons in their own row under the first set, fired with the left Alt key held. Meanwhile Alt+F4 fires the fourth of them and no longer closes the game. CX keeps this set on this computer too, for each character.");
-        CtrlShift = G.Toggle("ctrlshift", "Ctrl+Shift bar", false, changed: QuickbarService.OwnSetsChanged,
-                             help: "Twelve more buttons in their own row under the Ctrl set, fired with Ctrl and Shift held together. With sets side by side it takes the place under the bar's last button, so the square compass stands over that button instead. CX keeps this set on this computer too, for each character.");
-        Caps.ShowIf = Alt.ShowIf = CtrlShift.ShowIf = () => Replace.V;
+        // stored under the name it got when Ctrl and Shift fired it, so whoever has it on keeps it
+        CtrlCaps = G.Toggle("ctrlshift", "Ctrl+Caps bar", false, changed: QuickbarService.OwnSetsChanged,
+                             help: "Twelve more buttons in their own row under the Ctrl set, fired with Ctrl and CapsLock held together; a quick tap of CapsLock still switches capitals. With sets side by side it takes the place under the bar's last button, so the square compass stands over that button instead. CX keeps this set on this computer too, for each character.");
+        Caps.ShowIf = Alt.ShowIf = CtrlCaps.ShowIf = () => Replace.V;
         Arrange = G.Dropdown("arrange", "Row layout", new[] { Stacked, SideBySide, Loose }, Stacked,
                              new[] { "Stacked", "Side by side", "Loose" },
                              changed: QuickbarService.Relayout,
@@ -114,7 +115,7 @@ internal static class QuickbarKnobs
                             help: "A black bar in the gap where one set of twelve buttons ends and the next begins.").AllowServer();
         SetBreak.ShowIf = () => ManySets;
         HeldSet = G.Toggle("heldset", "Highlight the set in use", false,
-                           help: "Dims every set your keys don't fire right now: the Shift, Ctrl, CapsLock, Alt and Ctrl+Shift sets until you hold that key, then the others. Typing in chat doesn't move it.").AllowServer();
+                           help: "Dims every set your keys don't fire right now: the Shift, Ctrl, CapsLock, Alt and Ctrl+Caps sets until you hold that key, then the others. Typing in chat doesn't move it.").AllowServer();
         HeldSet.ShowIf = () => ManySets;
         Dim = G.Slider("dim", "Dim strength", 0.1f, 0.9f, 0.05f, 0.3f, "",
                        help: "How dark the sets your keys don't fire right now go. Higher is darker.").AllowServer();
@@ -161,16 +162,16 @@ internal static class QuickbarKnobs
         G.Section("Keybindings");
         Keys = new Knob<string>[QuickbarLayout.AllSets];
         string[] keyNames = { "keys", "shiftkeys", "ctrlkeys", "capskeys", "altkeys", "ctrlshiftkeys" },
-                 keyLabels = { "Plain keys", "Shift set keys", "Ctrl set keys", "CapsLock set keys", "Alt bar keys", "Ctrl+Shift bar keys" };
+                 keyLabels = { "Plain keys", "Shift set keys", "Ctrl set keys", "CapsLock set keys", "Alt bar keys", "Ctrl+Caps bar keys" };
         for (int set = 0; set < Keys.Length; set++)
             Keys[set] = G.Text(keyNames[set], keyLabels[set], DefaultKeys[set], Tier.Advanced, changed: QuickbarService.KeysChanged,
                                keys: (row, code) => QuickbarKeys.Holds(row, code, KeyNames.Code),
                                help: "Twelve space-separated key names from left to right (e.g. F1, Shift+Q, or - for unbound). Updated automatically by hover binding.").AllowServer();
         Keys[QuickbarLayout.CapsSet].ShowIf = () => Caps.V;
         Keys[QuickbarLayout.AltSet].ShowIf = () => Alt.V;
-        Keys[QuickbarLayout.CtrlShiftSet].ShowIf = () => CtrlShift.V;
+        Keys[QuickbarLayout.CtrlCapsSet].ShowIf = () => CtrlCaps.V;
         G.Button("resetkeys", "Reset keys to F1-F12", QuickbarService.ResetKeys, Tier.Advanced, confirm: true,
-                 help: "Restores every row to F1-F12: alone, with Shift, with Ctrl, with CapsLock, with Alt, and with Ctrl and Shift.");
+                 help: "Restores every row to F1-F12: alone, with Shift, with Ctrl, with CapsLock, with Alt, and with Ctrl and CapsLock.");
 
         G.Section("General");
         Hidden = G.Toggle("hidden", "Hide quickbar", false,
@@ -209,8 +210,8 @@ internal static class QuickbarKnobs
     /// <summary>More than one set is on the bar.</summary>
     private static bool ManySets => Rows.V > 1 || OwnSets;
 
-    /// <summary>One of CX's own sets is asked for: the CapsLock set, the Alt bar or the Ctrl+Shift bar.</summary>
-    internal static bool OwnSets => Caps.V || Alt.V || CtrlShift.V;
+    /// <summary>One of CX's own sets is asked for: the CapsLock set, the Alt bar or the Ctrl+Caps bar.</summary>
+    internal static bool OwnSets => Caps.V || Alt.V || CtrlCaps.V;
 
     /// <summary>The alignment <see cref="Align"/> stores.</summary>
     internal static QbarAlign Alignment => (QbarAlign)Align.V;

@@ -80,7 +80,7 @@ static HIT_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 static CATCH_TIP_CB: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 /// The extra sets' own `CPanelQuickBar*`, whose thirty-six buttons are CX buttons 36..71, twelve each for CapsLock's,
-/// Alt's and Ctrl+Shift's; null while there is none. `ExtraPanel` (C#) builds it and takes it back before it is destroyed. Game thread.
+/// Alt's and Ctrl+Caps's; null while there is none. `ExtraPanel` (C#) builds it and takes it back before it is destroyed. Game thread.
 static EXTRA_PANEL: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
 
 static VP_W: AtomicI32 = AtomicI32::new(0);

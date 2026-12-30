@@ -14,10 +14,10 @@ public sealed unsafe partial class QuickbarService
     internal static void CapsSelfCheck(ExtenderLog log)
     {
         var check = new Checker(log, "QuickbarService.Caps.SelfCheck");
-        check.Expect(!QuickbarKnobs.Caps.Default && !QuickbarKnobs.Alt.Default && !QuickbarKnobs.CtrlShift.Default && !QuickbarKnobs.RingSlot.Default, "the CapsLock set, the Alt set, the Ctrl+Shift set and the ring slots are off until the player turns them on");
+        check.Expect(!QuickbarKnobs.Caps.Default && !QuickbarKnobs.Alt.Default && !QuickbarKnobs.CtrlCaps.Default && !QuickbarKnobs.RingSlot.Default, "the CapsLock set, the Alt set, the Ctrl+Caps set and the ring slots are off until the player turns them on");
         CapsKeys(check);
         AltKeys(check);
-        CtrlShiftKeys(check);
+        CtrlCapsKeys(check);
         CapsRow(check);
         CapsShadow(check);
 
@@ -82,32 +82,46 @@ public sealed unsafe partial class QuickbarService
         check.Expect(NoCloseOnAltF4[^1] == 0 && NoCloseOnAltF4.Length == 31, $"SDL's name for the Alt+F4 switch, 30 letters and its end ({NoCloseOnAltF4.Length})");
     }
 
-    /// <summary>The Ctrl+Shift set's keys are its own only while it is on, and the bar lights it only for the two keys together.</summary>
-    private static void CtrlShiftKeys(Checker check)
+    /// <summary>The Ctrl+Caps set's keys are its own only while it is on, the bar lights it only for the two keys together, and CapsLock serves it
+    /// with its own set off too.</summary>
+    private static void CtrlCapsKeys(Checker check)
     {
-        Knob<string> shift = QuickbarKnobs.Keys[1], row = QuickbarKnobs.Keys[QuickbarLayout.CtrlShiftSet];
-        (string shiftWas, string rowWas, bool was) = (shift.V, row.V, QuickbarKnobs.CtrlShift.V);
+        Knob<string> ctrl = QuickbarKnobs.Keys[2], caps = QuickbarKnobs.Keys[QuickbarLayout.CapsSet], row = QuickbarKnobs.Keys[QuickbarLayout.CtrlCapsSet];
+        (string ctrlWas, string capsWas, string rowWas, bool capsOn, bool was) = (ctrl.V, caps.V, row.V, QuickbarKnobs.Caps.V, QuickbarKnobs.CtrlCaps.V);
+        const int Both = QuickbarKeys.Ctrl | QuickbarKeys.Caps;
         try
         {
-            shift.Set("Shift+f");
-            row.Set("Ctrl+Shift+f Shift+Ctrl+g");
-            QuickbarKnobs.CtrlShift.Set(false); KeysChanged();
-            check.Expect(_cx.Keys.Match('f', QuickbarKeys.Ctrl | QuickbarKeys.Shift) == -1 && _cx.Keys.Match('f', QuickbarKeys.Shift) == 12 && !_cx.Keys.Wants('g'), "off, the Ctrl+Shift set binds nothing");
-            QuickbarKnobs.CtrlShift.Set(true); KeysChanged();
-            check.Expect(_cx.Keys.Match('f', QuickbarKeys.Ctrl | QuickbarKeys.Shift) == 60 && _cx.Keys.Match('g', QuickbarKeys.Ctrl | QuickbarKeys.Shift) == 61 && _cx.Keys.Match('f', QuickbarKeys.Shift) == 12
-                         && _cx.Keys.Match('f', QuickbarKeys.Ctrl) == -1, "on, Ctrl+Shift+f is its first button, Shift+Ctrl+g its second, and Shift+f is still the Shift set's");
+            ctrl.Set("Ctrl+f"); caps.Set("Caps+f");
+            row.Set("Ctrl+Caps+f CapsLock+Ctrl+g");
+            QuickbarKnobs.Caps.Set(true); QuickbarKnobs.CtrlCaps.Set(false); KeysChanged();
+            check.Expect(_cx.Keys.Match('f', Both) == -1 && _cx.Keys.Match('f', QuickbarKeys.Ctrl) == 24 && _cx.Keys.Match('f', QuickbarKeys.Caps) == 36 && !_cx.Keys.Wants('g'), "off, the Ctrl+Caps set binds nothing");
+            QuickbarKnobs.CtrlCaps.Set(true); KeysChanged();
+            check.Expect(_cx.Keys.Match('f', Both) == 60 && _cx.Keys.Match('g', Both) == 61 && _cx.Keys.Match('f', QuickbarKeys.Ctrl) == 24 && _cx.Keys.Match('f', QuickbarKeys.Caps) == 36,
+                         "on, Ctrl+CapsLock+f is its first button, CapsLock+Ctrl+g its second, and with either key alone f is still that key's own set's");
+            QuickbarKnobs.Caps.Set(false); KeysChanged();
+            check.Expect(_cx.Keys.Match('f', Both) == 60 && _cx.Keys.Match('f', QuickbarKeys.Caps) == -1, "it is there without the CapsLock set");
         }
         finally
         {
-            shift.Set(shiftWas); row.Set(rowWas); QuickbarKnobs.CtrlShift.Set(was);
+            ctrl.Set(ctrlWas); caps.Set(capsWas); row.Set(rowWas); QuickbarKnobs.Caps.Set(capsOn); QuickbarKnobs.CtrlCaps.Set(was);
             KeysChanged();
         }
-        check.Expect(QuickbarKnobs.DefaultKeys[QuickbarLayout.CtrlShiftSet].Split(' ').Length == QuickbarLayout.Slots, "it has twelve keys from the start");
-        // KMOD_LSHIFT 1, KMOD_RSHIFT 2, KMOD_LCTRL 0x40, KMOD_RCTRL 0x80, KMOD_LALT 0x100
-        check.Expect(HeldSet(0x41, alt: true, ctrlShift: true) == 5 && HeldSet(0x82, alt: false, ctrlShift: true) == 5 && HeldSet(0x141, alt: true, ctrlShift: true) == 5,   // not-an-offset: SDL's modifier bits
-                     "Ctrl and Shift held, on either side, light it while it is on the bar");
-        check.Expect(HeldSet(0x41, alt: true) == 1 && HeldSet(1, alt: true, ctrlShift: true) == 1 && HeldSet(0x40, alt: true, ctrlShift: true) == 2 && HeldSet(0x100, alt: true, ctrlShift: true) == 4 && HeldSet(0, alt: true, ctrlShift: true) == 0,   // not-an-offset: SDL's modifier bits
-                     "off, Shift goes before Ctrl as ever; and one key alone is that key's");
+        // a bind writes every row anew, and a row that reads otherwise than its first keys would stay in cx.cfg for good
+        var first = new QuickbarKeys();
+        static int Nth(string name) => name.Length > 1 && name[0] == 'F' && int.TryParse(name.AsSpan(1), out int k) ? 1000 + k : 0;
+        for (int set = 0; set < QuickbarLayout.AllSets; set++)
+            check.Expect(first.Parse(set, QuickbarKnobs.DefaultKeys[set], Nth) == 0 && first.Row(set) == QuickbarKnobs.DefaultKeys[set]
+                         && QuickbarKnobs.DefaultKeys[set].Split(' ').Length == QuickbarLayout.Slots, $"set {set} has twelve keys from the start, which read back as they are written ({first.Row(set)})");
+        check.Expect(first.Match(1001, Both) == 60 && first.Match(1012, Both) == 71 && first.Match(1001, QuickbarKeys.Ctrl | QuickbarKeys.Shift) == -1, "Ctrl+CapsLock+F1 to F12 are its own, and Ctrl+Shift+F1 is nobody's");
+        // KMOD_LSHIFT 1, KMOD_LCTRL 0x40, KMOD_RCTRL 0x80, KMOD_LALT 0x100, KMOD_CAPS 0x2000, which is capitals on
+        check.Expect(HeldSet(0x40, alt: true, caps: true, ctrlCaps: true) == 5 && HeldSet(0x80, alt: false, caps: true, ctrlCaps: true) == 5 && HeldSet(0x2140, alt: true, caps: true, ctrlCaps: true) == 5,   // not-an-offset: SDL's modifier bits
+                     "Ctrl, either one, and CapsLock held light it while it is on the bar");
+        check.Expect(HeldSet(0x40, alt: true, caps: true) == 3 && HeldSet(0, alt: true, caps: true, ctrlCaps: true) == 3 && HeldSet(1, alt: true, caps: true, ctrlCaps: true) == 3,
+                     "off, or without Ctrl, CapsLock is its own set's");
+        check.Expect(HeldSet(0x40, alt: true, ctrlCaps: true) == 2 && HeldSet(0x2040, alt: true, ctrlCaps: true) == 2 && HeldSet(0x41, alt: true, ctrlCaps: true) == 1 && HeldSet(0x100, alt: true, ctrlCaps: true) == 4 && HeldSet(0, alt: true, ctrlCaps: true) == 0,   // not-an-offset: SDL's modifier bits
+                     "Ctrl alone is the Ctrl set's, capitals on or off, and Shift goes before Ctrl as ever");
+        check.Expect(CapsMode(false, false, true) == CapsPlain && CapsMode(true, false, false) == CapsHeld && CapsMode(false, true, false) == CapsHeld && CapsMode(false, true, true) == CapsBinds,
+                     "CapsLock is a modifier for either of the two rows it fires, and the plain key with neither");
     }
 
     /// <summary>Three sets side by side at (100, 200), locked: the row's cells are the middle set's columns, from y 252.5.</summary>
@@ -133,8 +147,8 @@ public sealed unsafe partial class QuickbarService
                 _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true);
                 check.Expect(SlotAt(110, 270, nuiCovers: false) == 48 && SlotAt(676, 270, nuiCovers: false) == 59 && SlotAt(700, 270, nuiCovers: false) == 36, "the Alt set's row is buttons 48 to 59, up to the other");
                 check.Expect(SlotShown(48, out x0, out y0, out y1) == _cx.Layout && x0 == 103.75f && y0 == 252.5f && y1 == 297.5f, $"button 48 is drawn at (103.75, 252.5..297.5): ({x0}, {y0}..{y1})");
-                _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true, ctrlShift: true);
-                check.Expect(SlotAt(1256, 270, nuiCovers: false) == 60 && SlotAt(1829, 270, nuiCovers: false) == 71 && SlotAt(1254, 270, nuiCovers: false) == 47 && SlotAt(1800, 220, nuiCovers: false) == 35, "the Ctrl+Shift set's row is buttons 60 to 71, under the last set");
+                _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true, ctrlCaps: true);
+                check.Expect(SlotAt(1256, 270, nuiCovers: false) == 60 && SlotAt(1829, 270, nuiCovers: false) == 71 && SlotAt(1254, 270, nuiCovers: false) == 47 && SlotAt(1800, 220, nuiCovers: false) == 35, "the Ctrl+Caps set's row is buttons 60 to 71, under the last set");
                 check.Expect(SlotShown(60, out x0, out y0, out y1) == _cx.Layout && x0 == 1258.75f && y0 == 252.5f && y1 == 297.5f, $"button 60 is drawn at (1258.75, 252.5..297.5): ({x0}, {y0}..{y1})");
                 LooseRows(check);
             });
@@ -181,11 +195,11 @@ public sealed unsafe partial class QuickbarService
 
         // CapsLock's row is (677.5, 252.5)-(1252.5, 301.25); with the Alt set's the two are one from the bar's left edge, 100.
         // A vertical bar's is all that with x and y changed about.
-        // The Ctrl+Shift set's row goes on to the bar's right end, 1830, where the shadow is the rows' own from the bar's side on.
+        // The Ctrl+Caps set's row goes on to the bar's right end, 1830, where the shadow is the rows' own from the bar's side on.
         foreach ((bool alt, bool turned, bool last) in new[] { (false, false, false), (true, false, false), (false, true, false), (true, true, false), (true, false, true), (true, true, true) })
         {
             (float left, float right) = (alt ? 100f : 677.5f, last ? 1830f : 1252.5f);
-            l.Layout(1f, 3, true, grip: false, vertical: turned, caps: true, alt: alt, ctrlShift: last);
+            l.Layout(1f, 3, true, grip: false, vertical: turned, caps: true, alt: alt, ctrlCaps: last);
             (l.X, l.Y) = turned ? (200f, 100f) : (100f, 200f);
             var cut = new VertexBatch(0f, 0f);
             DrawBarShadow(cut, l, 1f);
@@ -197,7 +211,7 @@ public sealed unsafe partial class QuickbarService
                 if (y >= 252.5f && y < 301f && x > left + 0.1f && x < right - 0.1f) clear = false;
                 ends |= y == 252.5f && x == right;
             }
-            check.Expect(clear && (ends || last), $"the bar's shadow on the rows' side starts again past them and none falls on them (the Alt set's {alt}, the Ctrl+Shift set's {last}, vertical {turned})");
+            check.Expect(clear && (ends || last), $"the bar's shadow on the rows' side starts again past them and none falls on them (the Alt set's {alt}, the Ctrl+Caps set's {last}, vertical {turned})");
         }
     }
 }

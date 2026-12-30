@@ -13,7 +13,7 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 
 - **NVIDIA DLSS** is in the download, for RTX cards. The official CX comes without it. AMD's FSR 3.1 runs on every card.
 - **Chat:** ignore a player, and read what they said with a right-click. The line you type opens on top of a server window.
-- **Quickbar:** three more sets of twelve buttons, on CapsLock, Alt and Ctrl+Shift, and frames that group the buttons by colour.
+- **Quickbar:** three more sets of twelve buttons, on CapsLock, Alt and Ctrl+CapsLock, and frames that group the buttons by colour.
   They are off until you turn them on in the settings.
 - **Examine windows** can be resized and have a Close button.
 - **Light:** soft shadows from lamps, shadows from the lights people carry, and faces that hats and hair don't darken.

@@ -71,8 +71,8 @@ public sealed unsafe partial class QuickbarService
                 _compass.Up = false;
                 check.Expect(UiHost.HitTest(1800, 270) == null && !OnCompass(1800, 270), "with the box gone its place is the world again");
 
-                // With the Ctrl+Shift set's row there it stands over the last button, (1781.25, 153.125)-(1826.25, 198.125).
-                _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true, ctrlShift: true);
+                // With the Ctrl+Caps set's row there it stands over the last button, (1781.25, 153.125)-(1826.25, 198.125).
+                _cx.Layout.Layout(1f, 3, true, grip: false, caps: true, alt: true, ctrlCaps: true);
                 (_compass.Up, _compass.Top, _compass.Over) = (true, 154f, true);
                 check.Expect(OnCompass(1800, 170) && OnCompass(1782, 154) && OnCompass(1829, 199) && UiHost.HitTest(1800, 170) == _cx.Window && SlotAt(1800, 170, nuiCovers: false) == -1, "over the bar the box, and the gap down to the bar, are the bar's window and no slot");
                 check.Expect(!OnCompass(1800, 153) && !OnCompass(1781, 170) && !OnCompass(1830, 170) && UiHost.HitTest(1800, 150) == null && UiHost.HitTest(1700, 170) == null, "round it is the world");

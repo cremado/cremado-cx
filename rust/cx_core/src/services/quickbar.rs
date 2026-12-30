@@ -13,14 +13,14 @@ pub const SETS: i32 = 3;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const BUTTONS: i32 = 36;
 
-/// The extra sets' indices, past the engine's three: CapsLock's, Alt's, then Ctrl+Shift's; and every button with their twelve
+/// The extra sets' indices, past the engine's three: CapsLock's, Alt's, then Ctrl+Caps's; and every button with their twelve
 /// each.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const CAPS_SET: i32 = 3;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const ALT_SET: i32 = 4;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const CTRL_SHIFT_SET: i32 = 5;
+pub const CTRL_CAPS_SET: i32 = 5;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const ALL_BUTTONS: i32 = 72;
 
@@ -30,10 +30,10 @@ pub const CAPS_ROW: u8 = 1;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
 pub const ALT_ROW: u8 = 2;
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
-pub const CTRL_SHIFT_ROW: u8 = 4;
+pub const CTRL_CAPS_ROW: u8 = 4;
 
 /// The extra sets in the order their strips follow the bar's own.
-const EXTRA_SETS: [i32; 3] = [CAPS_SET, ALT_SET, CTRL_SHIFT_SET];
+const EXTRA_SETS: [i32; 3] = [CAPS_SET, ALT_SET, CTRL_CAPS_SET];
 
 /// Stock quickbar model width and base height in GUI units.
 #[cfg_attr(verus_keep_ghost, verus_builtin_macros::verus_spec)]
@@ -85,7 +85,7 @@ pub struct QuickbarLayoutState {
     pub strips: i32,
     pub side_by_side: u8,
     pub vertical: u8,
-    /// The extra sets whose rows hang under the bar, [`CAPS_ROW`], [`ALT_ROW`] and [`CTRL_SHIFT_ROW`]; on a vertical bar they
+    /// The extra sets whose rows hang under the bar, [`CAPS_ROW`], [`ALT_ROW`] and [`CTRL_CAPS_ROW`]; on a vertical bar they
     /// are columns at its right. `w` and `h` stay the bar's own.
     pub extra: u8,
     pub _pad: [u8; 1],
@@ -519,7 +519,7 @@ impl QuickbarLayoutState {
         let bit = match set {
             CAPS_SET => CAPS_ROW,
             ALT_SET => ALT_ROW,
-            CTRL_SHIFT_SET => CTRL_SHIFT_ROW,
+            CTRL_CAPS_SET => CTRL_CAPS_ROW,
             _ => 0,
         };
         self.extra & bit != 0
@@ -542,9 +542,9 @@ impl QuickbarLayoutState {
 
     /// Where an extra set's row hangs: design px along the bar from its start to the row's first cell, and the rows between it
     /// and the bar. Under three sets side by side each has its own: Alt's takes the plain set's columns, CapsLock's the middle
-    /// one's, Ctrl+Shift's the last one's. Under two sets the first two of them, in that order, take one each, a third hangs
+    /// one's, Ctrl+Caps's the last one's. Under two sets the first two of them, in that order, take one each, a third hangs
     /// below the second, and CapsLock's alone is centred. Under a single run of twelve all take its columns, one below the
-    /// other: CapsLock's, Alt's, Ctrl+Shift's.
+    /// other: CapsLock's, Alt's, Ctrl+Caps's.
     #[inline]
     #[cfg_attr(verus_keep_ghost, verifier::external)]
     fn extra_at(&self, set: i32) -> (f32, i32) {
@@ -572,7 +572,7 @@ impl QuickbarLayoutState {
         if second - end < STRIP_GAP_PX + 0.5 { second - PAD_PX } else { (end + second) * 0.5 }
     }
 
-    /// The extra set drawn in strip `k`, counted on past the bar's own strips: CapsLock's, Alt's, then Ctrl+Shift's; -1 for none.
+    /// The extra set drawn in strip `k`, counted on past the bar's own strips: CapsLock's, Alt's, then Ctrl+Caps's; -1 for none.
     #[inline]
     #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn extra_set(&self, k: i32) -> i32 {
@@ -1329,13 +1329,13 @@ mod tests {
 
     #[test]
     fn ctrl_shift_set_hangs_under_the_last_one() {
-        // The bar of the tests above with all three rows: Ctrl+Shift's under the last set's columns, from 3 + 2 x 462 = 927
+        // The bar of the tests above with all three rows: Ctrl+Caps's under the last set's columns, from 3 + 2 x 462 = 927
         // design px, so 1258.75; the others where they were.
-        let mut st = QuickbarLayoutState { extra: CAPS_ROW | ALT_ROW | CTRL_SHIFT_ROW, ..Default::default() };
+        let mut st = QuickbarLayoutState { extra: CAPS_ROW | ALT_ROW | CTRL_CAPS_ROW, ..Default::default() };
         st.layout(1.0, 3, true, false, GAP_PX, GAP_PX, 1.0, 0.0, 0.0);
         (st.x, st.y) = (100.0, 200.0);
         assert_eq!((st.w, st.h, st.full_size()), (1730.0, 52.5, (1730.0, 101.25)));
-        assert_eq!((2..7).map(|k| st.extra_set(k)).collect::<Vec<_>>(), [-1, CAPS_SET, ALT_SET, CTRL_SHIFT_SET, -1]);
+        assert_eq!((2..7).map(|k| st.extra_set(k)).collect::<Vec<_>>(), [-1, CAPS_SET, ALT_SET, CTRL_CAPS_SET, -1]);
         for (strip, set, first) in [(3, 1, 36), (4, 0, 48), (5, 2, 60)] {
             for col in 0..SLOTS {
                 let (bx0, _, bx1, _) = st.slot_rect(set * SLOTS + col);
@@ -1346,28 +1346,28 @@ mod tests {
             }
         }
         // The three frames meet and fill the bar's whole length: 100, 677.5, 1255, 1830.
-        let ends = [ALT_SET, CAPS_SET, CTRL_SHIFT_SET].map(|set| st.extra_rect(set));
+        let ends = [ALT_SET, CAPS_SET, CTRL_CAPS_SET].map(|set| st.extra_rect(set));
         for ((x0, y0, x1, y1), (from, to)) in ends.into_iter().zip([(100.0, 677.5), (677.5, 1255.0), (1255.0, 1830.0)]) {
             assert!(near(x0, from) && near(x1, to) && near(y0, 252.5) && near(y1, 301.25), "{x0} {y0} {x1} {y1}");
         }
         assert_eq!((st.slot_at(1254.0, 300.0, 0), st.slot_at(1256.0, 300.0, 0), st.slot_at(1829.0, 300.0, 5)), (47, 60, 71));
 
         // Alone it is the first strip past the bar's, and beside it is the world.
-        st.extra = CTRL_SHIFT_ROW;
-        assert_eq!([st.extra_set(3), st.extra_set(4)], [CTRL_SHIFT_SET, -1]);
+        st.extra = CTRL_CAPS_ROW;
+        assert_eq!([st.extra_set(3), st.extra_set(4)], [CTRL_CAPS_SET, -1]);
         assert_eq!((st.slot_at(1300.0, 270.0, 0), st.slot_at(1200.0, 270.0, 0), st.full_size().1), (60, -1, 101.25));
-        assert!(near(st.extra_rect(CTRL_SHIFT_SET).0, 1255.0) && near(st.extra_rect(CTRL_SHIFT_SET).2, 1830.0));
+        assert!(near(st.extra_rect(CTRL_CAPS_SET).0, 1255.0) && near(st.extra_rect(CTRL_CAPS_SET).2, 1830.0));
 
         // With Alt's and no CapsLock's the empty place between them is halved, at 692 design px, so 965: nothing falls through.
-        st.extra = ALT_ROW | CTRL_SHIFT_ROW;
-        assert!(near(st.extra_rect(ALT_SET).2, 965.0) && near(st.extra_rect(CTRL_SHIFT_SET).0, 965.0));
+        st.extra = ALT_ROW | CTRL_CAPS_ROW;
+        assert!(near(st.extra_rect(ALT_SET).2, 965.0) && near(st.extra_rect(CTRL_CAPS_SET).0, 965.0));
         assert_eq!((st.slot_at(700.0, 270.0, 0), st.slot_at(964.0, 270.0, 0), st.slot_at(966.0, 270.0, 0)), (59, 59, 60));
 
         // Under two sets the first two take one each, and a third hangs below the second.
         for (extra, at) in [
-            (CAPS_ROW | CTRL_SHIFT_ROW, [(CAPS_SET, 0, 0.0), (CTRL_SHIFT_SET, 1, 0.0)]),
-            (ALT_ROW | CTRL_SHIFT_ROW, [(ALT_SET, 0, 0.0), (CTRL_SHIFT_SET, 1, 0.0)]),
-            (CAPS_ROW | ALT_ROW | CTRL_SHIFT_ROW, [(CAPS_SET, 1, 0.0), (CTRL_SHIFT_SET, 1, 48.75)]),
+            (CAPS_ROW | CTRL_CAPS_ROW, [(CAPS_SET, 0, 0.0), (CTRL_CAPS_SET, 1, 0.0)]),
+            (ALT_ROW | CTRL_CAPS_ROW, [(ALT_SET, 0, 0.0), (CTRL_CAPS_SET, 1, 0.0)]),
+            (CAPS_ROW | ALT_ROW | CTRL_CAPS_ROW, [(CAPS_SET, 1, 0.0), (CTRL_CAPS_SET, 1, 48.75)]),
         ] {
             st.extra = extra;
             st.layout(1.0, 2, true, false, GAP_PX, GAP_PX, 1.0, 0.0, 0.0);
@@ -1392,7 +1392,7 @@ mod tests {
         // Square cells and equal gaps, so turning the bar swaps x with y: the same sizes, slots, rows, grip and answers.
         for strips in 1..=SETS {
             for side in [false, true] {
-                for extra in 0..=(CAPS_ROW | ALT_ROW | CTRL_SHIFT_ROW) {
+                for extra in 0..=(CAPS_ROW | ALT_ROW | CTRL_CAPS_ROW) {
                     let mut flat = QuickbarLayoutState { extra, ..Default::default() };
                     let mut tall = flat;
                     flat.layout_oriented(3.0, strips, side, false, true, GAP_PX, GAP_PX, 1.0, 2000.0, 300.0);

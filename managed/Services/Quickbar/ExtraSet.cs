@@ -7,7 +7,7 @@ using CX.Services.Inventory;
 namespace CX.Services.Quickbar;
 
 /// <summary>
-/// What the CapsLock, Alt and Ctrl+Shift sets hold. The server keeps the game's 36 buttons and knows nothing of these thirty-six, so
+/// What the CapsLock, Alt and Ctrl+Caps sets hold. The server keeps the game's 36 buttons and knows nothing of these thirty-six, so
 /// CX keeps them itself, for each character, in <c>cx.cfg</c> (<c>quickbar.set4.*</c> to <c>quickbar.set6.*</c>): what the
 /// player changes is saved as they change it, and a new panel is filled from there. An object id dies with the login, so an item
 /// is found again by its <see cref="ItemMark"/> among those the server has sent; until it is there its slot stays empty and
@@ -23,7 +23,7 @@ internal static class ExtraSet
         public string Who = "", Name = "";
         /// <summary>The character the sets are for, as an object: not the familiar they may possess.</summary>
         public uint Me;
-        /// <summary>The sets that are on the bar: the CapsLock, Alt and Ctrl+Shift sets.</summary>
+        /// <summary>The sets that are on the bar: the CapsLock, Alt and Ctrl+Caps sets.</summary>
         public readonly bool[] On = new bool[Slots / QuickbarLayout.Slots];
         public readonly SavedSlot[] Saved = new SavedSlot[Slots];
         /// <summary>Each slot's line, as <c>cx.cfg</c> has it.</summary>
@@ -173,13 +173,13 @@ internal static class ExtraSet
 
     /// <summary>Which of them are on the bar, while there is a panel. One that goes takes what it holds off its buttons, for nothing is looked
     /// for on behalf of buttons nobody sees; all of it stays kept, and goes on again when the set is back.</summary>
-    public static void Show(bool caps, bool alt, bool ctrlShift, long now)
+    public static void Show(bool caps, bool alt, bool ctrlCaps, long now)
     {
-        if (caps == _s.On[0] && alt == _s.On[1] && ctrlShift == _s.On[2]) return;
+        if (caps == _s.On[0] && alt == _s.On[1] && ctrlCaps == _s.On[2]) return;
         Watch();   // what the player has just put on one that goes
         Turn(0, caps, now);
         Turn(1, alt, now);
-        Turn(2, ctrlShift, now);
+        Turn(2, ctrlCaps, now);
     }
 
     private static void Turn(int set, bool on, long now)
