@@ -17,6 +17,8 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 - **Examine windows** can be resized and have a Close button.
 - **Light:** soft shadows from lamps, shadows from the lights people carry, and faces that hats and hair don't darken.
 - **Picture:** clothes, hats and hair stay sharp up close, and creatures keep their detail far away.
+- **Icons:** the spell, feat, skill, effect and menu icons are drawn new, in black and white and much sharper. Items keep
+  theirs. If you would rather have the old ones, `uninstall-icons.bat` takes only these out.
 - **Weather and sound:** every roof keeps the rain out, footprints show at every zoom, and a song ends with its area.
 - **Off here, on in the official CX:** seeing past the fog, and selling to a merchant with one click.
 - **Chat:** the line you type opens on top of a server window. You can also ignore a player, and read what they said with a
@@ -32,8 +34,9 @@ card with an up-to-date Vulkan driver.
 1. Download `Cremado-CX-<version>.zip` from the [latest release](https://github.com/cremado/cremado-cx/releases/latest).
 2. Close the game.
 3. Unzip the whole folder, not only `install.bat`.
-4. Double-click `install.bat`. It finds the game and puts seven files beside `nwmain.exe`. If a file of the same name is there
-   already, the installer keeps it and puts it back when you uninstall.
+4. Double-click `install.bat`. It finds the game and puts seven files beside `nwmain.exe`, and the icons into
+   `Documents\Neverwinter Nights\development`. If a file of the same name is there already, the installer keeps it and puts it
+   back when you uninstall.
 5. Start the game as usual. A line of credits in the top left corner of the main menu means CX is running.
 
 If the installer can't find the game, open a command prompt in the unzipped folder and name the game's folder:
@@ -60,8 +63,10 @@ When CX says in the game that an update is available, it means the official CX. 
 
 ## Go back, or uninstall
 
+- **Only the icons:** run `uninstall-icons.bat`. Everything else stays.
 - **To an older version:** run that version's `install.bat`. Every version stays under
-  [Releases](https://github.com/cremado/cremado-cx/releases).
+  [Releases](https://github.com/cremado/cremado-cx/releases). Versions before `0.19.0-cremado.3` know nothing of the icons: run
+  `uninstall-icons.bat` first if you don't want to keep them.
 - **To what you had before:** run `uninstall.bat`. If the official CX was there, it comes back. Settings you had before the first
   install stay.
 
@@ -85,7 +90,7 @@ folders on your PC. Problems with this version aren't the official project's to 
 
 ## Version numbers
 
-`0.19.0-cremado.2` is the second version built on the official CX 0.19.0. The last number starts again at 1 with each new official
+`0.19.0-cremado.3` is the third version built on the official CX 0.19.0. The last number starts again at 1 with each new official
 version. Every version has a tag, notes and a download under [Releases](https://github.com/cremado/cremado-cx/releases), and the
 About page of the settings says which one you have.
 
@@ -98,6 +103,9 @@ About page of the settings says which one you have.
 
 MIT, as the official CX by Michał Piasecki and vickydotbat: see [LICENSE](../LICENSE). The libraries in the download have their
 own licences, all in its `LICENSES.txt`. The official project's README is [here](../README.md).
+
+The icons in the download are drawn after the pictures of Neverwinter Nights and of content made for it, which belong to their
+owners. They aren't under the MIT licence.
 
 NVIDIA DLSS in the download (`cx_dlss.dll` and `nvngx_dlss.dll`) isn't under the MIT licence. It is NVIDIA Corporation's, and may be
 used and passed on only under the NVIDIA RTX SDKs License in `LICENSES.txt`, as part of Cremado CX, on NVIDIA cards. NVIDIA, NVIDIA

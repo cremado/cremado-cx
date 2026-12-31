@@ -6,7 +6,13 @@ Newest first. A version is named after the official CX it is built on and Cremad
 
 ## 0.19.0-cremado.3
 
-The sixth set of hotkeys is on Ctrl and CapsLock, and the shadow of what you hold keeps up with you.
+New icons in black and white, the sixth set of hotkeys on Ctrl and CapsLock, and the shadow of what you hold keeps up with you.
+
+**New**
+
+- Icons: 1,843 spell, feat, skill, effect and menu icons are drawn new, in black and white and much sharper. Items keep their
+  own pictures and colours, scrolls included. If you would rather have the old ones, run `uninstall-icons.bat`: everything
+  else stays.
 
 **Changed**
 
