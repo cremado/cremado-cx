@@ -16,30 +16,6 @@ A star marks a setting with a row in that window. The others are typed in chat (
 | `general.fastcores` | off | Holds the main thread on the cores Windows ranks fastest. For hybrid Intel processors. |
 | `ui.atlasasync` | on | The settings window's text is baked in the background, not on the frame that opens it. |
 
-## Chat
-
-| Setting | Default | What it does |
-|---|---|---|
-| `chat.ignore` * | empty | Players whose talk, shouts, whispers, party chat, tells, voice menu lines and overhead speech are hidden. Right-click a portrait and pick Ignore: that adds `Character (account)`, which follows the player to any character of the account. On a server that hides accounts (it shows a random code, new at each restart) it adds the character's name while only that player online bears it, and otherwise the code, which holds until it changes. For a line whose player logged out it adds nothing and says so. A typed name hides a character or an account of that name. Lines from an account a portrait ignored are dropped as they arrive; any other match is only hidden, and × shows it again. A DM's lines always show. |
-| `chat.ignorenote` * | on | Says "An ignored player said something." where the line would have been, at most once every 20 seconds for each player and channel. Right-click that line to read what they said there up to their next note, 64 lines at most, and again to hide it. |
-
-Kept against upstream, with no setting:
-
-- `/whisper`, `/shout` and `/party` mean `/w`, `/s` and `/p`. Upstream says such a line aloud as typed.
-- A bare `/w`, `/s`, `/p` or `/tk` picks its channel when that channel stays selected (`chat.sticky*`), and says nothing.
-  Any channel word with only spaces after it, `/dm ` too, picks its channel whether that one stays selected or not. Upstream sends an empty message.
-  A bare `/dm` is sent, for a server's own command. A tab that does not show the picked channel keeps the one it has, and chat says so.
-- With `chat.drafts` off, a line cut off by a lost focus comes back the next time typing opens there, in the same session. Esc still drops it.
-- A line that comes back, a draft too, goes the way it was going. A whisper returns as `/w ...` when another channel is selected by then.
-  A tell to a name that reaches another player by then returns as `/tp "account" ...`, for the one it was typed to.
-- A server window over the chat never keeps you from typing: the line opens on top of it, and one already open is lifted over a window that comes
-  later, until you send or leave it. A fade closes the line only after two seconds without a key. Upstream refuses the line or closes it, and
-  the next letters are the game's keys.
-- A click on the chat's text, away from the tabs, the gear, the typing line, the scrollbar and the portraits, goes to the world.
-  A window with one tab is moved by its top 28 px strip.
-- On a server that hides accounts, a tell from a portrait names the character while only that player online bears the name, and otherwise the code.
-  For a line whose player logged out no tell starts, whoever bears the name now, and chat says so.
-
 ## Quickbar
 
 The fork's extra sets work with the CX quickbar and live on this computer, for each character (`quickbar.set4…` to
@@ -161,6 +137,30 @@ Kept against upstream, with no setting:
 
 Kept against upstream, with no setting: the overhead sky view (`light.sky`, shade under cover) is made outdoors whether the sun has
 been seen or not. Upstream makes none in a session begun outdoors at night, nor on a dark night with no lamp or rain near.
+
+## Chat
+
+| Setting | Default | What it does |
+|---|---|---|
+| `chat.ignore` * | empty | Players whose talk, shouts, whispers, party chat, tells, voice menu lines and overhead speech are hidden. Right-click a portrait and pick Ignore: that adds `Character (account)`, which follows the player to any character of the account. On a server that hides accounts (it shows a random code, new at each restart) it adds the character's name while only that player online bears it, and otherwise the code, which holds until it changes. For a line whose player logged out it adds nothing and says so. A typed name hides a character or an account of that name. Lines from an account a portrait ignored are dropped as they arrive; any other match is only hidden, and × shows it again. A DM's lines always show. |
+| `chat.ignorenote` * | on | Says "An ignored player said something." where the line would have been, at most once every 20 seconds for each player and channel. Right-click that line to read what they said there up to their next note, 64 lines at most, and again to hide it. |
+
+Kept against upstream, with no setting:
+
+- `/whisper`, `/shout` and `/party` mean `/w`, `/s` and `/p`. Upstream says such a line aloud as typed.
+- A bare `/w`, `/s`, `/p` or `/tk` picks its channel when that channel stays selected (`chat.sticky*`), and says nothing.
+  Any channel word with only spaces after it, `/dm ` too, picks its channel whether that one stays selected or not. Upstream sends an empty message.
+  A bare `/dm` is sent, for a server's own command. A tab that does not show the picked channel keeps the one it has, and chat says so.
+- With `chat.drafts` off, a line cut off by a lost focus comes back the next time typing opens there, in the same session. Esc still drops it.
+- A line that comes back, a draft too, goes the way it was going. A whisper returns as `/w ...` when another channel is selected by then.
+  A tell to a name that reaches another player by then returns as `/tp "account" ...`, for the one it was typed to.
+- A server window over the chat never keeps you from typing: the line opens on top of it, and one already open is lifted over a window that comes
+  later, until you send or leave it. A fade closes the line only after two seconds without a key. Upstream refuses the line or closes it, and
+  the next letters are the game's keys.
+- A click on the chat's text, away from the tabs, the gear, the typing line, the scrollbar and the portraits, goes to the world.
+  A window with one tab is moved by its top 28 px strip.
+- On a server that hides accounts, a tell from a portrait names the character while only that player online bears the name, and otherwise the code.
+  For a line whose player logged out no tell starts, whoever bears the name now, and chat says so.
 
 ## Upstream settings with another default here
 

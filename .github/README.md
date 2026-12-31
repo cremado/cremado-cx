@@ -12,7 +12,6 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 ## What it does beyond the official CX
 
 - **NVIDIA DLSS** is in the download, for RTX cards. The official CX comes without it. AMD's FSR 3.1 runs on every card.
-- **Chat:** ignore a player, and read what they said with a right-click. The line you type opens on top of a server window.
 - **Quickbar:** three more sets of twelve buttons, on CapsLock, Alt and Ctrl+Shift, and frames that group the buttons by colour.
   They are off until you turn them on in the settings.
 - **Examine windows** can be resized and have a Close button.
@@ -20,6 +19,8 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 - **Picture:** clothes, hats and hair stay sharp up close, and creatures keep their detail far away.
 - **Weather and sound:** every roof keeps the rain out, footprints show at every zoom, and a song ends with its area.
 - **Off here, on in the official CX:** seeing past the fog, and selling to a merchant with one click.
+- **Chat:** the line you type opens on top of a server window. You can also ignore a player, and read what they said with a
+  right-click.
 
 [Every setting this version adds](../docs/fork-settings.md)
 

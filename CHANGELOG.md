@@ -24,18 +24,18 @@ In the game it still calls itself `v0.19.0-2-gb14af22c`. From the next version o
 
 **New**
 
-- Right-click "An ignored player said something." to read what they said, and again to hide it.
 - Examine windows can be resized, open at the size you left them, and have a Close button.
 - NVIDIA DLSS is in the download, for RTX cards. Choose it in the settings under Anti-aliasing. The official CX comes without it.
+- Right-click "An ignored player said something." to read what they said, and again to hide it.
 
 **Fixed**
 
 - The line you type opens on top of a server window that covers the chat. Before, Enter did nothing there and the next letters
   went to the game as keys.
-- What an ignored player says through the voice menu is hidden too.
 - A half-typed line survives a server window or a fade to black, and Escape closes it on a loading screen.
 - Placed torches, candles and lanterns cast their shadows and no longer shine through walls. The official 0.19.0 takes them for
   spell effects.
 - Surface maps load at the size their files hold, so clothes, hats and hair are sharp up close.
 - Text over heads slides with the camera instead of jumping.
 - Clicks and scrolling on an examine window no longer reach the chat behind it.
+- What an ignored player says through the voice menu is hidden too.
