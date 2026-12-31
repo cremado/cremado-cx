@@ -28,18 +28,19 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 
 ## Install
 
-You need Windows 10 or 11, Neverwinter Nights: Enhanced Edition from Steam or GOG at game version **8193.37-17**, and a graphics
-card with an up-to-date Vulkan driver.
+You need Windows 10 or 11, Neverwinter Nights: Enhanced Edition from Steam, GOG or Beamdog at game version **8193.37-17**, and a
+graphics card with an up-to-date Vulkan driver.
 
 1. Download `Cremado-CX-<version>.zip` from the [latest release](https://github.com/cremado/cremado-cx/releases/latest).
 2. Close the game.
 3. Unzip the whole folder, not only `install.bat`.
-4. Double-click `install.bat`. It finds the game and puts seven files beside `nwmain.exe`, and the icons into
-   `Documents\Neverwinter Nights\development`. If a file of the same name is there already, the installer keeps it and puts it
-   back when you uninstall.
+4. Double-click `install.bat`. It finds the game by itself, on any drive, and puts seven files beside `nwmain.exe`, and the icons
+   into `Documents\Neverwinter Nights\development`. If a file of the same name is there already, the installer keeps it and
+   puts it back when you uninstall.
 5. Start the game as usual. A line of credits in the top left corner of the main menu means CX is running.
 
-If the installer can't find the game, open a command prompt in the unzipped folder and name the game's folder:
+It looks where Steam, GOG and Beamdog's own launcher keep their games, then through your drives. If it still can't find yours, a
+window opens: choose the game's folder in it. Or open a command prompt in the unzipped folder and name it:
 
 ```
 install.bat "D:\SteamLibrary\steamapps\common\Neverwinter Nights"

@@ -23,6 +23,8 @@ New icons in black and white, the sixth set of hotkeys on Ctrl and CapsLock, and
 
 - The shadow of something you hold or wear no longer trails behind it and catches up with a jump as you walk. It happened
   with models that have a hidden part for their shadow, such as an umbrella.
+- The installer finds the game by itself wherever it is: on any drive, from Steam, GOG or Beamdog's own launcher, or a copy in
+  another folder. If it can't, a window asks for the game's folder. It also uses the user folder that Steam's launch options name.
 - The installer no longer stops when Steam still lists a library on a drive that is not there.
 
 ## 0.19.0-cremado.2
