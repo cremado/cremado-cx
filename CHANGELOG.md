@@ -4,6 +4,20 @@ Newest first. A version is named after the official CX it is built on and Cremad
 `0.19.0-cremado.2` is the second version on the official 0.19.0. What the official CX changed itself is in
 [its own release notes](https://github.com/nwncxee/cx/releases).
 
+## 0.19.0-cremado.4
+
+Armour, clothes, hats and weapons drawn new in high resolution. The download is much bigger for it.
+
+**New**
+
+- Gear, for the server Haze: armour, belts, boots, gloves, cloaks, hats, helmets, packs, pipes, weapons and the plaid
+  kilt are drawn new, with real leather, fur, cloth and metal, in the same dye colours. Only you see it, on everybody who wears
+  the same pieces. It takes 1.1 GB. If you would rather have the old look, or play on another server, run `uninstall-gear.bat`:
+  everything else stays.
+- Hair on Haze keeps its own colour and its strands are cut clean. It comes with the gear.
+
+CX itself is the same as in `0.19.0-cremado.3`, which is still there as the small download.
+
 ## 0.19.0-cremado.3
 
 New icons in black and white, the sixth set of hotkeys on Ctrl and CapsLock, and the shadow of what you hold keeps up with you.
