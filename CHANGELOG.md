@@ -6,13 +6,13 @@ Newest first. A version is named after the official CX it is built on and Cremad
 
 ## 0.19.0-cremado.4
 
-Armour, clothes, hats and weapons drawn new in high resolution. The download is much bigger for it.
+Armour, clothes, hats and weapons remade in high resolution. The download is much bigger for it.
 
 **New**
 
-- Gear, for the server Haze: armour, belts, boots, gloves, cloaks, hats, helmets, packs, pipes, weapons and the plaid
-  kilt are drawn new, with real leather, fur, cloth and metal, in the same dye colours. Only you see it, on everybody who wears
-  the same pieces. It takes 1.1 GB. If you would rather have the old look, or play on another server, run `uninstall-gear.bat`:
+- Gear, for the server Haze: armour, belts, boots, gloves, cloaks, hats, helmets, packs, pipes, weapons and the plaid kilt are
+  remade in high resolution, in the same dye colours. Many pieces are drawn new, with real leather, fur, cloth and metal. Only
+  you see it, on everybody who wears the same pieces. It takes 1.1 GB. If you would rather have the old look, or play on another server, run `uninstall-gear.bat`:
   everything else stays.
 - Hair on Haze keeps its own colour and its strands are cut clean. It comes with the gear.
 

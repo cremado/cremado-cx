@@ -19,8 +19,8 @@ Looking for the official CX? [It is here](https://github.com/nwncxee/cx/releases
 - **Picture:** clothes, hats and hair stay sharp up close, and creatures keep their detail far away.
 - **Icons:** the spell, feat, skill, effect and menu icons are drawn new, in black and white and much sharper. Items keep
   theirs. If you would rather have the old ones, `uninstall-icons.bat` takes only these out.
-- **Gear:** on the server Haze, armour, belts, boots, cloaks, hats, helmets, weapons and the plaid kilt are drawn new in
-  high resolution, in the same dye colours. `uninstall-gear.bat` takes only these out. Without them, the small download is
+- **Gear:** on the server Haze, armour, belts, boots, cloaks, hats, helmets, weapons and the plaid kilt are remade in high
+  resolution, in the same dye colours. `uninstall-gear.bat` takes only these out. Without them, the small download is
   [0.19.0-cremado.3](https://github.com/cremado/cremado-cx/releases/tag/v0.19.0-cremado.3).
 - **Weather and sound:** every roof keeps the rain out, footprints show at every zoom, and a song ends with its area.
 - **Off here, on in the official CX:** seeing past the fog, and selling to a merchant with one click.
